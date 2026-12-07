@@ -1989,6 +1989,18 @@ fn create() -> windows::core::Result<Host> {
         let ids = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| (d.VendorId, d.DeviceId));
         let is_amd = ids.is_some_and(|(vendor, _)| vendor == 0x1002);
         larp_shader::emit::set_host_amd(is_amd);
+        // Under Wine (Proton, vkd3d-proton on RADV) an AMD card's lists of `LARP_NO_LIVE_QUADS`
+        // (the default one and the learned one) work around Windows' driver compiler, which is
+        // not there; their form shows coloured spots on lights and glass (issue 632; upstream
+        // larpcity/larp issue 1087 took them off under Wine too). Unset there means off, before
+        // the first translation reads it. Set here, not in larp-shader, so that the shader cache
+        // keys of Windows stay as they were.
+        if is_amd && on_wine() && std::env::var_os("LARP_NO_LIVE_QUADS").is_none() {
+            // (Inside this function's unsafe block: set once while the host device is made, before
+            // any translation reads it, as `pipeline::blobs` sets VKD3D_CONFIG.)
+            std::env::set_var("LARP_NO_LIVE_QUADS", "0");
+            tracing::info!("Wine: the AMD lists of LARP_NO_LIVE_QUADS are off (set LARP_NO_LIVE_QUADS to take them)");
+        }
         // The RX 6000 workarounds (AMD RDNA 2 under Windows): by the card's generation, its PCI
         // device id (`crate::amdgen`), where the table knows it; else by what the driver lacks:
         // byte offset views (`D3D12_OPTIONS22.CreateByteOffsetViewsSupported`, see
