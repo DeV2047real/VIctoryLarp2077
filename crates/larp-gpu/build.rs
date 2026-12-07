@@ -61,6 +61,10 @@ fn main() {
         .file("d3d12ma/shim.cpp")
         .warnings(false)
         .compile("larp_d3d12ma");
+    cc::Build::new()
+        .file("d3d12ma/seh_guard.c")
+        .warnings(false)
+        .compile("larp_seh_guard");
 }
 
 /// Asks cargo to run this script again when the checkout moves to another commit: `.git/HEAD`
