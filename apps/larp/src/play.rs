@@ -22,13 +22,52 @@ const TITLE: &str = "game_scarlett_master.exe";
 
 /// The arguments after `play` when this start asks for it: `play ...`, or nothing at all when the
 /// program is named `victory.exe` (a double click).
+///
+/// Also `run <title> --execute` from a program that is not in a package (a build's
+/// `target\release`, as Americas Launcher starts it): without the package's files beside it the
+/// title cannot start, so it goes through the package as `play` does, `--console series-s` kept.
 pub fn requested() -> Option<Vec<OsString>> {
     let mut args = std::env::args_os().skip(1);
     match args.next() {
         Some(first) if first == "play" => Some(args.collect()),
+        Some(first) if first == "run" => {
+            let rest: Vec<OsString> = args.collect();
+            let before_title_args = rest.iter().take_while(|a| *a != "--");
+            let execute = before_title_args.clone().any(|a| a == "--execute");
+            if !execute || in_package() {
+                return None;
+            }
+            let mut play: Vec<OsString> = Vec::new();
+            let mut it = before_title_args.peekable();
+            while let Some(a) = it.next() {
+                let s = a.to_string_lossy();
+                if s == "--console" {
+                    if it.peek().is_some_and(|v| v.to_string_lossy().eq_ignore_ascii_case("series-s")) {
+                        play.push("--series-s".into());
+                    }
+                } else if s.eq_ignore_ascii_case("--console=series-s") {
+                    play.push("--series-s".into());
+                } else if !s.starts_with('-') {
+                    play.push(a.clone());
+                }
+            }
+            Some(play)
+        }
         None if own_stem().is_some_and(|s| s.eq_ignore_ascii_case("victory")) => Some(Vec::new()),
         _ => None,
     }
+}
+
+/// Whether this program runs from a package (its replacement shaders beside it, or named by
+/// `LARP_SHADER_REPLACE`): then `run` is left as it is.
+fn in_package() -> bool {
+    if std::env::var_os("LARP_SHADER_REPLACE").is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("shader-replace").is_dir()))
+        .unwrap_or(false)
 }
 
 fn own_stem() -> Option<String> {
