@@ -84,6 +84,7 @@ XeSS's first start downloads Intel's XeSS SDK once (77 MB) into `bin\xess`.
 | L1 / R1 | Page Up / Page Down, Tab, Q / E | Tab |
 | Square (X on Xbox) | Space | New look: this row back to its default |
 | Triangle (Y on Xbox) | F | New look: every row of the tab back to its default (asks first) |
+| Hold Create (PlayStation) | PrtScn | Screenshot (any time, menu open or not) |
 | Cross | Enter | Change |
 | Circle | Esc | Back / close |
 
@@ -95,6 +96,12 @@ and the new full-screen look ported from LarpCity v1.3.0 (see-through background
 *Export settings* writes every F10 setting to `larp-settings-export.ini` beside `settings.ini` and shows it in
 Explorer; *Import settings* reads such a file, from this build or from LarpCity (its texture options are read
 by this build's names; its own extras are skipped). Folders, paths and memory budgets are never in it.
+
+**Screenshots:** PrtScn, or holding Create on a DualSense, saves the game's picture at full size to
+Pictures\VIctoryLarp2077 and copies it to the clipboard; a note at the top says where. The F10 menu and the
+runner's own panels are not in it. Windows' own PrtScn (Snipping Tool) may still open as well.
+In the new look the buttons shown follow the pad last used: PlayStation shapes and L1 / R1 for a DualSense or
+DualShock 4, Xbox letters for others, keys for the keyboard.
 
 **Tip:** where a row shows `title (...)` or `default (...)`, picking the value itself (for example `high`
 instead of `default (high)`) makes sure it is applied.

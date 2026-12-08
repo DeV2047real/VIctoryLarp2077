@@ -29,10 +29,14 @@ pub const RESET: u32 = 0x400;
 /// [nvfix] Every option of the new look's tab back to its default, asked first (Y on a pad, F).
 pub const RESET_ALL: u32 = 0x800;
 
-/// [nvfix] Whether the last press came from a pad (the new look shows its buttons).
-pub fn from_pad(pad: bool) {
+/// [nvfix] Whether the last press came from a pad (the new look shows its buttons), and whether
+/// that pad is a PlayStation one (its shapes, not Xbox letters).
+pub fn from_pad(pad: bool, playstation: bool) {
     if let Some(s) = state().as_mut() {
         s.menu.look.pad = pad;
+        if pad {
+            s.menu.look.ps = playstation;
+        }
     }
 }
 

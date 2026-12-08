@@ -301,12 +301,22 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 fn create_tap(held: bool, chord: bool) -> bool {
     static DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static CHORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // [nvfix] Held this long alone, Create takes a screenshot instead (as on the console).
+    const HOLD_FOR_SHOT: std::time::Duration = std::time::Duration::from_millis(700);
+    static SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut since = SINCE.lock().unwrap_or_else(|e| e.into_inner());
     if held {
         if !DOWN.swap(true, Ordering::Relaxed) {
             CHORDED.store(false, Ordering::Relaxed);
+            *since = Some(std::time::Instant::now());
         }
         if chord {
             CHORDED.store(true, Ordering::Relaxed);
+        }
+        if !CHORDED.load(Ordering::Relaxed) && since.is_some_and(|t| t.elapsed() >= HOLD_FOR_SHOT) {
+            // Taken: the release does not switch the view.
+            CHORDED.store(true, Ordering::Relaxed);
+            larp_gpu::capture::screenshot();
         }
         false
     } else {
@@ -400,11 +410,22 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
             }
         }
     }
+    // [nvfix] PrtScn takes a screenshot (`larp_gpu::capture::screenshot`), at the press.
+    {
+        static PRINT_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        const VK_SNAPSHOT: u8 = 0x2C;
+        let print = keys.iter().any(|k| k.virtual_key == VK_SNAPSHOT);
+        if !PRINT_HELD.swap(print, Ordering::Relaxed) && print {
+            larp_gpu::capture::screenshot();
+        }
+    }
     let pad_pressed = pads.iter().flatten().any(PadState::pressed);
     let anything = !keys.is_empty() || pad_pressed;
     if anything {
         // [nvfix] The new look shows the pad's buttons or the keys, by what was used last.
-        menu::from_pad(pad_pressed && keys.is_empty());
+        // A PlayStation pad's shapes when the pad pressed is one (by its slot).
+        let playstation = pads.iter().enumerate().any(|(i, p)| p.as_ref().is_some_and(PadState::pressed) && host::is_playstation(i));
+        menu::from_pad(pad_pressed && keys.is_empty(), playstation);
     }
     if menu::input(held, anything) {
         (pads.map(|p| p.map(|_| PadState::default())), Vec::new())
@@ -1545,6 +1566,11 @@ mod host {
 
     /// Native PlayStation HID pad IDs currently assigned to each slot.
     static PS_SLOT_IDS: [AtomicU64; PADS] = [const { AtomicU64::new(u64::MAX) }; PADS];
+
+    /// [nvfix] Whether the pad in `slot` is a native PlayStation one (DualSense, DualShock 4).
+    pub(super) fn is_playstation(slot: usize) -> bool {
+        PS_SLOT_IDS.get(slot).is_some_and(|id| id.load(Ordering::Relaxed) != u64::MAX)
+    }
 
     #[derive(Default)]
     pub(super) struct Host {

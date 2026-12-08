@@ -39,6 +39,8 @@ pub(super) struct Place {
     pub(super) choosing: Option<usize>,
     /// The last input came from a pad: its buttons are shown at the foot.
     pub(super) pad: bool,
+    /// [nvfix] That pad is a PlayStation one: its shapes and L1 / R1 are shown.
+    pub(super) ps: bool,
 }
 
 /// A row of a tab: an option (an index into the state's) or one of the menu's own.
@@ -368,6 +370,7 @@ struct View {
     notes: Vec<String>,
     foot_note: Option<String>,
     pad: bool,
+    ps: bool,
     ask_reset: bool,
     see: u8,
     /// The text's own scale (letters and button prompts, not the layout).
@@ -609,6 +612,7 @@ fn view(s: &State) -> View {
         notes,
         foot_note,
         pad: s.menu.look.pad,
+        ps: s.menu.look.ps,
         ask_reset: s.menu.look.ask_reset,
         see: menu::see(s),
         text: text_size(s).2,
@@ -1146,7 +1150,7 @@ fn draw_control(
 
 /// A button's word and its key at the foot, ending at `right`. Where it begins.
 #[allow(clippy::too_many_arguments)]
-fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: char, pad: bool, px: u32) -> f32 {
+fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: char, pad: bool, ps: bool, px: u32) -> f32 {
     let r = geo.s(17.0) * geo.text;
     let gap = geo.s(14.0) * geo.text;
     let key_font = (HEAD_FACE, geo.px(19.0), 400);
@@ -1158,7 +1162,32 @@ fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: 
         key_w
     };
     let key_w = if key == 'T' {
-        boxed(c, if pad { "LB / RB" } else { "Q / E" })
+        boxed(c, if pad && ps { "L1 / R1" } else if pad { "LB / RB" } else { "Q / E" })
+    } else if pad && ps {
+        // [nvfix] A PlayStation pad's face button: its shape in the ring (A is Cross, B Circle,
+        // X Square, Y Triangle, by place).
+        let cx = right - r;
+        let t = geo.s(2.2) * geo.text;
+        c.ring(cx, mid, r - geo.s(1.0), t, WHITE);
+        let q = r * 0.42;
+        match key {
+            'A' => {
+                c.line((cx - q, mid - q), (cx + q, mid + q), t, WHITE);
+                c.line((cx - q, mid + q), (cx + q, mid - q), t, WHITE);
+            }
+            'X' => {
+                let h = q * 0.85;
+                c.outline(cx - h, mid - h, cx + h, mid + h, t, WHITE, 1.0);
+            }
+            'Y' => {
+                let (top, l, rr) = ((cx, mid - q * 1.05), (cx - q * 1.05, mid + q * 0.75), (cx + q * 1.05, mid + q * 0.75));
+                c.line(top, l, t, WHITE);
+                c.line(l, rr, t, WHITE);
+                c.line(rr, top, t, WHITE);
+            }
+            _ => c.ring(cx, mid, q, t, WHITE),
+        }
+        2.0 * r
     } else if pad {
         let cx = right - r;
         c.ring(cx, mid, r - geo.s(1.0), geo.s(2.2), WHITE);
@@ -1223,7 +1252,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     // is in sight. The keys that turn the tabs at both ends.
     let (ty0, ty1) = (geo.y(77.0), geo.y(112.0));
     let tmid = (ty0 + ty1) / 2.0;
-    let (key_l, key_r) = if v.pad { ("LB", "RB") } else { ("Q", "E") };
+    let (key_l, key_r) = if v.pad && v.ps { ("L1", "R1") } else if v.pad { ("LB", "RB") } else { ("Q", "E") };
     let (room0, room1) = (geo.x(76.0), geo.x(985.0));
     let (pad_x, gap, slant, fade) = (geo.s(15.0), geo.s(6.0), geo.s(6.0), geo.s(56.0));
     let widths: Vec<f32> = v.tabs.iter().map(|n| c.width(n, tab_font) + 2.0 * pad_x).collect();
@@ -1436,7 +1465,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let foot_px = geo.px(30.0);
     let mut right = geo.x(1884.0);
     for (word, key) in v.words.buttons.iter().rev() {
-        right = foot_button(&mut c, geo, right, foot_mid, word, *key, v.pad, foot_px);
+        right = foot_button(&mut c, geo, right, foot_mid, word, *key, v.pad, v.ps, foot_px);
         right -= geo.s(36.0);
     }
     if let Some(note) = &v.foot_note {
@@ -1464,9 +1493,9 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
             ty += 39.0;
         }
         let mut right = geo.x(1884.0);
-        right = foot_button(&mut c, geo, right, foot_mid, &v.words.no, 'B', v.pad, foot_px);
+        right = foot_button(&mut c, geo, right, foot_mid, &v.words.no, 'B', v.pad, v.ps, foot_px);
         right -= geo.s(36.0);
-        foot_button(&mut c, geo, right, foot_mid, &v.words.yes, 'A', v.pad, foot_px);
+        foot_button(&mut c, geo, right, foot_mid, &v.words.yes, 'A', v.pad, v.ps, foot_px);
     }
     Some((w, h, c.finish()))
 }
@@ -1519,7 +1548,8 @@ mod tests {
             choosing: None,
             notes: vec!["note\tplain".into()],
             foot_note: Some("pending".into()),
-            pad: false,
+            pad: std::env::var_os("LARP_MENU_SHOT_PAD").is_some(),
+            ps: std::env::var_os("LARP_MENU_SHOT_PAD").is_some_and(|v| v == "ps"),
             ask_reset,
             see: 20,
             text: 1.0,
