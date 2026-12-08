@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# VIctoryLarp2077: the program is victorylarp2077.exe (the package stays `larp`: `cargo build -p larp`).
+[[bin]]
+name = "victorylarp2077"
+path = "src/main.rs"
+
 [dependencies]
 larp-core.workspace = true
 larp-pe.workspace = true

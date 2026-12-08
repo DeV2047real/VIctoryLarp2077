@@ -63,9 +63,12 @@ from [larpcity/larp](https://github.com/larpcity/larp) v1.2.4, v1.2.5 and v1.2.6
 
 ## Notes
 
-* Use the complete ZIP: `bin\larp.exe` belongs to the `bin\shader-replace` of the same package.
+* Use the complete ZIP: `bin\victorylarp2077.exe` belongs to the `bin\shader-replace` of the same package.
+* The program is now `bin\victorylarp2077.exe` (it was `larp.exe`). A Windows Graphics "High performance"
+  choice or an NVIDIA Control Panel profile made for `larp.exe` has to be set again for the new name.
+  Log lines and the `LARP_*` switches keep the larp name.
 * **Shader rebuild: yes, once.** The cached pipelines are named differently now, so the first start
-  builds them again (10â€“30 minutes). Later starts take seconds.
+  builds them again (10–30 minutes). Later starts take seconds.
 * Updating from larp-amd: copy your `data\` folder over (saves and settings). Your old `options.ini` is
   not needed; set `game_taa = auto` if you keep yours.
 * If Steam runs with PlayStation controller support on, Steam may take the PS button for its own overlay.
@@ -75,7 +78,7 @@ from [larpcity/larp](https://github.com/larpcity/larp) v1.2.4, v1.2.5 and v1.2.6
 ## Downloads
 
 * `VIctoryLarp2077-1.0.zip`: the complete package (use this).
-* `larp.exe`: only for this same package.
+* `victorylarp2077.exe`: only for this same package.
 
-SHA-256 of the zip: `1b3553e18cb5ad2a132f3b7c7148e0a156b09627556fa0fa028b14c38a41a6a2`
-SHA-256 of larp.exe: `c4534f3f034b48355049d5de3c8955bf682b92ad46a2e47980ba3789c8d83a41`
+SHA-256 of the zip: `ZIP_SHA`
+SHA-256 of victorylarp2077.exe: `EXE_SHA`

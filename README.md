@@ -31,7 +31,7 @@ Alt+Enter switches between a window and borderless fullscreen, and the choice is
 | 8–10 GB | Xbox Series S: lower detail, textures one level down |
 
 Laptops and PCs with a CPU's built-in graphics: in Windows Settings → System → Display → Graphics, set
-`bin\larp.exe` to High performance.
+`bin\victorylarp2077.exe` to High performance.
 
 ## What is different from larp-amd
 
@@ -99,7 +99,7 @@ the Windows SDK (`dxc.exe`).
 cargo build --release -p larp
 ```
 
-Copy `target\release\larp.exe` into the `bin\` folder of a release package. Every `LARP_*` switch is listed
+Copy `target\release\victorylarp2077.exe` into the `bin\` folder of a release package. Every `LARP_*` switch is listed
 in `docs/environment-variables.md`.
 
 ## Credits and license
