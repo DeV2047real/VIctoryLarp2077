@@ -94,6 +94,7 @@ instead of `default (high)`) makes sure it is applied.
 | Blocky shadows or skin on an NVIDIA card | Keep `game_taa = auto` in `options.ini` (the default here). |
 | PS button opens Steam instead of the menu | Steam takes the PS button first: turn off PlayStation controller support for this game in Steam, or use Create + Options. |
 | Crash right after the shaders, or later: exit -2005270523 (the graphics card lost) | Keep Problems → GPU crash data on: larp learns from the crash and the next start avoids it. On NVIDIA, also Problems → NVIDIA shader heap → Raise to 2048 MB (one Windows prompt, once). Still happening? Send the logs. |
+| Props or pictures flicker black indoors (NVIDIA) | Graphics → Low latency → NVIDIA Reflex, not Reflex + Boost (F10: NVIDIA Reflex → on) |
 | Short stutters while driving | Problems → Pipeline wait → 8 ms |
 | FSR frame generation stutters | Problems → Frame generation pacing → AMD swap chain (larp paces it by default) |
 | Low fps with XeSS frame generation on an 8–10 GB card | Graphics → Frame generation → Off |
