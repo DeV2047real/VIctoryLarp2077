@@ -30,8 +30,8 @@ fn main() {
     // which build it saw: the tag the checkout is at, with -dirty for local
     // changes (`git describe`); LARP_RELEASE_VERSION for a build whose sources
     // have no git (a release zip); and nothing, read as "source", otherwise.
-    // A rebuild picks up a new tag: cargo watches .git/HEAD, not the tags.
-    println!("cargo:rerun-if-changed=../../.git/HEAD");
+    // A rebuild picks up a new commit (`watch_git_commit`), not a new tag.
+    watch_git_commit(&root.join("..").join(".."));
     println!("cargo:rerun-if-env-changed=LARP_RELEASE_VERSION");
     let version = std::env::var("LARP_RELEASE_VERSION")
         .ok()
@@ -61,4 +61,26 @@ fn main() {
         .file("d3d12ma/shim.cpp")
         .warnings(false)
         .compile("larp_d3d12ma");
+}
+
+/// Asks cargo to run this script again when the checkout moves to another commit: `.git/HEAD`
+/// names the branch (`ref: refs/heads/main`) and does not change with a new commit on it, so the
+/// branch's own ref file (and `packed-refs`, where git may keep it) is watched too. Without that,
+/// a rebuild after `git pull` or `git reset` kept the old commit in the version.
+fn watch_git_commit(repo: &std::path::Path) {
+    let git = repo.join(".git");
+    println!("cargo:rerun-if-changed={}", git.join("HEAD").display());
+    if let Some(r) = std::fs::read_to_string(git.join("HEAD"))
+        .ok()
+        .and_then(|head| head.trim().strip_prefix("ref: ").map(str::to_owned))
+    {
+        let loose = git.join(r);
+        // Only files that exist: cargo runs a script whose watched path is missing every time.
+        if loose.is_file() {
+            println!("cargo:rerun-if-changed={}", loose.display());
+        }
+    }
+    if git.join("packed-refs").is_file() {
+        println!("cargo:rerun-if-changed={}", git.join("packed-refs").display());
+    }
 }
