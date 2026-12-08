@@ -6,6 +6,10 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* F10 menu: the settings are on tabs laid out as Americas Launcher shows the CNF runner's (Display,
+  Controls, Upscaling, Frames, Quality, Shadows, Textures, Water) in place of two long pages.
+* Started as Administrator on an NVIDIA card whose shader heap is under 1024 MB, the game sets it to
+  2048 MB itself (from the next start on); not elevated, the advisor still only points to the fix.
 * Launcher, Problems tab (NVIDIA cards): "NVIDIA shader heap" shows the driver's shader heap for the
   game and raises it to 2048 MB with one Windows prompt, in place of the command from an Administrator
   PowerShell. Ships with the next release's zip (the launcher is part of the package).

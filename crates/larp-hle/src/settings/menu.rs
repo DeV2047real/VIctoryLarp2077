@@ -45,9 +45,9 @@ const EFFECT_ROWS: usize = 2;
 pub(super) struct Menu {
     open: bool,
     page: usize,
-    /// Per page: the option the cursor is on and the first one shown.
-    cursor: [usize; 2],
-    top: [usize; 2],
+    /// Per tab: the option the cursor is on and the first one shown.
+    cursor: [usize; TABS.len()],
+    top: [usize; TABS.len()],
     /// While a value is being chosen: its index in the option's picks
     /// (0 the default).
     edit: Option<usize>,
@@ -63,22 +63,76 @@ pub(super) struct Menu {
     exit_armed: bool,
 }
 
-const PAGES: [Page; 2] = [Page::Picture, Page::Untested];
+/// [nvfix] The menu's tabs, laid out as the CNF runner's settings in Americas Launcher:
+/// the message key of each name, and which file section its options come from.
+const TABS: [(&str, Page); 8] = [
+    ("menu.tab.display", Page::Picture),
+    ("menu.tab.controls", Page::Picture),
+    ("menu.tab.upscaling", Page::Picture),
+    ("menu.tab.frames", Page::Picture),
+    ("menu.tab.quality", Page::Untested),
+    ("menu.tab.shadows", Page::Untested),
+    ("menu.tab.textures", Page::Untested),
+    ("menu.tab.water", Page::Untested),
+];
 
-/// [nvfix] The Exit game row, last on the first page: not an option.
+/// [nvfix] The tab an option is shown on.
+fn tab_of(def: &larp_game::settings::Setting) -> usize {
+    let key = def.key;
+    match def.page {
+        Page::Picture => match key {
+            "first_person" | "darner_mouse" => 1,
+            "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "scaling_mode" | "taa"
+            | "texture_detail" => 2,
+            "frame_generation" | "frame_generator" | "reflex" | "antilag2" => 3,
+            _ if key.starts_with("motion_blur") => 3,
+            _ => 0,
+        },
+        Page::Untested => {
+            if key.contains("shadow") || key.starts_with("rt_") {
+                5
+            } else if key.starts_with("water") || key.starts_with("volumetrics") {
+                7
+            } else if ["tex_", "texture", "lod", "mip", "cull", "decoration"]
+                .iter()
+                .any(|part| key.contains(part))
+                || key.ends_with("_texture_quality")
+                || key == "object_detail_distance"
+            {
+                6
+            } else {
+                4
+            }
+        }
+    }
+}
+
+/// [nvfix] The Exit game row, last on the first tab: not an option.
 const EXIT: usize = usize::MAX;
 const EXIT_LABEL: &str = "Exit game";
 const EXIT_ABOUT: &str = "Closes the game and keeps the compiled shaders for the next start. Save your game first: unsaved progress is lost.";
 
-/// The options of page `page`, by index into the state's ([`EXIT`] for the Exit game row).
+/// The options of tab `page`, by index into the state's ([`EXIT`] for the Exit game row).
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     let mut list: Vec<usize> = (0..s.opts.len())
-        .filter(|&i| s.opts[i].def.page == PAGES[page])
+        .filter(|&i| tab_of(s.opts[i].def) == page)
         .collect();
     if page == 0 {
         list.push(EXIT);
     }
     list
+}
+
+/// [nvfix] The next tab with options on it, `step` (1 or `TABS.len() - 1`) along.
+fn turn(s: &State, page: usize, step: usize) -> usize {
+    let mut next = page;
+    for _ in 0..TABS.len() {
+        next = (next + step) % TABS.len();
+        if !on_page(s, next).is_empty() {
+            return next;
+        }
+    }
+    page
 }
 
 /// [nvfix] Alt+Enter switched the window: the borderless option keeps it (written to the
@@ -183,7 +237,17 @@ fn act_on(s: &mut State, act: u32) {
     let page = s.menu.page;
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
-    let Some(&o) = list.get(at) else { return };
+    let Some(&o) = list.get(at) else {
+        // An empty tab: only paging leaves it.
+        if act & (LEFT | PREV_PAGE) != 0 {
+            s.menu.page = turn(s, page, TABS.len() - 1);
+        } else if act & (RIGHT | NEXT_PAGE) != 0 {
+            s.menu.page = turn(s, page, 1);
+        } else if act & BACK != 0 {
+            close(s);
+        }
+        return;
+    };
     s.menu.note = None;
     let armed = std::mem::take(&mut s.menu.exit_armed);
     if o == EXIT && s.menu.edit.is_none() && act & CONFIRM != 0 {
@@ -217,9 +281,9 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & DOWN != 0 {
         s.menu.cursor[page] = (at + 1) % list.len();
     } else if act & (LEFT | PREV_PAGE) != 0 {
-        s.menu.page = (page + PAGES.len() - 1) % PAGES.len();
+        s.menu.page = turn(s, page, TABS.len() - 1);
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
-        s.menu.page = (page + 1) % PAGES.len();
+        s.menu.page = turn(s, page, 1);
     } else if act & CONFIRM != 0 {
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
@@ -381,38 +445,44 @@ fn show(s: &State) {
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let top = s.menu.top[page];
     let mut rows = Vec::new();
-    let mut title = vec![span(1, larp_core::i18n::text("menu.title"), Tone::Heading)];
-    let page_names = [
-        larp_core::i18n::text("menu.page.picture"),
-        larp_core::i18n::text("menu.page.untested"),
-    ];
-    let tabs_width: u16 = page_names
-        .iter()
-        .map(|name| larp_core::i18n::display_width(name) as u16 + 4)
-        .sum();
-    let mut column = (COLUMNS - 2).saturating_sub(tabs_width);
-    for (i, name) in page_names.iter().enumerate() {
-        let tone = if i == page { Tone::Value } else { Tone::Dim };
-        let text = if i == page {
-            format!("[{name}]")
-        } else {
-            format!(" {name} ")
-        };
-        let width = larp_core::i18n::display_width(&text) as u16 + 2;
-        title.push(span(column, text, tone));
-        column += width;
+    rows.push(row(
+        Band::Title,
+        vec![
+            span(1, larp_core::i18n::text("menu.title"), Tone::Heading),
+            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
+        ],
+    ));
+    // [nvfix] The tabs, the shown one in brackets; tabs with no options are left out.
+    let names: Vec<(usize, String)> = (0..TABS.len())
+        .filter(|&i| i == page || !on_page(s, i).is_empty())
+        .map(|i| {
+            let name = larp_core::i18n::text(TABS[i].0);
+            (i, if i == page { format!("[{name}]") } else { format!(" {name} ") })
+        })
+        .collect();
+    let width: usize = names.iter().map(|(_, t)| larp_core::i18n::display_width(t)).sum();
+    let mut strip = Vec::new();
+    if width <= (COLUMNS - 2) as usize {
+        let mut column = 1;
+        for (i, text) in names {
+            let tone = if i == page { Tone::Value } else { Tone::Dim };
+            let w = larp_core::i18n::display_width(&text) as u16;
+            strip.push(span(column, text, tone));
+            column += w;
+        }
+    } else {
+        // Too wide for the panel (a long translation): the shown tab alone.
+        let name = larp_core::i18n::text(TABS[page].0);
+        strip.push(span(1, format!("< {name} >"), Tone::Value));
     }
-    rows.push(row(Band::Title, title));
-    let about_page = match PAGES[page] {
+    rows.push(row(Band::Plain, strip));
+    let about_page = match TABS[page].1 {
         Page::Picture => larp_core::i18n::text("menu.page_about.picture"),
         Page::Untested => larp_core::i18n::text("menu.page_about.untested"),
     };
     rows.push(row(
         Band::Plain,
-        vec![
-            span(1, about_page, Tone::Dim),
-            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
-        ],
+        vec![span(1, about_page, Tone::Dim)],
     ));
     rows.push(rule());
     for slot in 0..VISIBLE {
@@ -527,4 +597,43 @@ fn show(s: &State) {
         columns: COLUMNS,
         rows,
     });
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::{TABS, tab_of};
+    use larp_game::settings::SETTINGS;
+
+    #[test]
+    fn every_setting_has_a_tab_of_its_own_section() {
+        let mut count = [0usize; TABS.len()];
+        for def in SETTINGS {
+            let tab = tab_of(def);
+            assert_eq!(TABS[tab].1, def.page, "{} on {}", def.key, TABS[tab].0);
+            count[tab] += 1;
+        }
+        for (i, n) in count.iter().enumerate() {
+            println!("{}: {n}", TABS[i].0);
+        }
+        assert!(count.iter().all(|&n| n > 0), "an empty tab: {count:?}");
+    }
+
+    #[test]
+    fn settings_go_where_americas_launcher_shows_them() {
+        let tab = |key: &str| {
+            let def = SETTINGS.iter().find(|d| d.key == key).unwrap_or_else(|| panic!("{key}"));
+            TABS[tab_of(def)].0.trim_start_matches("menu.tab.")
+        };
+        assert_eq!(tab("resolution"), "display");
+        assert_eq!(tab("first_person"), "controls");
+        assert_eq!(tab("upscaler_mode"), "upscaling");
+        assert_eq!(tab("reflex"), "frames");
+        assert_eq!(tab("motion_blur_scale"), "frames");
+        assert_eq!(tab("directional_shadow_quality"), "shadows");
+        assert_eq!(tab("tex_lod_scale_global"), "textures");
+        assert_eq!(tab("ped_max_texture_quality"), "textures");
+        assert_eq!(tab("water_quality"), "water");
+        assert_eq!(tab("volumetrics_quality"), "water");
+        assert_eq!(tab("particle_quality"), "quality");
+    }
 }

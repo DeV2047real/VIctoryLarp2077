@@ -54,7 +54,7 @@ in `options.ini`, `launcher.cmd` or F10). `LARP_HOME` names another package fold
 | **NVIDIA lighting** | No more blocky "mosaic" in the sun's shadows, dark faces or jumping window reflections on later starts: the samplers are made in a fixed order and the pipeline cache is named by them. |
 | **Settings menu** | Darner's look (dark purple panel, pink-to-cyan accent, smooth text with shadows) that scales with your screen. Long values no longer run into the next column. |
 | **DualSense** | PS button opens and closes the menu (as F10). The touchpad press opens the map. A tap of Create switches the first-person view (as F7). Create + Options still opens the menu. |
-| **Exit game** | Last line of the F10 Picture page: press A/Enter twice to close the game. The shaders are kept. |
+| **Exit game** | Last line of the F10 Display tab: press A/Enter twice to close the game. The shaders are kept. |
 | **Window icon** | The game window and its taskbar button show `xbs_logo_480.ico` from your game folder, if you put one there (`LARP_WINDOW_ICON` names another). |
 | **No screen sleep** | The display and PC stay on while the game runs, as with a video player (pad input alone did not count as activity). |
 | **Fullscreen remembered** | Alt+Enter is saved to the Borderless fullscreen setting, so the game opens the way you left it. |
@@ -81,9 +81,12 @@ XeSS's first start downloads Intel's XeSS SDK once (77 MB) into `bin\xess`.
 |---|---|---|
 | PS (or Create + Options) | F10 | Open / close |
 | D-pad, left stick | Arrows | Move |
-| L1 / R1 | Page Up / Page Down, Tab | Page |
+| L1 / R1 | Page Up / Page Down, Tab | Tab |
 | Cross | Enter | Change |
 | Circle | Esc | Back / close |
+
+The settings are on tabs, as Americas Launcher lays out the CNF runner's: Display, Controls, Upscaling,
+Frames, then the untested ones: Quality, Shadows, Textures, Water (and volumetrics).
 
 **Tip:** where a row shows `title (...)` or `default (...)`, picking the value itself (for example `high`
 instead of `default (high)`) makes sure it is applied.
@@ -94,7 +97,7 @@ instead of `default (high)`) makes sure it is applied.
 |---|---|
 | Blocky shadows or skin on an NVIDIA card | Keep `game_taa = auto` in `options.ini` (the default here). |
 | PS button opens Steam instead of the menu | Steam takes the PS button first: turn off PlayStation controller support for this game in Steam, or use Create + Options. |
-| Crash right after the shaders, or later: exit -2005270523 (the graphics card lost) | Keep Problems → GPU crash data on: larp learns from the crash and the next start avoids it. On NVIDIA, also Problems → NVIDIA shader heap → Raise to 2048 MB (one Windows prompt, once). Still happening? Send the logs. |
+| Crash right after the shaders, or later: exit -2005270523 (the graphics card lost) | Keep Problems → GPU crash data on: larp learns from the crash and the next start avoids it. On NVIDIA, also Problems → NVIDIA shader heap → Raise to 2048 MB (one Windows prompt, once), or start the game once as Administrator (it sets it itself). Still happening? Send the logs. |
 | Props or pictures flicker black indoors (NVIDIA) | Graphics → Low latency → NVIDIA Reflex, not Reflex + Boost (F10: NVIDIA Reflex → on) |
 | Short stutters while driving | Problems → Pipeline wait → 8 ms |
 | FSR frame generation stutters | Problems → Frame generation pacing → AMD swap chain (larp paces it by default) |

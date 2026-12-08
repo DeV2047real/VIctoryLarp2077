@@ -1,6 +1,7 @@
 //! Startup hardware & driver health advisor for `larp`.
 //!
-//! Checks (read-only, sub-millisecond, no admin required):
+//! Checks (read-only, sub-millisecond, no admin required; run as Administrator, a heap
+//! under 1024 MiB is set to 2048 MiB):
 //! 1. Whether an NVIDIA GPU still has the default 512 MiB shader heap (`0x001ABC0F`),
 //!    which can cause `0x887A0005` Device Lost crashes.
 //! 2. Whether desktop RAM is running below its SMBIOS rated speed (XMP/EXPO off).
@@ -19,7 +20,15 @@ pub fn check() {
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "larp.exe".to_owned());
     if let Some(heap_mb) = crate::nvprofile::query_heap_mb(&own) {
-        if heap_mb.is_none_or(|mb| mb < 1024) {
+        if heap_mb.is_none_or(|mb| mb < 1024) && elevated() {
+            // [nvfix] Started as Administrator: the driver profile can be written here, so it
+            // is, once (the driver reads it when a program starts: from the next start on).
+            let names = crate::nvprofile::exe_names(Some(&own), &[]);
+            match crate::nvprofile::install(2048, &names) {
+                Ok(()) => eprintln!("[advisor] Run as Administrator: NVIDIA shader heap set to 2048 MiB for the next start."),
+                Err(e) => eprintln!("[advisor] Run as Administrator, but the NVIDIA shader heap could not be set: {e:#}"),
+            }
+        } else if heap_mb.is_none_or(|mb| mb < 1024) {
             eprintln!("{}", larp_core::i18n::text("advisor.nv_heap_warn"));
             // The hint names this program as it is called in the package (victorylarp2077.exe).
             eprintln!("{}", larp_core::i18n::format("advisor.nv_heap_fix", &[&own]));
@@ -30,6 +39,17 @@ pub fn check() {
     if let Some((configured, rated)) = check_ram_below_rated() {
         eprintln!("{}", larp_core::i18n::format("advisor.ram_below_rated", &[&configured, &rated]));
     }
+}
+
+/// [nvfix] Whether this process runs elevated (as Administrator).
+#[cfg(windows)]
+fn elevated() -> bool {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn IsUserAnAdmin() -> i32;
+    }
+    // SAFETY: takes nothing, reads this process's token.
+    unsafe { IsUserAnAdmin() != 0 }
 }
 
 #[cfg(not(windows))]
