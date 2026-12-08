@@ -35,10 +35,12 @@ Laptops and PCs with a CPU's built-in graphics: in Windows Settings â†’ System â
 
 ## Americas Launcher (Custom Runner)
 
-1. Unpack the release zip once into `%LOCALAPPDATA%\larp` (your saves, settings and shader cache live
-   there too: `data\`, `cache\`). Coming from another larp folder? Copy its `data\` and `cache\` in.
-2. In Americas Launcher, add `https://git.gtahub.st/DeV2047/VIctoryLarp2077` as a Custom Runner, then
+1. In Americas Launcher, add `https://git.gtahub.st/DeV2047/VIctoryLarp2077` as a Custom Runner, then
    **Update Source**, **Build** and **Launch Game**.
+2. The first **Launch Game** downloads the newest release's zip from this repository (about 120 MB),
+   checks it against the SHA-256 in its release notes and unpacks it into `%LOCALAPPDATA%\larp`. Your saves,
+   settings and shader cache live there too (`data\`, `cache\`), not in the launcher's Pipeline Cache folder.
+   Coming from another larp folder? Copy its `data\` and `cache\` into `%LOCALAPPDATA%\larp` first.
 
 The build also makes `victory.exe`, which the launcher starts with `play`. It puts the fresh build into
 `%LOCALAPPDATA%\larp\bin` and starts the game through that folder's `launch.ps1`, so `options.ini` and the
