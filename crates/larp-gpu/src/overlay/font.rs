@@ -185,7 +185,7 @@ pub(super) fn rasterize_unicode(
 ) -> Option<Vec<u8>> {
     #[cfg(windows)]
     {
-        windows_gdi::rasterize(c, width_px, height_px, traditional_cjk)
+        windows_gdi::rasterize(c, width_px, height_px, traditional_cjk, false)
     }
     #[cfg(not(windows))]
     {
@@ -269,6 +269,7 @@ mod windows_gdi {
     const TRANSPARENT: i32 = 1;
     const ANTIALIASED_QUALITY: u32 = 4;
     const FW_NORMAL: i32 = 400;
+    const FW_SEMIBOLD: i32 = 600;
 
     fn installed(families: &[&str]) -> Vec<u16> {
         let wide = |name: &str| name.encode_utf16().chain([0]).collect::<Vec<u16>>();
@@ -318,20 +319,21 @@ mod windows_gdi {
         }
     }
 
-    type CacheKey = (char, u32, u32, bool);
+    type CacheKey = (char, u32, u32, bool, bool);
 
     pub(super) fn rasterize(
         c: char,
         width_px: u32,
         height_px: u32,
         traditional_cjk: bool,
+        bold: bool,
     ) -> Option<Vec<u8>> {
         if width_px == 0 || height_px == 0 {
             return None;
         }
         static CACHE: OnceLock<Mutex<HashMap<CacheKey, Vec<u8>>>> = OnceLock::new();
         let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        let key = (c, width_px, height_px, traditional_cjk);
+        let key = (c, width_px, height_px, traditional_cjk, bold);
         if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return Some(hit.clone());
         }
@@ -378,7 +380,8 @@ mod windows_gdi {
                 return None;
             }
             let old_bmp = SelectObject(dc, bmp);
-            let font = CreateFontW(-font_px, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, 0, face.as_ptr());
+            let weight = if bold { FW_SEMIBOLD } else { FW_NORMAL };
+            let font = CreateFontW(-font_px, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, 0, face.as_ptr());
             if font.is_null() {
                 SelectObject(dc, old_bmp);
                 DeleteObject(bmp);
@@ -422,5 +425,20 @@ mod windows_gdi {
         }
         cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, alpha.clone());
         Some(alpha)
+    }
+}
+
+/// [nvfix] Darner's look for the menu: any character (ASCII too) drawn by Windows' own
+/// anti-aliased text (Consolas, which keeps the grid's columns), semibold if `bold`, into a
+/// `width_px` x `height_px` coverage mask; `None` where GDI cannot.
+pub(super) fn rasterize_smooth(c: char, width_px: u32, height_px: u32, bold: bool) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        windows_gdi::rasterize(c, width_px, height_px, larp_core::i18n::language() == "zh-TW", bold)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (c, width_px, height_px, bold);
+        None
     }
 }

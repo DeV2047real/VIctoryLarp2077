@@ -189,17 +189,20 @@ struct Look {
     row: u32,
     /// A line around the panel.
     border: bool,
+    /// [nvfix] Darner's look: text by Windows' anti-aliased fonts with a drop shadow, an
+    /// accent bar on the title, a marker on the row picked.
+    smooth: bool,
 }
 
 impl Look {
-    /// The settings menu's, at a whole scale.
-    fn menu(scale: u32) -> Look {
-        Look { scale: scale as f32, margin: MARGIN, row: ROW_H, border: true }
+    /// The settings menu's.
+    fn menu(scale: f32) -> Look {
+        Look { scale, margin: MARGIN, row: ROW_H, border: true, smooth: true }
     }
 
     /// The corner panel's: closer set, with no line around it.
     fn corner(scale: f32) -> Look {
-        Look { scale, margin: 12, row: 22, border: false }
+        Look { scale, margin: 12, row: 22, border: false, smooth: false }
     }
 
     /// A length before scaling, in the picture's pixels.
@@ -208,22 +211,30 @@ impl Look {
     }
 }
 
-const BACKGROUND: [u8; 3] = [16, 18, 24];
-const BORDER: [u8; 3] = [58, 74, 102];
-const TITLE_BAND: [u8; 3] = [26, 32, 46];
-const SELECTED_BAND: [u8; 3] = [36, 54, 86];
-const RULE: [u8; 3] = [46, 54, 70];
-const MARK: [u8; 3] = [238, 241, 246];
+// [nvfix] Darner's theme (`darner-gpu/src/host/font.rs`, `theme`; GPL-3.0, as this is).
+const BACKGROUND: [u8; 3] = [17, 13, 28];
+const BORDER: [u8; 3] = [58, 43, 82];
+const TITLE_BAND: [u8; 3] = [24, 18, 40];
+const SELECTED_BAND: [u8; 3] = [35, 26, 56];
+const RULE: [u8; 3] = [42, 32, 61];
+const MARK: [u8; 3] = [232, 226, 244];
+/// The two accents: the bar on top runs from one to the other; the row picked has the first.
+const PINK: [u8; 3] = [255, 79, 163];
+const CYAN: [u8; 3] = [92, 235, 255];
+/// The shadow under every text of a smooth look.
+const SHADOW: [u8; 3] = [5, 3, 10];
+/// The accent bar's height before scaling.
+const ACCENT_H: u32 = 3;
 
 fn tone(tone: Tone) -> [u8; 3] {
     match tone {
-        Tone::Heading => [238, 241, 246],
-        Tone::Text => [214, 220, 230],
-        Tone::Dim => [128, 138, 152],
-        Tone::Value => [146, 210, 255],
-        Tone::Fixed => [228, 182, 100],
-        Tone::Now => [132, 204, 148],
-        Tone::Later => [212, 170, 112],
+        Tone::Heading => [232, 226, 244],
+        Tone::Text => [198, 190, 218],
+        Tone::Dim => [146, 136, 172],
+        Tone::Value => CYAN,
+        Tone::Fixed => [255, 110, 140],
+        Tone::Now => [92, 255, 184],
+        Tone::Later => [255, 184, 92],
         Tone::Rgb(colour) => colour,
     }
 }
@@ -251,15 +262,16 @@ fn size(panel: &Panel, look: &Look) -> (u32, u32) {
     (width, height)
 }
 
-/// The largest whole scale at which the menu's panel fits the output, from
-/// one for each 1080 rows of it; 0 if it does not fit at 1.
-fn scale(panel: &Panel, width: u32, height: u32) -> u32 {
-    let (w, h) = size(panel, &Look::menu(1));
-    let mut s = (height / 1080).max(1);
-    while s > 0 && (w * s > width || h * s > height) {
-        s -= 1;
+/// [nvfix] The scale the menu's panel is drawn at, as Darner scales its menu: 117% for each
+/// 1080 rows of the output (95% to 275%), in steps of an eighth, made smaller until the panel
+/// fits; 0 if it does not fit at a half.
+fn scale(panel: &Panel, width: u32, height: u32) -> f32 {
+    let (w, h) = size(panel, &Look::menu(1.0));
+    let mut s = ((height as f32 * 1.17 / 1080.0).clamp(0.95, 2.75) * 8.0).round() / 8.0;
+    while s >= 0.5 && (w as f32 * s > width as f32 || h as f32 * s > height as f32) {
+        s -= 0.125;
     }
-    s
+    if s >= 0.5 { s } else { 0.0 }
 }
 
 /// A panel drawn: `width` x `height` pixels, RGB, rows top to bottom.
@@ -298,13 +310,32 @@ fn raster(panel: &Panel, look: Look) -> Picture {
     let mut y = top(panel, &look);
     // Text, drawn once the bands are down: column, top before scaling, the
     // glyphs' size (1, or 2 for a head row's first span), text, colour.
-    let mut texts: Vec<(u32, u32, u32, &str, [u8; 3])> = Vec::new();
+    let mut texts: Vec<(u32, u32, u32, &str, [u8; 3], bool)> = Vec::new();
     for row in &panel.rows {
         let rh = row_height(&row.band, &look);
         let (y0, y1) = (px(y), px(y + rh));
         match &row.band {
-            Band::Title => fill(one, y0, width - one, y1, TITLE_BAND),
-            Band::Selected => fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, SELECTED_BAND),
+            Band::Title => {
+                fill(one, y0, width - one, y1, TITLE_BAND);
+                if look.smooth {
+                    // Darner's accent: a bar along the title's top, pink to cyan.
+                    let bar = px(ACCENT_H).max(1);
+                    let span = (width - 2 * one).max(1);
+                    for x in one..width - one {
+                        let t = (x - one) as f32 / span as f32;
+                        let c: [u8; 3] =
+                            std::array::from_fn(|n| (f32::from(PINK[n]) + (f32::from(CYAN[n]) - f32::from(PINK[n])) * t).round() as u8);
+                        fill(x, y0, x + 1, y0 + bar, c);
+                    }
+                }
+            }
+            Band::Selected => {
+                fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, SELECTED_BAND);
+                if look.smooth {
+                    // The row picked: a pink edge on its left, as Darner marks it.
+                    fill(px(look.margin / 2), y0, px(look.margin / 2) + px(ACCENT_H).max(1), y1, PINK);
+                }
+            }
             Band::Rule => {
                 let line = px(y + rh / 2);
                 fill(px(look.margin), line, width - px(look.margin), line + one, RULE);
@@ -357,23 +388,57 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 (true, _) => (1, first + 14),
                 (false, _) => (1, first),
             };
-            texts.push((u32::from(span.column), at, big, span.text.as_str(), tone(span.tone)));
+            let bold = span.tone == Tone::Heading;
+            texts.push((u32::from(span.column), at, big, span.text.as_str(), tone(span.tone), bold));
         }
         y += rh;
     }
     let is_zh_tw = larp_core::i18n::language() == "zh-TW";
-    for (column, top, big, text, colour) in texts {
+    // [nvfix] Lays a coverage mask of `w` x `h` at (x0, y0) over the picture in `colour`.
+    let blend = |pixels: &mut Vec<[u8; 3]>, mask: &[u8], x0: u32, y0: u32, w: u32, h: u32, colour: [u8; 3]| {
+        for y in y0..(y0 + h).min(height) {
+            for x in x0..(x0 + w).min(width) {
+                let alpha = mask[((y - y0) * w + (x - x0)) as usize];
+                if alpha > 0 {
+                    let cover = f32::from(alpha) / 255.0;
+                    let at = (y * width + x) as usize;
+                    let under = pixels[at];
+                    pixels[at] = std::array::from_fn(|n| {
+                        (f32::from(under[n]) + (f32::from(colour[n]) - f32::from(under[n])) * cover).round() as u8
+                    });
+                }
+            }
+        }
+    };
+    let shadow = look.scale.round().max(1.0) as u32;
+    for (column, top, big, text, colour, bold) in texts {
         let mut col = column;
+        // [nvfix] A smooth look sets the run at the font's own width (Consolas: 0.55 of its size),
+        // from where the grid puts its first column.
+        let mut sx = px(look.margin + column * CELL_W) as f32;
         for c in text.chars() {
             let cw = larp_core::i18n::char_width(c) as u32 * big;
+            let ch_px = px(GLYPH_H * big).max(1);
+            let font_px = ((ch_px as f32 * 0.88).round()).max(8.0);
+            let advance = if larp_core::i18n::char_width(c) == 2 { font_px } else { font_px * 0.55 };
             if col + cw > u32::from(panel.columns) {
                 break;
             }
             if c == ' ' {
                 col += cw;
+                sx += advance;
                 continue;
             }
-            if c.is_ascii() {
+            if look.smooth {
+                // Darner's text: Windows' anti-aliased glyph over its shadow.
+                let cw_px = advance.ceil() as u32 + 2;
+                let (x0, y0) = ((sx - 1.0).round().max(0.0) as u32, px(top));
+                if let Some(mask) = font::rasterize_smooth(c, cw_px, ch_px, bold) {
+                    blend(&mut pixels, &mask, x0 + shadow, y0 + shadow, cw_px, ch_px, SHADOW);
+                    blend(&mut pixels, &mask, x0, y0, cw_px, ch_px, colour);
+                }
+                sx += advance;
+            } else if c.is_ascii() {
                 let glyph = font::glyph(c);
                 let left = look.margin + col * CELL_W + big;
                 // The picture's pixels for one of the glyph's.
@@ -629,7 +694,7 @@ mod copy {
         let look_of = |panel: &Panel| match place {
             Place::Middle => {
                 let s = scale(panel, width, height);
-                (s > 0).then(|| Look::menu(s))
+                (s > 0.0).then(|| Look::menu(s))
             }
             Place::Corner | Place::Top => {
                 let look = Look::corner(corner_scale(height));

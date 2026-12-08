@@ -70,6 +70,9 @@ const LEFT_SHOULDER: u32 = 0x400;
 const RIGHT_SHOULDER: u32 = 0x800;
 const LEFT_STICK: u32 = 0x1000;
 const RIGHT_STICK: u32 = 0x2000;
+/// [nvfix] The PS button: the host's only (it opens the settings menu, as F10 does), never
+/// given to the title, whose pad has no such button ([`menu_input`] takes it off).
+const GUIDE: u32 = 0x8000_0000;
 
 /// Devices: host pad slots, the keyboard's stand-in pad, the keyboard.
 const PADS: usize = 4;
@@ -291,8 +294,14 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads and keyboard. While the menu takes the input
 /// the title gets pads at rest and no keys.
-fn menu_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<PadState>; PADS], Vec<KeyState>) {
+fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<PadState>; PADS], Vec<KeyState>) {
     use crate::settings as menu;
+    // [nvfix] The PS button opens and closes the menu, as F10 does; the title never sees it.
+    let mut guide = false;
+    for pad in pads.iter_mut().flatten() {
+        guide |= pad.buttons & GUIDE != 0;
+        pad.buttons &= !GUIDE;
+    }
     // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down.
     const KEYS: [(u8, u32); 11] = [
         (0x79, menu::TOGGLE),
@@ -321,6 +330,9 @@ fn menu_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<P
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
+    if guide {
+        held |= menu::TOGGLE;
+    }
     for pad in pads.iter().flatten() {
         // Controller toggle for the F10 settings menu (Issue #32):
         // View + Menu (Back+Start / Create+Options) or LB + RB + View.

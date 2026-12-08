@@ -18,7 +18,7 @@
 //! reader opens Sony's pads only; other HID pads are [`super::generic`]'s.
 
 use super::{
-    A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER,
+    A, B, DOWN, GUIDE, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER,
     RIGHT_STICK, UP, VIEW, X, Y,
 };
 
@@ -588,7 +588,7 @@ fn hat(value: u8) -> u32 {
 /// (the PS button and the mute button have no console pad button). Both pads
 /// lay the three bytes out alike; the DualShock 4's Share is the
 /// DualSense's Create.
-const BUTTONS: [(usize, u8, u32); 11] = [
+const BUTTONS: [(usize, u8, u32); 12] = [
     (0, 0x10, X), // square
     (0, 0x20, A), // cross
     (0, 0x40, B), // circle
@@ -600,6 +600,7 @@ const BUTTONS: [(usize, u8, u32); 11] = [
     (1, 0x40, LEFT_STICK),
     (1, 0x80, RIGHT_STICK),
     (2, 0x02, VIEW), // touchpad click
+    (2, 0x01, GUIDE), // [nvfix] PS: opens the settings menu (taken off before the title)
 ];
 
 /// The pad in one input report, `None` for a report of another kind.
