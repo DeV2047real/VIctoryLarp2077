@@ -55,6 +55,7 @@ in `options.ini`, `launcher.cmd` or F10). `LARP_HOME` names another package fold
 | **Settings menu** | Darner's look (dark purple panel, pink-to-cyan accent, smooth text with shadows) that scales with your screen. Long values no longer run into the next column. |
 | **DualSense** | PS button opens and closes the menu (as F10). The touchpad press opens the map. A tap of Create switches the first-person view (as F7). Create + Options still opens the menu. |
 | **Exit game** | Last line of the F10 Picture page: press A/Enter twice to close the game. The shaders are kept. |
+| **Window icon** | The game window and its taskbar button show `xbs_logo_480.ico` from your game folder, if you put one there (`LARP_WINDOW_ICON` names another). |
 | **No screen sleep** | The display and PC stay on while the game runs, as with a video player (pad input alone did not count as activity). |
 | **Fullscreen remembered** | Alt+Enter is saved to the Borderless fullscreen setting, so the game opens the way you left it. |
 | **Stability** | 24 fixes from larp v1.2.5 / v1.2.6-rc.1 (GPU queue fences, readbacks, sparse memory, barriers, audio, loader). |

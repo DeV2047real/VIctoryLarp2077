@@ -25,6 +25,8 @@ pub fn run(
     let prepared = larp_loader::prepare(&original)?;
     let original_hash = prepared.original_hash.clone();
     let hash = prepared.original_hash.to_hex();
+    // [nvfix] The window's icon: the player's own xbs_logo_480.ico beside the title, if it is there.
+    larp_hle::set_window_icon(exe.with_file_name("xbs_logo_480.ico"));
     let build = larp_game::identify(&hash);
     match build {
         Some(build) => println!("build          {} ({hash})", build.label),

@@ -15044,8 +15044,53 @@ fn switch_borderless(hwnd: HWND) {
     }
 }
 
+/// [nvfix] The `.ico` file the window and its taskbar button show, if there is one: the player's own
+/// (`xbs_logo_480.ico` beside the title's executable, set by `larp run`; `LARP_WINDOW_ICON` names
+/// another). Nothing of the title's is in this repository; without the file Windows' default stays.
+static WINDOW_ICON: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// [nvfix] Asks for the icon at `path` on the window made later (see [`WINDOW_ICON`]). The first
+/// call wins; `LARP_WINDOW_ICON` wins over it.
+pub fn set_window_icon(path: std::path::PathBuf) {
+    let path = std::env::var_os("LARP_WINDOW_ICON").filter(|p| !p.is_empty()).map_or(path, std::path::PathBuf::from);
+    let _ = WINDOW_ICON.set(path);
+}
+
+/// [nvfix] The large and small icons of [`WINDOW_ICON`], in the sizes Windows asks for here; `None`
+/// where the file is missing or not an icon.
+fn window_icons() -> (Option<HICON>, Option<HICON>) {
+    use std::os::windows::ffi::OsStrExt;
+    let Some(path) = WINDOW_ICON.get().filter(|p| p.is_file()) else {
+        return (None, None);
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let load = |metric_x, metric_y| {
+        // SAFETY: a terminated path; a shared-nothing icon loaded from the file.
+        unsafe {
+            LoadImageW(
+                None,
+                PCWSTR(wide.as_ptr()),
+                IMAGE_ICON,
+                GetSystemMetrics(metric_x),
+                GetSystemMetrics(metric_y),
+                LR_LOADFROMFILE,
+            )
+        }
+        .ok()
+        .map(|h| HICON(h.0))
+    };
+    let large = load(SM_CXICON, SM_CYICON);
+    let small = load(SM_CXSMICON, SM_CYSMICON);
+    match large {
+        Some(_) => tracing::info!(path = %path.display(), "window icon: taken from the file"),
+        None => tracing::warn!(path = %path.display(), "window icon: the file is not an icon Windows reads"),
+    }
+    (large, small)
+}
+
 fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
     const CLASS: PCWSTR = w!("larp");
+    let (icon, small_icon) = window_icons();
     // SAFETY: registers our class once and creates a window of it.
     unsafe {
         let instance = GetModuleHandleW(None)?;
@@ -15055,6 +15100,8 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             hInstance: instance.into(),
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hIcon: icon.unwrap_or_default(),
+            hIconSm: small_icon.unwrap_or_default(),
             ..Default::default()
         };
         RegisterClassExW(&class);
