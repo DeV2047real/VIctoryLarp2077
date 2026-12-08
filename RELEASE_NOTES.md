@@ -58,5 +58,5 @@ Also: Americas Launcher support, and the version in the F9 panel now follows the
 * `VIctoryLarp2077-1.1.zip`: the complete package (use this).
 * `victorylarp2077.exe`: only for this same package.
 
-SHA-256 of the zip: `ZIPHASH`
-SHA-256 of victorylarp2077.exe: `EXEHASH`
+SHA-256 of the zip: `238a2dc114473f113cfa9b87c6d8b26fe949d418d2080fe06170e19d82910ad7`
+SHA-256 of victorylarp2077.exe: `5a2d32c3ce9c21dd81526a2fe9bbe442bb87a0f915f75727cf14efc4b0f534c3`
