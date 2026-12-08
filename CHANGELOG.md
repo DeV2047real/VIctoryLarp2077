@@ -4,6 +4,18 @@ Changes of VIctoryLarp2077 and of larp-amd (`iceboerg00/larp-amd`) on top of [ga
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier entries are larp-amd's.
 
+## [VIctoryLarp2077 1.1] – 2026-12-08
+
+larp-amd amd-4.6.1 brought in (14 commits, authors kept): tile mappings wait for the copies before them
+(page-fault device losses, issue 698), XeSS frame generation holds its inputs until read (PR 639), FSR
+frame generation flicker (PR 622), descriptor slot reuse (PR 726), atomic placement budget (PR 727),
+subresource layouts of copies (PR 393), save migration keeps unreadable blobs (PR 725), ultrawide on
+Series S, US key places in bindings.ini, Anti-Lag 2 status, shader compiler guard on AMD. Package:
+`xess_fg = off` and `fg_proxy = off` by default; the launcher recommends DLSS 2x only on RTX 40/50, XeSS
+2x on other cards with 12 GB or more; its defaults button sets `game_taa = auto`. Also Americas
+Launcher support (`victory.exe play`, first-launch setup) and the version stamp following new commits.
+Shader recompile: no. Details: RELEASE_NOTES.md.
+
 ## [VIctoryLarp2077 1.0] – 2026-12-08
 
 Fork of larp-amd amd-4.6 for NVIDIA cards (sampler order, TAA default, shader translation as larp 1.2.4),

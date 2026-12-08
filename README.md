@@ -70,8 +70,9 @@ in `options.ini`, `launcher.cmd` or F10). `LARP_HOME` names another package fold
 
 Every setting says what it does under it. Options that do nothing on your card are hidden.
 
-**Frame generation:** Intel XeSS 2x by default, on every card. Its first start downloads Intel's XeSS SDK
-once (77 MB) into `bin\xess`.
+**Frame generation:** off by default. "Use the recommended settings" picks DLSS 2x on RTX 40/50, Intel
+XeSS 2x on other cards with 12 GB or more (RTX 20/30 have no DLSS frame generation), and none below that.
+XeSS's first start downloads Intel's XeSS SDK once (77 MB) into `bin\xess`.
 
 ## The settings menu (F10 / PS)
 
@@ -94,7 +95,8 @@ instead of `default (high)`) makes sure it is applied.
 | PS button opens Steam instead of the menu | Steam takes the PS button first: turn off PlayStation controller support for this game in Steam, or use Create + Options. |
 | Crash right after the shaders, or later: exit -2005270523 (the graphics card lost) | Keep Problems → GPU crash data on: larp learns from the crash and the next start avoids it. Still happening? Send the logs. |
 | Short stutters while driving | Problems → Pipeline wait → 8 ms |
-| FSR frame generation stutters, flickers or shows black frames | Problems → Frame generation pacing → larp |
+| FSR frame generation stutters | Problems → Frame generation pacing → AMD swap chain (larp paces it by default) |
+| Low fps with XeSS frame generation on an 8–10 GB card | Graphics → Frame generation → Off |
 | "memory allocation of ... bytes failed" | Set Windows' page file to "System managed" (larp needs about 11 GB) |
 | RX 5000, Vega or GTX 10 cards | Not supported: mesh shaders are needed (RX 6000 / RTX 2000 or newer) |
 
