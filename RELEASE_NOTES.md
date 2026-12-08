@@ -80,5 +80,5 @@ from [larpcity/larp](https://github.com/larpcity/larp) v1.2.4, v1.2.5 and v1.2.6
 * `VIctoryLarp2077-1.0.zip`: the complete package (use this).
 * `victorylarp2077.exe`: only for this same package.
 
-SHA-256 of the zip: `ZIP_SHA`
-SHA-256 of victorylarp2077.exe: `EXE_SHA`
+SHA-256 of the zip: `b42eac2043f0baa017b07175eeeddbe351337afb36653bd7950fab474fd7216b`
+SHA-256 of victorylarp2077.exe: `74fe646ae17c6e86bf7f21c1ddd57f75bfdf059b0985474a34a0a6d24e3ac662`
