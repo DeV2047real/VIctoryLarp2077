@@ -61,7 +61,7 @@ from [larpcity/larp](https://github.com/larpcity/larp) v1.2.4, v1.2.5 and v1.2.6
 
 * Use the complete ZIP: `bin\larp.exe` belongs to the `bin\shader-replace` of the same package.
 * **Shader rebuild: yes, once.** The cached pipelines are named differently now, so the first start
-  builds them again (10–30 minutes). Later starts take seconds.
+  builds them again (10â€“30 minutes). Later starts take seconds.
 * Updating from larp-amd: copy your `data\` folder over (saves and settings). Your old `options.ini` is
   not needed; set `game_taa = auto` if you keep yours.
 * If Steam runs with PlayStation controller support on, Steam may take the PS button for its own overlay.
@@ -73,5 +73,5 @@ from [larpcity/larp](https://github.com/larpcity/larp) v1.2.4, v1.2.5 and v1.2.6
 * `VIctoryLarp2047-1.0.zip`: the complete package (use this).
 * `larp.exe`: only for this same package.
 
-SHA-256 of the zip: `ZIP_SHA`
-SHA-256 of larp.exe: `EXE_SHA`
+SHA-256 of the zip: `c3b0eec4e4d10bbd22e3e8de58237dd491ea22572ec11626e642e69aafb0b9ba`
+SHA-256 of larp.exe: `eabcaa3da1afbf7c97e54036b3043afed421121a2440a26efa0b3eb6ecd68c5a`
