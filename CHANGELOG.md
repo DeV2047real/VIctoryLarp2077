@@ -1,6 +1,14 @@
 # Changelog
 
-Changes of this fork (`iceboerg00/larp-amd`) on top of [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp).
+Since VIctoryLarp2047 1.0 this file continues as the fork's changelog; earlier entries are larp-amd's.
+
+## [VIctoryLarp2047 1.0] – 2026-12-08
+
+Fork of larp-amd amd-4.6 for NVIDIA cards (sampler order, TAA default, shader translation as larp 1.2.4),
+24 fixes from larp v1.2.5 / v1.2.6-rc.1, PS button and touchpad, Exit game, remembered fullscreen,
+Darner's theme for the settings menu. Shader recompile: yes. Details: RELEASE_NOTES.md.
+
+Changes of VIctoryLarp2047 and of larp-amd (`iceboerg00/larp-amd`) on top of [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp).
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [2026.12.06-amd-4.3-test1] – 2026-12-06 (pre-release)
