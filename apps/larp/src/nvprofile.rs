@@ -359,6 +359,14 @@ pub fn install(mb: u32, exes: &[String]) -> Result<()> {
     for exe in exes {
         match drs.profile_of(exe)? {
             Some((_, name)) if name == PROFILE => println!("{exe}: already in \"{PROFILE}\""),
+            // Another profile (made by another larp build or by hand) that already has at least this
+            // much keeps its own value: lowering it is not ours to do.
+            Some((handle, name)) if drs.heap(handle)?.is_some_and(|have| have >= bytes) => {
+                println!(
+                    "{exe}: is in the profile \"{name}\" with {}; left as it is",
+                    describe(drs.heap(handle)?)
+                );
+            }
             Some((handle, name)) => {
                 drs.set_heap(handle, bytes)?;
                 println!(
@@ -373,7 +381,7 @@ pub fn install(mb: u32, exes: &[String]) -> Result<()> {
     }
     drs.save()?;
     println!(
-        "shader heap set to {mb} MiB. Start the game again for it to apply; `larp nv-profile --remove` takes it away."
+        "shader heap set to {mb} MiB. Start the game again for it to apply; `nv-profile --remove` takes it away."
     );
     Ok(())
 }

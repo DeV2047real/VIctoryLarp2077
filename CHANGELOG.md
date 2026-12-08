@@ -4,6 +4,16 @@ Changes of VIctoryLarp2077 and of larp-amd (`iceboerg00/larp-amd`) on top of [ga
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier entries are larp-amd's.
 
+## [Unreleased]
+
+* Launcher, Problems tab (NVIDIA cards): "NVIDIA shader heap" shows the driver's shader heap for the
+  game and raises it to 2048 MB with one Windows prompt, in place of the command from an Administrator
+  PowerShell. Ships with the next release's zip (the launcher is part of the package).
+* `nv-profile --mb`: an exe already in another driver profile with at least that much keeps its value
+  (it lowered a 3072 MB profile to 2048).
+* The startup advisor names the program as it is called (`victorylarp2077.exe`, not `larp.exe`) and
+  points to the launcher's button.
+
 ## [VIctoryLarp2077 1.1] – 2026-12-08
 
 larp-amd amd-4.6.1 brought in (14 commits, authors kept): tile mappings wait for the copies before them
