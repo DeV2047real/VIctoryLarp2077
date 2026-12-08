@@ -15,6 +15,7 @@ mod mods;
 #[cfg(windows)]
 mod nvprofile;
 mod pieces;
+mod play;
 mod run;
 mod shader;
 mod subrender;
@@ -167,6 +168,11 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    // `play` (or a bare start of `victory.exe`): the game through the package's launch.ps1, before
+    // anything else is set up (see play.rs).
+    if let Some(args) = play::requested() {
+        std::process::exit(play::run(&args));
+    }
     larp_core::logging::init();
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();

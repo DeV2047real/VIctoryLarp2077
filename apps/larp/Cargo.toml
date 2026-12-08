@@ -12,6 +12,12 @@ publish.workspace = true
 name = "victorylarp2077"
 path = "src/main.rs"
 
+# The same program as victory.exe: launchers that build runners from source (Americas Launcher's
+# custom runners) look for target\release\victory.exe and start it with `play` (see src/play.rs).
+[[bin]]
+name = "victory"
+path = "src/main.rs"
+
 [dependencies]
 larp-core.workspace = true
 larp-pe.workspace = true
@@ -26,7 +32,7 @@ clap.workspace = true
 walkdir.workspace = true
 larp-tracy.workspace = true
 tracing.workspace = true
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [features]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,

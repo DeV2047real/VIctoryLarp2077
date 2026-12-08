@@ -33,6 +33,18 @@ Alt+Enter switches between a window and borderless fullscreen, and the choice is
 Laptops and PCs with a CPU's built-in graphics: in Windows Settings → System → Display → Graphics, set
 `bin\victorylarp2077.exe` to High performance.
 
+## Americas Launcher (Custom Runner)
+
+1. Unpack the release zip once into `%LOCALAPPDATA%\larp` (your saves, settings and shader cache live
+   there too: `data\`, `cache\`). Coming from another larp folder? Copy its `data\` and `cache\` in.
+2. In Americas Launcher, add `https://git.gtahub.st/DeV2047/VIctoryLarp2077` as a Custom Runner, then
+   **Update Source**, **Build** and **Launch Game**.
+
+The build also makes `victory.exe`, which the launcher starts with `play`. It puts the fresh build into
+`%LOCALAPPDATA%\larp\bin` and starts the game through that folder's `launch.ps1`, so `options.ini` and the
+F10 menu work as always. The launcher's Series S choice is used; its other options are ignored (set them
+in `options.ini`, `launcher.cmd` or F10). `LARP_HOME` names another package folder.
+
 ## What is different from larp-amd
 
 | | |
