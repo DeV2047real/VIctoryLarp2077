@@ -1,11 +1,11 @@
-# VIctoryLarp2047
+# VIctoryLarp2077
 
 larp is a compatibility layer that runs Xbox Series titles natively on Windows, from files you supply.
-**VIctoryLarp2047** is a fork of [larp-amd](https://github.com/iceboerg00/larp-amd) 4.6, which keeps
+**VIctoryLarp2077** is a fork of [larp-amd](https://github.com/iceboerg00/larp-amd) 4.6, which keeps
 larp-amd's steady frame pacing and adds the lighting fixes NVIDIA cards need. It also ports the stability
 fixes of larp v1.2.5 and v1.2.6-rc.1, and has a DualSense-friendly settings menu in Darner's style.
 
-This repository contains no game files, code or assets. You supply your own. VIctoryLarp2047 is not
+This repository contains no game files, code or assets. You supply your own. VIctoryLarp2077 is not
 affiliated with or endorsed by any game developer or publisher.
 
 **⬇ Download the latest release** from this repository's Releases page: one zip, ready to run.
@@ -41,6 +41,7 @@ Laptops and PCs with a CPU's built-in graphics: in Windows Settings → System �
 | **Settings menu** | Darner's look (dark purple panel, pink-to-cyan accent, smooth text with shadows) that scales with your screen. Long values no longer run into the next column. |
 | **DualSense** | PS button opens and closes the menu (as F10). The touchpad press works as Create (the map). Create + Options still works too. |
 | **Exit game** | Last line of the F10 Picture page: press A/Enter twice to close the game. The shaders are kept. |
+| **No screen sleep** | The display and PC stay on while the game runs, as with a video player (pad input alone did not count as activity). |
 | **Fullscreen remembered** | Alt+Enter is saved to the Borderless fullscreen setting, so the game opens the way you left it. |
 | **Stability** | 24 fixes from larp v1.2.5 / v1.2.6-rc.1 (GPU queue fences, readbacks, sparse memory, barriers, audio, loader). |
 

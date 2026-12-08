@@ -13834,6 +13834,7 @@ impl Host {
                 tracing::warn!(error = %e, "window: DXGI still handles Alt+Enter (its full-screen state shows nothing)");
             }
             SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
+            keep_awake();
             // Apply startup display mode (`LARP_DISPLAY_MODE=borderless|fullscreen|windowed`)
             // asynchronously via PostMessageW to the window thread so we never deadlock the
             // Win32 message loop from the render thread (Issue #31 & Wine PR #23).
@@ -15095,4 +15096,41 @@ mod fault_address_tests {
         let va = sign_extended_fault(raw).unwrap_or(raw);
         assert_eq!(fault_in(va, source), " (fault at source +0x40000)");
     }
+}
+
+/// [nvfix] Keeps Windows from turning the display off, or the PC to sleep, while the game is
+/// shown, as a video player does: a pad read through SDL or HID is not input to Windows' idle
+/// timer, so pad-only play let the screen (and a TV on it) go dark. One thread asks for it
+/// (`SetThreadExecutionState`, which holds while that thread lives) and lives as long as the
+/// process. `LARP_KEEP_AWAKE=0` leaves it out.
+fn keep_awake() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if std::env::var("LARP_KEEP_AWAKE").is_ok_and(|v| v.trim() == "0") {
+            tracing::info!("keep awake: off (LARP_KEEP_AWAKE=0)");
+            return;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetThreadExecutionState(flags: u32) -> u32;
+        }
+        const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+        const ES_DISPLAY_REQUIRED: u32 = 0x0000_0002;
+        const ES_CONTINUOUS: u32 = 0x8000_0000;
+        let spawned = std::thread::Builder::new().name("larp-keep-awake".into()).spawn(|| {
+            // SAFETY: a plain request for this thread, with documented flags.
+            let was = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
+            if was == 0 {
+                tracing::warn!("keep awake: Windows refused the request; the display may still sleep");
+            } else {
+                tracing::info!("keep awake: the display and the PC stay on while the game runs");
+            }
+            loop {
+                std::thread::park();
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "keep awake: no thread");
+        }
+    });
 }

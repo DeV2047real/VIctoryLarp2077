@@ -1,4 +1,4 @@
-# VIctoryLarp2047 1.0
+# VIctoryLarp2077 1.0
 
 Based on [iceboerg00/larp-amd](https://github.com/iceboerg00/larp-amd) amd-4.6 (commit d9a350d), with fixes
 from [larpcity/larp](https://github.com/larpcity/larp) v1.2.4, v1.2.5 and v1.2.6-rc.1.
@@ -19,6 +19,10 @@ from [larpcity/larp](https://github.com/larpcity/larp) v1.2.4, v1.2.5 and v1.2.6
   semibold headings) with a drop shadow, and Darner's colours for values and "now"/"next start". The menu
   scales with the screen (about 117 % per 1080 lines) instead of whole steps. The corner performance
   panel keeps its pixel font.
+* **The screen no longer goes dark while you play with a pad**: Windows did not count DualSense or other
+  pad input (read through SDL or HID) as activity, so after the display timeout it turned the screen (and a
+  TV on it) off. larp now asks Windows to keep the display and the PC on while the game runs, as a video
+  player does. `LARP_KEEP_AWAKE=0` turns this off.
 * Menu hint line: `PS/F10 hide` (pad first, then keyboard, as the other hints).
 * `late_off` / `LARP_LATE_OFF` (diagnostic only): turns parts of the late-settle mode off
   (`all`, or any of `fill`, `copy`, `refresh`, `fetch`). Leave it at `none`.
@@ -70,8 +74,8 @@ from [larpcity/larp](https://github.com/larpcity/larp) v1.2.4, v1.2.5 and v1.2.6
 
 ## Downloads
 
-* `VIctoryLarp2047-1.0.zip`: the complete package (use this).
+* `VIctoryLarp2077-1.0.zip`: the complete package (use this).
 * `larp.exe`: only for this same package.
 
-SHA-256 of the zip: `c3b0eec4e4d10bbd22e3e8de58237dd491ea22572ec11626e642e69aafb0b9ba`
-SHA-256 of larp.exe: `eabcaa3da1afbf7c97e54036b3043afed421121a2440a26efa0b3eb6ecd68c5a`
+SHA-256 of the zip: `ZIP_SHA`
+SHA-256 of larp.exe: `EXE_SHA`
