@@ -125,11 +125,11 @@ static PACED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0
 pub enum State {
     /// The driver runs it.
     On,
-    /// Told off while frame generation paces the queue.
+    /// Off while frame generation paces the queue.
     Paused,
     /// The driver gave no Anti-Lag 2 interface (the log says why).
     Unavailable,
-    /// Not given to the driver yet (no game tick since it was asked for).
+    /// Not running yet, with no frame generation (no game tick since it was asked for).
     Waiting,
 }
 
@@ -140,11 +140,13 @@ pub fn status() -> Option<(State, u64)> {
     if !WANTED.load(Relaxed) {
         return None;
     }
+    // Frame generation from the first frame on never lets the driver hear MODE_ON: it is
+    // paused all the same (seen with XeSS 2x on 8 December), so ask frame generation first.
     let state = match (API.get(), GIVEN.load(Relaxed)) {
         (Some(Err(_)), _) => State::Unavailable,
         (_, MODE_ON) => State::On,
-        (_, NONE) => State::Waiting,
-        _ => State::Paused,
+        _ if fg_enabled() => State::Paused,
+        _ => State::Waiting,
     };
     Some((state, PACED.load(Relaxed)))
 }
