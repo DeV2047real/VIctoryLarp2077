@@ -676,7 +676,7 @@ impl Hub {
             let wait = asked.elapsed();
             let mut pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
             // `LARP_TRAINER=1`: publish host pad buttons to Z-ROX's shared page and hold menu buttons while open.
-            let all_buttons = pads.iter().flatten().fold(0u32, |b, p| b | p.buttons);
+            let all_buttons = pads.iter().flatten().fold(0u32, |b, p| b | (p.buttons & !GUIDE));
             let held_by_trainer = menu_share::exchange(all_buttons);
             if held_by_trainer != 0 {
                 for pad in pads.iter_mut().flatten() {

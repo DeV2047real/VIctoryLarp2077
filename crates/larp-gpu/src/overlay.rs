@@ -310,7 +310,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
     let mut y = top(panel, &look);
     // Text, drawn once the bands are down: column, top before scaling, the
     // glyphs' size (1, or 2 for a head row's first span), text, colour.
-    let mut texts: Vec<(u32, u32, u32, &str, [u8; 3], bool)> = Vec::new();
+    let mut texts: Vec<(u32, u32, u32, &str, [u8; 3], bool, u32)> = Vec::new();
     for row in &panel.rows {
         let rh = row_height(&row.band, &look);
         let (y0, y1) = (px(y), px(y + rh));
@@ -389,7 +389,9 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 (false, _) => (1, first),
             };
             let bold = span.tone == Tone::Heading;
-            texts.push((u32::from(span.column), at, big, span.text.as_str(), tone(span.tone), bold));
+            // [nvfix] A smooth run stops before the next span of its row begins.
+            let end = row.spans.get(n + 1).map_or(u32::from(panel.columns), |next| u32::from(next.column));
+            texts.push((u32::from(span.column), at, big, span.text.as_str(), tone(span.tone), bold, end));
         }
         y += rh;
     }
@@ -411,7 +413,8 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         }
     };
     let shadow = look.scale.round().max(1.0) as u32;
-    for (column, top, big, text, colour, bold) in texts {
+    for (column, top, big, text, colour, bold, end) in texts {
+        let stop = px(look.margin + end.saturating_sub(1).max(column + 1) * CELL_W) as f32;
         let mut col = column;
         // [nvfix] A smooth look sets the run at the font's own width (Consolas: 0.55 of its size),
         // from where the grid puts its first column.
@@ -421,13 +424,16 @@ fn raster(panel: &Panel, look: Look) -> Picture {
             let ch_px = px(GLYPH_H * big).max(1);
             let font_px = ((ch_px as f32 * 0.88).round()).max(8.0);
             let advance = if larp_core::i18n::char_width(c) == 2 { font_px } else { font_px * 0.55 };
-            if col + cw > u32::from(panel.columns) {
+            if !look.smooth && col + cw > u32::from(panel.columns) {
                 break;
             }
             if c == ' ' {
                 col += cw;
                 sx += advance;
                 continue;
+            }
+            if look.smooth && sx + advance > stop {
+                break;
             }
             if look.smooth {
                 // Darner's text: Windows' anti-aliased glyph over its shadow.
