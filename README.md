@@ -81,12 +81,20 @@ XeSS's first start downloads Intel's XeSS SDK once (77 MB) into `bin\xess`.
 |---|---|---|
 | PS (or Create + Options) | F10 | Open / close |
 | D-pad, left stick | Arrows | Move |
-| L1 / R1 | Page Up / Page Down, Tab | Tab |
+| L1 / R1 | Page Up / Page Down, Tab, Q / E | Tab |
+| Square (X on Xbox) | Space | New look: this row back to its default |
+| Triangle (Y on Xbox) | F | New look: every row of the tab back to its default (asks first) |
 | Cross | Enter | Change |
 | Circle | Esc | Back / close |
 
 The settings are on tabs, as Americas Launcher lays out the CNF runner's: Display, Controls, Upscaling,
 Frames, then the untested ones: Quality, Shadows, Textures, Water (and volumetrics).
+
+**Menu style, export and import** (Display tab, Menu): *Menu style* switches between the classic text panel
+and the new full-screen look ported from LarpCity v1.3.0 (see-through background and text size set beside it).
+*Export settings* writes every F10 setting to `larp-settings-export.ini` beside `settings.ini` and shows it in
+Explorer; *Import settings* reads such a file, from this build or from LarpCity (its texture options are read
+by this build's names; its own extras are skipped). Folders, paths and memory budgets are never in it.
 
 **Tip:** where a row shows `title (...)` or `default (...)`, picking the value itself (for example `high`
 instead of `default (high)`) makes sure it is applied.
@@ -127,7 +135,7 @@ in `docs/environment-variables.md`.
 
 - [larp](https://github.com/larpcity/larp) and the [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)
   fork, with their contributors; the fixes ported from larp v1.2.4, v1.2.5 and v1.2.6-rc.1 keep their
-  authors in the history.
+  authors in the history. The F10 menu's new look, export and import are ported from LarpCity v1.3.0.
 - [larp-amd](https://github.com/iceboerg00/larp-amd) by iceboerg00 and contributors, the base of this fork.
 - VIctory by Marvisak and contributors, the base of larp.
 - [Darner](https://github.com/tyr0nsur/Darner) (the settings menu's theme, DualSense, button prompts, mouse camera) and MrEikka/jaxe

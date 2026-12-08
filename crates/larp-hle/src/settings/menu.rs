@@ -24,6 +24,17 @@ pub const NEXT_PAGE: u32 = 0x80;
 pub const TOGGLE: u32 = 0x100;
 /// Not the menu's: F7 switches the `first_person` option, menu open or not.
 pub const FIRST_PERSON: u32 = 0x200;
+/// [nvfix] The row picked back to its default in the new look (X on a pad, Space).
+pub const RESET: u32 = 0x400;
+/// [nvfix] Every option of the new look's tab back to its default, asked first (Y on a pad, F).
+pub const RESET_ALL: u32 = 0x800;
+
+/// [nvfix] Whether the last press came from a pad (the new look shows its buttons).
+pub fn from_pad(pad: bool) {
+    if let Some(s) = state().as_mut() {
+        s.menu.look.pad = pad;
+    }
+}
 
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 /// A direction held repeats after this, then this often.
@@ -58,9 +69,68 @@ pub(super) struct Menu {
     /// Closed, and the title gets nothing until all is let go.
     swallow: bool,
     /// A line for the next panel (a refused change).
-    note: Option<String>,
+    pub(super) note: Option<String>,
     /// [nvfix] The Exit game row was confirmed once: the next confirm ends the game.
     exit_armed: bool,
+    /// [nvfix] The menu's own file (`menu_style.ini`: style, see-through, text size), as key
+    /// and value; `None` until read.
+    values: Option<std::collections::BTreeMap<String, String>>,
+    /// [nvfix] Where the cursor is in the new look.
+    pub(super) look: super::look::Place,
+}
+
+/// [nvfix] The menu's own file as it stands: read once, then as changed.
+fn values(s: &State) -> std::collections::BTreeMap<String, String> {
+    s.menu.values.clone().unwrap_or_else(|| super::menu_values(&s.path))
+}
+
+/// [nvfix] A value of the menu's own file.
+pub(super) fn value(s: &State, key: &str) -> Option<String> {
+    match &s.menu.values {
+        Some(v) => v.get(key).cloned(),
+        None => super::menu_values(&s.path).remove(key),
+    }
+}
+
+/// [nvfix] A value of the menu's own file set (`None`: taken out) and the file written.
+pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
+    let mut v = values(s);
+    match to {
+        Some(to) => v.insert(key.to_owned(), to.to_owned()),
+        None => v.remove(key),
+    };
+    let text: String = v.iter().map(|(k, x)| format!("{k} = {x}\n")).collect();
+    s.menu.values = Some(v);
+    if let Err(e) = save(&super::menu_path(&s.path), &text) {
+        println!("settings       menu: menu file not written ({e})");
+    }
+}
+
+/// [nvfix] Whether the classic panel is shown: it is unless the menu file asks for the new look.
+pub(super) fn classic(s: &State) -> bool {
+    value(s, "style").as_deref() != Some("new")
+}
+
+/// [nvfix] The see-through choices of the new look's background, in percent.
+pub(super) const SEES: [u8; 9] = [0, 10, 20, 30, 40, 50, 60, 70, 80];
+/// Darner's: a fifth of the game shows through.
+pub(super) const SEE_DEFAULT: u8 = 20;
+
+/// [nvfix] How much of the game shows through the new look, in percent.
+pub(super) fn see(s: &State) -> u8 {
+    value(s, "see").and_then(|v| v.parse().ok()).filter(|v| SEES.contains(v)).unwrap_or(SEE_DEFAULT)
+}
+
+/// [nvfix] The see-through set to `to` and kept in the menu's file.
+pub(super) fn set_see(s: &mut State, to: u8) {
+    set_value(s, "see", Some(&to.to_string()));
+}
+
+/// [nvfix] The other style, kept in its file.
+pub(super) fn switch_style(s: &mut State) {
+    let to = !classic(s);
+    set_value(s, "style", Some(if to { "classic" } else { "new" }));
+    println!("settings       menu: style -> {}", if to { "classic" } else { "new" });
 }
 
 /// [nvfix] The menu's tabs, laid out as the CNF runner's settings in Americas Launcher:
@@ -109,8 +179,17 @@ fn tab_of(def: &larp_game::settings::Setting) -> usize {
 
 /// [nvfix] The Exit game row, last on the first tab: not an option.
 const EXIT: usize = usize::MAX;
-const EXIT_LABEL: &str = "Exit game";
-const EXIT_ABOUT: &str = "Closes the game and keeps the compiled shaders for the next start. Save your game first: unsaved progress is lost.";
+/// [nvfix] The menu's style, the settings export and import: rows of the first tab, before Exit game.
+const STYLE_ROW: usize = usize::MAX - 1;
+const EXPORT_ROW: usize = usize::MAX - 2;
+const IMPORT_ROW: usize = usize::MAX - 3;
+
+/// [nvfix] Whether `o` is one of the rows that are not an option.
+fn special(o: usize) -> bool {
+    o >= IMPORT_ROW
+}
+pub(super) const EXIT_LABEL: &str = "Exit game";
+pub(super) const EXIT_ABOUT: &str = "Closes the game and keeps the compiled shaders for the next start. Save your game first: unsaved progress is lost.";
 
 /// The options of tab `page`, by index into the state's ([`EXIT`] for the Exit game row).
 fn on_page(s: &State, page: usize) -> Vec<usize> {
@@ -118,7 +197,7 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
         .filter(|&i| tab_of(s.opts[i].def) == page)
         .collect();
     if page == 0 {
-        list.push(EXIT);
+        list.extend([STYLE_ROW, EXPORT_ROW, IMPORT_ROW, EXIT]);
     }
     list
 }
@@ -152,11 +231,11 @@ pub(super) fn alt_enter_switched(s: &mut State, borderless: bool) {
 }
 
 /// Where `pick` stands in an option's picks: the default first.
-fn index(pick: Pick) -> usize {
+pub(super) fn index(pick: Pick) -> usize {
     pick.map_or(0, |i| i + 1)
 }
 
-fn pick(index: usize) -> Pick {
+pub(super) fn pick(index: usize) -> Pick {
     index.checked_sub(1)
 }
 
@@ -173,6 +252,20 @@ pub fn input(held: u32, anything: bool) -> bool {
     let Some(s) = guard.as_mut() else {
         return false;
     };
+    // [nvfix] The settings import's file dialog runs on a thread of its own: take its result,
+    // and give the title and the menu nothing while it is open.
+    if let Some(result) = super::share::take_picked() {
+        s.menu.note = Some(super::share::finish_pick(s, result));
+        s.menu.held = held;
+        if s.menu.open {
+            show(s);
+        }
+        return true;
+    }
+    if super::share::picking() {
+        s.menu.held = held;
+        return true;
+    }
     let pressed = held & !s.menu.held;
     s.menu.held = held;
     if pressed & FIRST_PERSON != 0
@@ -224,9 +317,10 @@ pub fn input(held: u32, anything: bool) -> bool {
     true
 }
 
-fn close(s: &mut State) {
+pub(super) fn close(s: &mut State) {
     s.menu.open = false;
     s.menu.edit = None;
+    s.menu.look.choosing = None;
     s.menu.repeat = None;
     s.menu.note = None;
     s.menu.swallow = true;
@@ -234,6 +328,10 @@ fn close(s: &mut State) {
 }
 
 fn act_on(s: &mut State, act: u32) {
+    if !classic(s) {
+        super::look::act_on(s, act);
+        return;
+    }
     let page = s.menu.page;
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
@@ -249,16 +347,16 @@ fn act_on(s: &mut State, act: u32) {
         return;
     };
     s.menu.note = None;
-    let armed = std::mem::take(&mut s.menu.exit_armed);
     if o == EXIT && s.menu.edit.is_none() && act & CONFIRM != 0 {
-        if armed {
-            println!("settings       menu: Exit game");
-            s.menu.note = Some("Closing the game...".to_owned());
-            // Off the input thread: the shader cache is written, then the process ends.
-            std::thread::spawn(crate::modules::lifecycle::exit_game);
-        } else {
-            s.menu.exit_armed = true;
-            s.menu.note = Some("Press A/Enter again to exit the game.".to_owned());
+        exit_pressed(s);
+        return;
+    }
+    s.menu.exit_armed = false;
+    if special(o) && act & CONFIRM != 0 {
+        match o {
+            STYLE_ROW => switch_style(s),
+            EXPORT_ROW => s.menu.note = Some(super::share::export(s)),
+            _ => s.menu.note = Some(super::share::start_import(s)),
         }
         return;
     }
@@ -306,9 +404,33 @@ fn act_on(s: &mut State, act: u32) {
     }
 }
 
+/// [nvfix] The Exit game row confirmed: the first time it asks again, the second it ends the
+/// game (the shader cache written first).
+pub(super) fn exit_pressed(s: &mut State) {
+    if std::mem::take(&mut s.menu.exit_armed) {
+        println!("settings       menu: Exit game");
+        s.menu.note = Some("Closing the game...".to_owned());
+        // Off the input thread: the shader cache is written, then the process ends.
+        std::thread::spawn(crate::modules::lifecycle::exit_game);
+    } else {
+        s.menu.exit_armed = true;
+        s.menu.note = Some("Press A/Enter again to exit the game.".to_owned());
+    }
+}
+
+/// [nvfix] Whether the Exit game row waits for its second press.
+pub(super) fn exit_armed(s: &State) -> bool {
+    s.menu.exit_armed
+}
+
+/// [nvfix] Another press than Exit game's second: it asks again next time.
+pub(super) fn disarm_exit(s: &mut State) {
+    s.menu.exit_armed = false;
+}
+
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
-fn change(s: &mut State, o: usize, to: Pick) {
+pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
     if opt.wanted == to {
         return;
@@ -428,18 +550,27 @@ fn when_text(when: When) -> (&'static str, Tone) {
     }
 }
 
-fn setting_label(def: &larp_game::settings::Setting) -> &str {
+pub(super) fn setting_label(def: &larp_game::settings::Setting) -> &str {
     let key = format!("setting.{}.label", def.key);
     larp_core::i18n::lookup(&key).unwrap_or(def.label)
 }
 
-fn setting_about(def: &larp_game::settings::Setting) -> &str {
+pub(super) fn setting_about(def: &larp_game::settings::Setting) -> &str {
     let key = format!("setting.{}.about", def.key);
     larp_core::i18n::lookup(&key).unwrap_or(def.about)
 }
 
-/// The panel for the menu as it stands, shown from the next present.
-fn show(s: &State) {
+/// [nvfix] The menu as it stands, shown from the next present: the new look, or the classic
+/// panel if it is chosen or the new look cannot be painted.
+pub(super) fn show(s: &State) {
+    if !classic(s) && super::look::show(s) {
+        return;
+    }
+    show_classic(s);
+}
+
+/// The classic panel for the menu as it stands, shown from the next present.
+fn show_classic(s: &State) {
     let page = s.menu.page;
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
@@ -500,6 +631,24 @@ fn show(s: &State) {
             ));
             continue;
         }
+        if special(o) {
+            // [nvfix] The menu's style, the export and the import: what a confirm does.
+            let tone = if selected { Tone::Heading } else { Tone::Text };
+            let (label, value) = match o {
+                STYLE_ROW => ("look.menu_style.label", "look.menu_style.classic"),
+                EXPORT_ROW => ("look.share.export.label", "look.share.export.value"),
+                _ => ("look.share.import.label", "look.share.import.value"),
+            };
+            rows.push(row(
+                if selected { Band::Selected } else { Band::Plain },
+                vec![
+                    span(LABEL_AT, larp_core::i18n::text(label), tone),
+                    span(VALUE_AT, larp_core::i18n::text(value), Tone::Value),
+                    span(WHEN_AT, larp_core::i18n::text("menu.when.now"), Tone::Now),
+                ],
+            ));
+            continue;
+        }
         let opt = &s.opts[o];
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let mut spans = vec![span(LABEL_AT, setting_label(opt.def), label_tone)];
@@ -534,9 +683,16 @@ fn show(s: &State) {
     }
     rows.push(rule());
     let on_exit = list.get(at) == Some(&EXIT);
-    let selected = list.get(at).filter(|&&o| o != EXIT).map(|&o| &s.opts[o]);
+    let selected = list.get(at).filter(|&&o| !special(o)).map(|&o| &s.opts[o]);
     let mut about = if on_exit {
         wrap(EXIT_ABOUT, (COLUMNS - 2) as usize)
+    } else if let Some(&o) = list.get(at).filter(|&&o| special(o)) {
+        let text = match o {
+            STYLE_ROW => larp_core::i18n::text("look.menu_style.about").to_owned(),
+            EXPORT_ROW => larp_core::i18n::format("look.share.export.about", &[&super::share::FILE_NAME]),
+            _ => larp_core::i18n::text("look.share.import.about").to_owned(),
+        };
+        wrap(&text, (COLUMNS - 2) as usize)
     } else {
         selected.map_or_else(Vec::new, |o| wrap(setting_about(o.def), (COLUMNS - 2) as usize))
     };

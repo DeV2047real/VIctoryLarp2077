@@ -19,7 +19,9 @@
 //! (`larp_game::settings::When::Reset`).
 
 mod file;
+mod look;
 mod menu;
+mod share;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -29,7 +31,8 @@ use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input, is_open,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad, input,
+    is_open,
 };
 
 /// An option's value: one of its choices, or `None`, the title's own (the
@@ -378,6 +381,24 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
     let new = path.with_extension("ini.new");
     std::fs::write(&new, text)?;
     std::fs::rename(&new, path)
+}
+
+/// [nvfix] The menu's own file beside the settings file (`menu::value`), as LarpCity names it.
+fn menu_path(settings: &Path) -> PathBuf {
+    settings.with_file_name("menu_style.ini")
+}
+
+/// [nvfix] The menu's own file as key and value.
+fn menu_values(settings: &Path) -> std::collections::BTreeMap<String, String> {
+    let text = std::fs::read(menu_path(settings)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    text.trim_start_matches('\u{FEFF}')
+        .lines()
+        .filter_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            Some((k.trim().to_owned(), v.trim().to_owned()))
+        })
+        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+        .collect()
 }
 
 /// Reads the settings file at `path`, writing it with its defaults first

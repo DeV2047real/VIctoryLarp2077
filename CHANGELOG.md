@@ -6,6 +6,12 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* F10 menu, ported from LarpCity v1.3.0 (GPL-3.0-or-later): **Menu style** (the classic panel or LarpCity's new full-screen
+  look, blended over the game, with its see-through and text size), **Export settings** and **Import settings**
+  (`larp-settings-export.ini`, LarpCity's format, so files go both ways). New keys: Q / E switch tabs,
+  Space / X resets a row, F / Y the tab. The style and sizes are kept in `menu_style.ini` beside `settings.ini`.
+* Locales: every language has the menu's new words (the tab names added before were in English only, which
+  failed the catalog test).
 * F10 menu: the settings are on tabs laid out as Americas Launcher shows the CNF runner's (Display,
   Controls, Upscaling, Frames, Quality, Shadows, Textures, Water) in place of two long pages.
 * Started as Administrator on an NVIDIA card whose shader heap is under 1024 MB, the game sets it to

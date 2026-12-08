@@ -340,8 +340,9 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
         }
         pad.buttons &= !(GUIDE | CREATE);
     }
-    // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down.
-    const KEYS: [(u8, u32); 11] = [
+    // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down; [nvfix] Q and E
+    // (the new look's tabs), Space and F (back to the default: the row, the tab).
+    const KEYS: [(u8, u32); 15] = [
         (0x79, menu::TOGGLE),
         (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),
@@ -353,8 +354,12 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
         (0x09, menu::NEXT_PAGE),
         (0x21, menu::PREV_PAGE),
         (0x22, menu::NEXT_PAGE),
+        (0x51, menu::PREV_PAGE),
+        (0x45, menu::NEXT_PAGE),
+        (0x20, menu::RESET),
+        (0x46, menu::RESET_ALL),
     ];
-    const BUTTONS: [(u32, u32); 8] = [
+    const BUTTONS: [(u32, u32); 10] = [
         (UP, menu::UP),
         (DOWN, menu::DOWN),
         (LEFT, menu::LEFT),
@@ -363,6 +368,8 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
         (B, menu::BACK),
         (LEFT_SHOULDER, menu::PREV_PAGE),
         (RIGHT_SHOULDER, menu::NEXT_PAGE),
+        (X, menu::RESET),
+        (Y, menu::RESET_ALL),
     ];
     let mut held = KEYS
         .iter()
@@ -393,7 +400,12 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
             }
         }
     }
-    let anything = !keys.is_empty() || pads.iter().flatten().any(PadState::pressed);
+    let pad_pressed = pads.iter().flatten().any(PadState::pressed);
+    let anything = !keys.is_empty() || pad_pressed;
+    if anything {
+        // [nvfix] The new look shows the pad's buttons or the keys, by what was used last.
+        menu::from_pad(pad_pressed && keys.is_empty());
+    }
     if menu::input(held, anything) {
         (pads.map(|p| p.map(|_| PadState::default())), Vec::new())
     } else {
