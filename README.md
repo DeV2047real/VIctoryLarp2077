@@ -109,7 +109,7 @@ in `docs/environment-variables.md`.
   authors in the history.
 - [larp-amd](https://github.com/iceboerg00/larp-amd) by iceboerg00 and contributors, the base of this fork.
 - VIctory by Marvisak and contributors, the base of larp.
-- Darner (the settings menu's theme, DualSense, button prompts, mouse camera) and MrEikka/jaxe
+- [Darner](https://github.com/tyr0nsur/Darner) (the settings menu's theme, DualSense, button prompts, mouse camera) and MrEikka/jaxe
   (RX 6000 fixes).
 
 Licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
