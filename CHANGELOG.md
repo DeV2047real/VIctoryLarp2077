@@ -8,7 +8,8 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 Fork of larp-amd amd-4.6 for NVIDIA cards (sampler order, TAA default, shader translation as larp 1.2.4),
 24 fixes from larp v1.2.5 / v1.2.6-rc.1, PS button and touchpad, Exit game, remembered fullscreen,
-Darner's theme for the settings menu. Shader recompile: yes. Details: RELEASE_NOTES.md.
+Darner's theme for the settings menu, no screen sleep while playing. Shader recompile: yes. Details:
+RELEASE_NOTES.md.
 
 
 ## [2026.12.06-amd-4.3-test1] – 2026-12-06 (pre-release)
