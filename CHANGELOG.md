@@ -11,6 +11,8 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   PowerShell. Ships with the next release's zip (the launcher is part of the package).
 * `nv-profile --mb`: an exe already in another driver profile with at least that much keeps its value
   (it lowered a 3072 MB profile to 2048).
+* DualSense / DualShock 4: a tap of Create switches the first-person view (as F7); the touchpad press stays
+  the map, and Create + Options (or L1 + R1 + Create) still opens the menu. Xbox pads keep View as before.
 * NVIDIA Reflex: the menu and the launcher say that Boost made indoor props flicker black on an RTX 3090
   (paintings, plates, shelves); plain On did not. On stays the default.
 * The startup advisor names the program as it is called (`victorylarp2077.exe`, not `larp.exe`) and

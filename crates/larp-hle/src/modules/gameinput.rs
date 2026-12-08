@@ -73,6 +73,10 @@ const RIGHT_STICK: u32 = 0x2000;
 /// [nvfix] The PS button: the host's only (it opens the settings menu, as F10 does), never
 /// given to the title, whose pad has no such button ([`menu_input`] takes it off).
 const GUIDE: u32 = 0x8000_0000;
+/// [nvfix] A PlayStation pad's Create button: the host's only, never given to the title (its map
+/// is the touchpad's press, View). Tapped, it switches the first-person view; held with Options, or
+/// with both bumpers, it is View in the menu's chords ([`menu_input`]).
+const CREATE: u32 = 0x4000_0000;
 
 /// Devices: host pad slots, the keyboard's stand-in pad, the keyboard.
 const PADS: usize = 4;
@@ -291,16 +295,50 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
+/// [nvfix] Whether Create was tapped: true at the poll it is let go, unless one of the menu's chords
+/// joined it while it was held (`chord`). Taken at the release, so that Create + Options opens the
+/// menu without switching the view first.
+fn create_tap(held: bool, chord: bool) -> bool {
+    static DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static CHORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if held {
+        if !DOWN.swap(true, Ordering::Relaxed) {
+            CHORDED.store(false, Ordering::Relaxed);
+        }
+        if chord {
+            CHORDED.store(true, Ordering::Relaxed);
+        }
+        false
+    } else {
+        DOWN.swap(false, Ordering::Relaxed) && !CHORDED.load(Ordering::Relaxed)
+    }
+}
+
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads and keyboard. While the menu takes the input
 /// the title gets pads at rest and no keys.
 fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<PadState>; PADS], Vec<KeyState>) {
     use crate::settings as menu;
     // [nvfix] The PS button opens and closes the menu, as F10 does; the title never sees it.
+    // [nvfix] A PlayStation pad's Create is the host's too (`CREATE`): the chords below take it as
+    // View, and tapped alone it switches the first-person view (F7). It is taken off here, before
+    // the title, whose map is the touchpad's press (View).
     let mut guide = false;
-    for pad in pads.iter_mut().flatten() {
+    let mut create = false;
+    let mut create_chord = false;
+    let mut chord_buttons = [0u32; PADS];
+    for (seen, pad) in chord_buttons.iter_mut().zip(pads.iter_mut()) {
+        let Some(pad) = pad else { continue };
         guide |= pad.buttons & GUIDE != 0;
-        pad.buttons &= !GUIDE;
+        *seen = pad.buttons & !(GUIDE | CREATE);
+        if pad.buttons & CREATE != 0 {
+            create = true;
+            *seen |= VIEW;
+            // Options or both bumpers with it make it one of the menu's chords, not a tap.
+            const BUMPERS: u32 = LEFT_SHOULDER | RIGHT_SHOULDER;
+            create_chord |= pad.buttons & MENU != 0 || pad.buttons & BUMPERS == BUMPERS;
+        }
+        pad.buttons &= !(GUIDE | CREATE);
     }
     // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down.
     const KEYS: [(u8, u32); 11] = [
@@ -333,13 +371,17 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
     if guide {
         held |= menu::TOGGLE;
     }
-    for pad in pads.iter().flatten() {
+    if create_tap(create, create_chord) {
+        held |= menu::FIRST_PERSON;
+    }
+    for (pad, &buttons) in pads.iter().zip(&chord_buttons) {
+        let Some(pad) = pad else { continue };
         // Controller toggle for the F10 settings menu (Issue #32):
         // View + Menu (Back+Start / Create+Options) or LB + RB + View.
         const CHORD_VIEW_MENU: u32 = VIEW | MENU;
         const CHORD_BUMPERS_VIEW: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
-        if (pad.buttons & CHORD_VIEW_MENU) == CHORD_VIEW_MENU
-            || (pad.buttons & CHORD_BUMPERS_VIEW) == CHORD_BUMPERS_VIEW
+        if (buttons & CHORD_VIEW_MENU) == CHORD_VIEW_MENU
+            || (buttons & CHORD_BUMPERS_VIEW) == CHORD_BUMPERS_VIEW
         {
             held |= menu::TOGGLE;
         }
@@ -676,7 +718,7 @@ impl Hub {
             let wait = asked.elapsed();
             let mut pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
             // `LARP_TRAINER=1`: publish host pad buttons to Z-ROX's shared page and hold menu buttons while open.
-            let all_buttons = pads.iter().flatten().fold(0u32, |b, p| b | (p.buttons & !GUIDE));
+            let all_buttons = pads.iter().flatten().fold(0u32, |b, p| b | (p.buttons & !(GUIDE | CREATE)));
             let held_by_trainer = menu_share::exchange(all_buttons);
             if held_by_trainer != 0 {
                 for pad in pads.iter_mut().flatten() {
@@ -1679,5 +1721,28 @@ mod menu_share {
             return 0;
         }
         MENU_BUTTONS
+    }
+}
+
+#[cfg(test)]
+mod create_tests {
+    use super::create_tap;
+
+    /// One test, in order: [`create_tap`] keeps its state in statics.
+    #[test]
+    fn create_alone_taps_at_release_and_a_chord_does_not() {
+        // A tap: nothing while held, the switch when let go, nothing after.
+        assert!(!create_tap(true, false));
+        assert!(!create_tap(true, false));
+        assert!(create_tap(false, false));
+        assert!(!create_tap(false, false));
+        // Create + Options: the menu's chord, no switch when let go, even if Options goes first.
+        assert!(!create_tap(true, false));
+        assert!(!create_tap(true, true));
+        assert!(!create_tap(true, false));
+        assert!(!create_tap(false, false));
+        // The next tap switches again.
+        assert!(!create_tap(true, false));
+        assert!(create_tap(false, false));
     }
 }

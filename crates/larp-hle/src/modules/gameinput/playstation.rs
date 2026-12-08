@@ -18,7 +18,7 @@
 //! reader opens Sony's pads only; other HID pads are [`super::generic`]'s.
 
 use super::{
-    A, B, DOWN, GUIDE, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER,
+    A, B, CREATE, DOWN, GUIDE, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER,
     RIGHT_STICK, UP, VIEW, X, Y,
 };
 
@@ -595,7 +595,7 @@ const BUTTONS: [(usize, u8, u32); 12] = [
     (0, 0x80, Y), // triangle
     (1, 0x01, LEFT_SHOULDER),
     (1, 0x02, RIGHT_SHOULDER),
-    (1, 0x10, VIEW), // create
+    (1, 0x10, CREATE), // [nvfix] create: the host's (a tap switches the first-person view)
     (1, 0x20, MENU), // options
     (1, 0x40, LEFT_STICK),
     (1, 0x80, RIGHT_STICK),
@@ -1699,7 +1699,8 @@ mod tests {
         usb[8] = 0;
         usb[9] = 255;
         let pad = parse(Sony::DualShock4, &usb, false).unwrap();
-        assert_eq!(pad.buttons, B | RIGHT | VIEW | RIGHT_STICK);
+        // [nvfix] Share (Create) is the host's; the touchpad click is View.
+        assert_eq!(pad.buttons, B | RIGHT | CREATE | VIEW | RIGHT_STICK);
         assert_eq!(
             (pad.right_x, pad.right_y, pad.right_trigger),
             (1.0, 1.0, 1.0)

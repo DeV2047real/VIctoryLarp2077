@@ -35,7 +35,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    A, B, DOWN, GUIDE, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PADS, Packets, PadState, RIGHT,
+    A, B, CREATE, DOWN, GUIDE, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PADS, Packets, PadState, RIGHT,
     RIGHT_SHOULDER, RIGHT_STICK, Rumbler, Source, UP, VIEW, X, Y, host, lock,
 };
 
@@ -60,7 +60,7 @@ const SDL_INIT_GAMEPAD: u32 = 0x2000;
 /// `SDL_GamepadButton` by position (south: Xbox A, PlayStation cross), and
 /// our bit for it. Not given to the title: paddles, misc. [nvfix] The guide (PS) button is the
 /// host's (`GUIDE`: it opens the settings menu, taken off before the title), and the touchpad
-/// press is View (Create), as a PlayStation title takes it.
+/// press is View (the map). A PlayStation pad's Create (back) is the host's too (\Raw::read\).
 const BUTTONS: [(c_int, u32); 16] = [
     (0, A), // south
     (1, B), // east
@@ -136,6 +136,7 @@ api! {
     close_gamepad: c"SDL_CloseGamepad" => unsafe extern "C" fn(Gamepad),
     gamepad_connected: c"SDL_GamepadConnected" => unsafe extern "C" fn(Gamepad) -> bool,
     get_gamepad_name: c"SDL_GetGamepadName" => unsafe extern "C" fn(Gamepad) -> *const c_char,
+    get_gamepad_type: c"SDL_GetGamepadType" => unsafe extern "C" fn(Gamepad) -> c_int,
     get_gamepad_button: c"SDL_GetGamepadButton" => unsafe extern "C" fn(Gamepad, c_int) -> bool,
     get_gamepad_axis: c"SDL_GetGamepadAxis" => unsafe extern "C" fn(Gamepad, c_int) -> i16,
     rumble_gamepad: c"SDL_RumbleGamepad" => unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
@@ -336,13 +337,19 @@ struct Raw {
 
 impl Raw {
     fn read(api: &Api, gamepad: Gamepad) -> Raw {
+        // [nvfix] On a PlayStation pad (`SDL_GamepadType` PS3, PS4, PS5) SDL's back button is
+        // Create: the host's (`CREATE`, a tap switches the first-person view). The touchpad's press
+        // stays View, the title's map. Other pads keep back as View.
+        const BACK: c_int = 4;
+        // SAFETY: an open gamepad.
+        let playstation = matches!(unsafe { (api.get_gamepad_type)(gamepad) }, 4..=6);
         // SAFETY: an open gamepad and SDL's button and axis numbers.
         unsafe {
             Raw {
                 buttons: BUTTONS
                     .iter()
                     .filter(|&&(button, _)| (api.get_gamepad_button)(gamepad, button))
-                    .fold(0, |all, (_, bit)| all | bit),
+                    .fold(0, |all, &(button, bit)| all | if playstation && button == BACK { CREATE } else { bit }),
                 axes: std::array::from_fn(|axis| (api.get_gamepad_axis)(gamepad, axis as c_int)),
             }
         }
