@@ -89,6 +89,27 @@ fn note_pad_kind(buttons: u32, playstation: bool) {
     }
 }
 
+/// [nvfix] Whether a pad was used after the mouse and keyboard: the cursor is hidden over the
+/// window then (`lifecycle`'s WM_SETCURSOR), not left as Windows' starting one.
+static PAD_IN_USE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [nvfix] See [`PAD_IN_USE`].
+pub fn pad_in_use() -> bool {
+    PAD_IN_USE.load(Ordering::Relaxed)
+}
+
+/// [nvfix] The mouse moved or a key was pressed: the cursor shows again.
+pub fn mouse_or_keys_used() {
+    PAD_IN_USE.store(false, Ordering::Relaxed);
+}
+
+/// [nvfix] A pad's button was pressed: the cursor goes (asked of the window at once).
+fn pad_used() {
+    if !PAD_IN_USE.swap(true, Ordering::Relaxed) {
+        mnk::refresh_cursor();
+    }
+}
+
 /// Devices: host pad slots, the keyboard's stand-in pad, the keyboard.
 const PADS: usize = 4;
 const FALLBACK: usize = PADS;
@@ -380,20 +401,30 @@ pub fn xinput_buttons() -> Option<u16> {
 /// overlay a mod has open (Meritline's achievements), and is nothing to one that has none.
 static CLOSE_UNTIL: AtomicU64 = AtomicU64::new(0);
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
-/// [nvfix] How long that press of B lasts: some of a mod's polls see it held, then let go.
-const CLOSE_PRESS: Duration = Duration::from_millis(200);
+/// [nvfix] The close is two presses of B, each this long with as long between: a mod that
+/// misses one (polling slowly, or taking B only as a new press) has the other.
+const CLOSE_PRESS: Duration = Duration::from_millis(150);
 
-/// [nvfix] Closes the overlays mods have open (by a press of B in their XInput, never given to
+/// [nvfix] Closes the overlays mods have open (by presses of B in their XInput, never given to
 /// the title): the settings menu (F10), the performance panel (F9) or the title's pause menu is
 /// opening.
 pub fn close_mod_overlays() {
-    let until = EPOCH.elapsed() + CLOSE_PRESS;
+    let until = EPOCH.elapsed() + CLOSE_PRESS * 3;
     CLOSE_UNTIL.store(until.as_millis() as u64, Ordering::Relaxed);
 }
 
-/// [nvfix] Whether the mods' XInput shows B held now ([`close_mod_overlays`]).
+/// [nvfix] Whether the mods' XInput shows B held now ([`close_mod_overlays`]): the first and the
+/// third of three [`CLOSE_PRESS`] spans.
 pub fn xinput_close_press() -> bool {
-    (EPOCH.elapsed().as_millis() as u64) < CLOSE_UNTIL.load(Ordering::Relaxed)
+    let now = EPOCH.elapsed().as_millis() as u64;
+    let until = CLOSE_UNTIL.load(Ordering::Relaxed);
+    let span = CLOSE_PRESS.as_millis() as u64;
+    now < until && (until - now > 2 * span || until - now <= span)
+}
+
+/// [nvfix] Whether the PS button has been held long enough to be Guide ([`GUIDE_HOLD`]).
+pub fn guide_held_long() -> bool {
+    GUIDE_LONG.load(Ordering::Relaxed)
 }
 
 /// [nvfix] Our pad's buttons as XInput's (`wButtons`); Guide from [`GUIDE_LONG`].
@@ -533,6 +564,11 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
     }
     let pad_pressed = pads.iter().flatten().any(PadState::pressed);
     let anything = !keys.is_empty() || pad_pressed;
+    if pad_pressed && keys.is_empty() {
+        pad_used();
+    } else if !keys.is_empty() {
+        mouse_or_keys_used();
+    }
     if anything {
         // [nvfix] The new look shows the pad's buttons or the keys, by what was used last.
         // A PlayStation pad's shapes when the pad pressed is one (by its slot).
@@ -1939,10 +1975,14 @@ mod close_tests {
 
     /// [nvfix] Asked to close the mods' overlays, their XInput shows B for a moment, then not.
     #[test]
-    fn closing_is_a_short_press_of_b() {
+    fn closing_is_two_short_presses_of_b() {
         close_mod_overlays();
-        assert!(xinput_close_press());
-        std::thread::sleep(CLOSE_PRESS + Duration::from_millis(50));
-        assert!(!xinput_close_press());
+        assert!(xinput_close_press(), "pressed");
+        std::thread::sleep(CLOSE_PRESS + Duration::from_millis(40));
+        assert!(!xinput_close_press(), "let go between");
+        std::thread::sleep(CLOSE_PRESS);
+        assert!(xinput_close_press(), "pressed again");
+        std::thread::sleep(CLOSE_PRESS);
+        assert!(!xinput_close_press(), "let go");
     }
 }

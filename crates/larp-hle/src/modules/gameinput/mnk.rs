@@ -732,6 +732,11 @@ pub(crate) fn refresh_cursor_clip(hwnd: HWND) {
     }
 }
 
+/// [nvfix] Asks the title's window to set its cursor again (a pad was taken up: it hides).
+pub(crate) fn refresh_cursor() {
+    notify_window_cursor(GAME_HWND.load(Ordering::Relaxed) as HWND);
+}
+
 /// Asks the window's thread to set its cursor again (hidden while captured).
 fn notify_window_cursor(hwnd: HWND) {
     if hwnd.is_null() {

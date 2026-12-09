@@ -6,6 +6,12 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Cursor with a controller**: the mouse pointer (Windows' loading wheel at the start) is hidden over the
+  game window once a controller button is pressed, and shows again when the mouse moves.
+* **Achievements close reliably**: opening the pause menu, F9 or F10 now sends the close to the mod twice,
+  so a mod that misses one press still closes. With an XInput pad (an Xbox pad, or DS4Windows), the mod sees
+  Guide only while PS is held, not on each tap: a tap opens the settings and no longer also toggles the list.
+
 * **PS button, tap or hold**: a tap opens and closes F10 (now at the release); held for half a second it
   is the Xbox Guide button for mods that read XInput, so Meritline's achievements open on a DualSense.
 * **Mods see the pad through XInput**: a mod that looks up `XInputGetState` or `XInputGetStateEx` gets

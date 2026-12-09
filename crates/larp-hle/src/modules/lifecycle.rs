@@ -168,6 +168,21 @@ fn hook(hwnd: HWND) {
 /// (`super::gameinput::mnk`): `Some` answers the message, the title does not see it.
 fn mouse_and_keyboard(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     use super::gameinput::mnk;
+    // [nvfix] Played with a pad: no cursor over the window (not Windows' starting one, which
+    // stayed until a click took the mouse), until the mouse moves again.
+    match message {
+        wm::WM_MOUSEMOVE => super::gameinput::mouse_or_keys_used(),
+        wm::WM_SETCURSOR
+            if (lparam & 0xffff) == wm::HTCLIENT as isize
+                && super::gameinput::pad_in_use()
+                && !crate::settings::is_open() =>
+        {
+            // SAFETY: a plain cursor call on the window's thread.
+            unsafe { wm::SetCursor(std::ptr::null_mut()) };
+            return Some(1);
+        }
+        _ => {}
+    }
     if !mnk::enabled() {
         return None;
     }
