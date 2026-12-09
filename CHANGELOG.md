@@ -6,6 +6,19 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+Ported from Valhalla Build 1.0 (bulacha2/VALHALLA-Community-Port, GPL-3.0-or-later), with its tests:
+
+* **Saves**: a newer save version folder that does not read (a stray, an empty folder, a broken manifest)
+  no longer hides the committed save below it, is never deleted, and does not block the next save, which
+  goes above it; `v01`-like folders are ignored. A kept file NTFS cannot link again (1024 links) is
+  written anew. A test kills the process at every step of an update and of a deletion: the old save or
+  the new one is left, never a mix.
+* **A freeze at start**: a system DLL is no longer loaded while the runner's module cache is locked. Game
+  code running under Windows' loader lock (a thread start, a TLS callback) could look a function up at
+  that moment, and each waited for the other.
+* **Memory mapping**: a page count or an end past the address space is refused, not wrapped into a
+  mapping of the wrong size.
+
 ## [VIctoryLarp2077 1.2] – 2026-12-08
 
 * The repository is on GitHub (`DeV2047real/VIctoryLarp2077`); git.gtahub.st stays a mirror. The first-start

@@ -863,6 +863,14 @@ pub extern "system" fn XMemMapPhysicalPages(
     pages: *const usize,
 ) -> *mut c_void {
     let base = address as usize;
+    // [nvfix, from Valhalla Build 1.0] A page count or an end past the address space is refused:
+    // wrapped, it would map (or unmap) a range of the wrong size.
+    let Some(len) = n.checked_mul(PAGE) else {
+        return std::ptr::null_mut();
+    };
+    if base.checked_add(len).is_none() {
+        return std::ptr::null_mut();
+    }
     #[cfg(feature = "diagnostics")]
     count_change(n, !pages.is_null());
     let mut physical = physical();
@@ -898,10 +906,10 @@ pub extern "system" fn XMemMapPhysicalPages(
     // the range again; go on if it lies inside the range waited for, else
     // wait again over the union of the two. The lock order is then the
     // spans' wait before the table, never the table and then the wait.
-    let (from, to) = reach(&physical, base, n * PAGE);
+    let (from, to) = reach(&physical, base, len);
     let (from, to) = if pages.is_null() { (from, to) } else { joins(&physical, from, to) };
     let _changing = larp_gpu::title_memory_remapping(from, to - from);
-    unmap(&mut physical, base, n * PAGE);
+    unmap(&mut physical, base, len);
     if pages.is_null() {
         return address;
     }
@@ -1422,7 +1430,9 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
     if len == 0 {
         return;
     }
-    let end = base + len;
+    let Some(end) = base.checked_add(len) else {
+        return;
+    };
     // Views do not overlap: the one holding `base`, then those starting
     // inside.
     let first = physical
@@ -1588,5 +1598,22 @@ pub(crate) fn module() -> HleModule {
             hle_export!(XMemGetWorkingSetStatistics),
             hle_export!(XMemTransferMemory),
         ],
+    }
+}
+
+#[cfg(test)]
+mod overflow_tests {
+    use super::*;
+
+    /// [nvfix, from Valhalla Build 1.0]
+    #[test]
+    fn map_physical_pages_rejects_overflowing_count_and_end() {
+        let too_many = usize::MAX / PAGE + 1;
+        let dummy_page = [0usize];
+        assert!(XMemMapPhysicalPages(PAGE as *mut c_void, too_many, std::ptr::null()).is_null());
+        assert!(XMemMapPhysicalPages(PAGE as *mut c_void, too_many, dummy_page.as_ptr()).is_null());
+        assert!(XMemMapPhysicalPages((usize::MAX - PAGE + 1) as *mut c_void, 2, std::ptr::null()).is_null());
+        let mut phys = physical();
+        unmap(&mut phys, usize::MAX - PAGE + 1, 2 * PAGE);
     }
 }
