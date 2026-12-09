@@ -58,3 +58,6 @@ every menu, and the mouse pointer hides while you play with a controller.
 
 * `VIctoryLarp2077-1.3.zip`: the complete package (use this).
 * `victorylarp2077.exe`: only for this same package.
+
+SHA-256 of the zip: `d7e98b41b287025f40e751d2217b899ac4cf30f448666269db6862d4533878bd`
+SHA-256 of victorylarp2077.exe: `89e020fb5bb5cf2a8be6303ed0e38afa0b1d983b943f2d5da1369d63cf80e4a9`
