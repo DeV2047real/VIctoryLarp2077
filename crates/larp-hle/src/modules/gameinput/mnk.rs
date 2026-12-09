@@ -397,10 +397,8 @@ static BINDINGS: LazyLock<Bindings> = LazyLock::new(|| {
         },
         // Unset: `bindings.ini` in the package's folder (beside `series-x.cmd`), then in
         // `bin\`, if there is one; else Darner's defaults.
-        None => std::env::current_exe()
-            .ok()
-            .and_then(|exe| {
-                let bin = exe.parent()?.to_path_buf();
+        None => larp_core::launch::program_dir()
+            .and_then(|bin| {
                 let root = bin.parent().map(std::path::Path::to_path_buf);
                 root.into_iter().chain(Some(bin)).map(|dir| dir.join("bindings.ini")).find(|f| f.is_file())
             })

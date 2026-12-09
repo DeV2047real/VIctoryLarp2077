@@ -79,7 +79,8 @@ extern "system" fn launch_new_game(
     let current = runtime::main_image()
         .and_then(runtime::image_path)
         .unwrap_or_default();
-    let ours: Vec<_> = std::env::args_os().skip(1).collect();
+    // [nvfix] The run's own arguments, also when they were handed to a launcher's program.
+    let ours: Vec<_> = larp_core::launch::args_os();
     let command = relaunch_args(ours, current.as_os_str(), &exe, &args);
     super::lifecycle::end_title(
         "XLaunchNewGame",

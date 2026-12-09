@@ -176,15 +176,33 @@ fn main() -> Result<()> {
             std::process::exit(splash::run(&args[1..]));
         }
     }
+    // [nvfix] The package's program started by launch.ps1 for a build folder's `victory.exe`:
+    // hands its run back and ends (see play.rs).
+    if let Some(code) = play::hand_back() {
+        std::process::exit(code);
+    }
     // `play` (or a bare start of `victory.exe`): the game through the package's launch.ps1, before
-    // anything else is set up (see play.rs).
-    if let Some(args) = play::requested() {
-        std::process::exit(play::run(&args));
+    // anything else is set up (see play.rs). `run --execute` from a build folder: launch.ps1 sets
+    // the run up and the game runs here.
+    let mut argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    match play::requested() {
+        Some(play::Request::Play(args)) => std::process::exit(play::run(&args)),
+        Some(play::Request::Here(args)) => match play::prepare_here(&args) {
+            Ok(run) => {
+                larp_core::launch::set_args(run[1..].to_vec());
+                argv = run;
+            }
+            Err(e) => {
+                eprintln!("Error: {e:#}");
+                std::process::exit(1);
+            }
+        },
+        None => {}
     }
     larp_core::logging::init();
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(&argv);
     larp_core::i18n::initialize(cli.lang.as_deref());
     match cli.command {
         Command::Inspect {

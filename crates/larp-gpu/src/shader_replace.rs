@@ -205,9 +205,10 @@ fn folder() -> Result<PathBuf, String> {
     if let Some(dir) = std::env::var_os("LARP_SHADER_REPLACE") {
         return Ok(PathBuf::from(dir));
     }
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("no replacement shaders: the executable's folder is not known ({e})"))?;
-    let at = exe.parent().unwrap_or(Path::new("."));
+    // [nvfix] The package's bin when the game runs in a launcher's program (larp_core::launch).
+    let at = larp_core::launch::program_dir()
+        .ok_or("no replacement shaders: the executable's folder is not known")?;
+    let at = at.as_path();
     let looked: Vec<PathBuf> =
         [Some(at), at.parent().and_then(Path::parent)].into_iter().flatten().map(|d| d.join("shader-replace")).collect();
     looked.iter().find(|d| d.is_dir()).cloned().ok_or_else(|| {

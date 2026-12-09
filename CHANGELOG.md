@@ -6,6 +6,16 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **VI Launcher starts the game once, and its splash fades**: VI Launcher asks `victory.exe play --help`
+  before the first Play of a session, and the runner took that as a start of the game (the game that
+  opened without a splash, then "relaunched" when closed). Help and version requests are answered now.
+  Started by a launcher from a build folder (`run <game> --execute`), the runner still runs the package's
+  `launch.ps1`, so `options.ini` applies as before, then runs the game in `victory.exe` itself instead
+  of in `bin\victorylarp2077.exe`: VI Launcher watches its own program's window, so its splash fades once
+  the game shows, and its Stop, full-screen option and in-game bar reach the game. The log is still
+  `logs\play.log`. The first start this way, the NVIDIA shader heap advice names `victory.exe`; started
+  as Administrator (VI Launcher is), it is set for it once and applies from the next start.
+
 * **Cursor with a controller**: the mouse pointer (Windows' loading wheel at the start) is hidden over the
   game window once a controller button is pressed, and shows again when the mouse moves.
 * **Achievements close reliably**: opening the pause menu, F9 or F10 now sends the close to the mod twice,
