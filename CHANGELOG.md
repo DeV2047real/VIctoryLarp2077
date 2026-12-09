@@ -6,13 +6,6 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
-* **No stutter from another game's NVIDIA profile**: NVIDIA's driver has a profile of its own for a game
-  whose program is also `victory.exe` ("The Culling"), and it applied to the game run in VI Launcher's
-  `victory.exe`: clearly more hitches than in `victorylarp2077.exe` (frames of 116 ms on average against
-  66). Started as Administrator (VI Launcher is), the runner puts its program's full path into its own
-  profile ("Larp (shader heap)"), which the driver then applies to that file, from the next start;
-  otherwise its log gives the command. `nv-profile --exe` takes a full path.
-
 * **The achievements list closes every time**: the runner reads Meritline's own log (`achievements.log`),
   so it knows when the list is open. Opening the pause menu (Options), the map (the touchpad's press),
   F10 or F9 presses B for the mod until its log says the list closed (2.4 s at most), instead of one

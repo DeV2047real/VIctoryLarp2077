@@ -35,26 +35,6 @@ pub fn check() {
         }
     }
 
-    // [nvfix] 1b. This program named like another game the driver knows (victory.exe is
-    // "The Culling"'s): that game's driver profile applies to it, and played clearly worse than
-    // ours. Its full path goes into our profile, which the driver then applies to this file.
-    if let Some(path) = std::env::current_exe().ok().map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_owned())
-        && let Some(game) = crate::nvprofile::foreign_profile_of(&path)
-    {
-        if elevated() {
-            match crate::nvprofile::install(2048, &[path.clone()]) {
-                Ok(()) => eprintln!(
-                    "[advisor] NVIDIA: this program had the driver's profile of \"{game}\" (a game of the same name); it has the runner's own from the next start."
-                ),
-                Err(e) => eprintln!("[advisor] NVIDIA: this program has the driver's profile of \"{game}\", and it could not be changed: {e:#}"),
-            }
-        } else {
-            eprintln!(
-                "[advisor] NVIDIA: this program has the driver's profile of \"{game}\" (a game of the same name), which can make it stutter. From an Administrator PowerShell: & \"{path}\" nv-profile --mb 2048 --exe \"{path}\""
-            );
-        }
-    }
-
     // 2. SMBIOS Type 17 RAM speed vs rated speed check (XMP/EXPO off detection)
     if let Some((configured, rated)) = check_ram_below_rated() {
         eprintln!("{}", larp_core::i18n::format("advisor.ram_below_rated", &[&configured, &rated]));
