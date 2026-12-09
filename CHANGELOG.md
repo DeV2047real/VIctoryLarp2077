@@ -21,6 +21,13 @@ Ported from Valhalla Build 1.0 (bulacha2/VALHALLA-Community-Port, GPL-3.0-or-lat
 * **Memory mapping**: a page count or an end past the address space is refused, not wrapped into a
   mapping of the wrong size.
 
+Ported from LarpCity v1.3.0, with its tests:
+
+* **A crash after about 30 minutes of play** (LarpCity issue 3844): a descriptor table carried over from
+  the list before is built whole when its sizes are not those of the table, instead of written past its end.
+* **Huge rectangle draws** (LarpCity PR 3546): the vertex range is checked in 64 bits; added in 32 bits it
+  wrapped, and a draw past 4 billion vertices could pass the check with a tiny range.
+
 * The repository is on GitHub (`DeV2047real/VIctoryLarp2077`); git.gtahub.st stays a mirror. The first-start
   setup reads the newest release from GitHub, then from the mirror if GitHub cannot be reached.
 

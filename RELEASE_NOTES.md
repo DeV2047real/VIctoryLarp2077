@@ -36,6 +36,10 @@ https://github.com/DeV2047real/VIctoryLarp2077 (git.gtahub.st/DeV2047/VIctoryLar
 * **A freeze at start** (from Valhalla Build 1.0): loading a Windows DLL while the game starts a thread could
   leave both waiting on each other.
 * **Memory mapping** (from Valhalla Build 1.0): an impossible size from the game is refused, not mapped wrong.
+* **A crash after about 30 minutes of play** (from LarpCity 1.3.0): a reused descriptor table of the wrong
+  size is rebuilt instead of written past its end.
+* **Huge draws** (from LarpCity 1.3.0): a vertex range past 4 billion no longer passes the bounds check.
+* Neither changes the shader cache: no shaders are rebuilt.
 * `nv-profile --mb` no longer lowers a larger heap someone already set (3072 MB stayed 3072 MB).
 * The startup advisor names the real program (`victorylarp2077.exe`).
 * The menu's words are in every language again (the tab names were English only).
@@ -57,5 +61,3 @@ https://github.com/DeV2047real/VIctoryLarp2077 (git.gtahub.st/DeV2047/VIctoryLar
 * `VIctoryLarp2077-1.2.zip`: the complete package (use this).
 * `victorylarp2077.exe`: only for this same package.
 
-SHA-256 of the zip: `ab487d8bd45d35652461bb86ebefd7e86c223ac529fdb072ce9ab2b36f436901`
-SHA-256 of victorylarp2077.exe: `ece7ed89f9d5ff4a12d9b4c5b3c203a9153d7f17351d74f9771db020791e94d1`

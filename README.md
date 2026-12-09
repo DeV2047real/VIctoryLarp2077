@@ -145,7 +145,8 @@ in `docs/environment-variables.md`.
 - [larp](https://github.com/larpcity/larp) and the [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)
   fork, with their contributors; the fixes ported from larp v1.2.4, v1.2.5 and v1.2.6-rc.1 keep their
   authors in the history. The F10 menu's new look, export and import are ported from LarpCity v1.3.0; the
-  save recovery, DLL-loading and memory-mapping fixes from Valhalla Build 1.0 (bulacha2).
+  save recovery, DLL-loading and memory-mapping fixes from Valhalla Build 1.0 (bulacha2); the descriptor-table
+  and vertex-range fixes from LarpCity v1.3.0.
 - [larp-amd](https://github.com/iceboerg00/larp-amd) by iceboerg00 and contributors, the base of this fork.
 - VIctory by Marvisak and contributors, the base of larp.
 - [Darner](https://github.com/tyr0nsur/Darner) (the settings menu's theme, DualSense, button prompts, mouse camera) and MrEikka/jaxe
