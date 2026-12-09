@@ -37,3 +37,6 @@ switching between builds threw away the texture cache.
 
 * `VIctoryLarp2077-1.3.1.zip`: the complete package (use this).
 * `victorylarp2077.exe`: only for this same package.
+
+SHA-256 of the zip: `56b7bb27ca02f7213f8eeb00c9d4ee9eb7111d4480f2ccf663dff0e752dcf10e`
+SHA-256 of victorylarp2077.exe: `a9a629f40984cd76b122103de8f485a6d2ed06118282b12334500a3b7a254c2d`
