@@ -6,6 +6,8 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+## [VIctoryLarp2077 1.2] – 2026-12-08
+
 Ported from Valhalla Build 1.0 (bulacha2/VALHALLA-Community-Port, GPL-3.0-or-later), with its tests:
 
 * **Saves**: a newer save version folder that does not read (a stray, an empty folder, a broken manifest)
@@ -18,8 +20,6 @@ Ported from Valhalla Build 1.0 (bulacha2/VALHALLA-Community-Port, GPL-3.0-or-lat
   that moment, and each waited for the other.
 * **Memory mapping**: a page count or an end past the address space is refused, not wrapped into a
   mapping of the wrong size.
-
-## [VIctoryLarp2077 1.2] – 2026-12-08
 
 * The repository is on GitHub (`DeV2047real/VIctoryLarp2077`); git.gtahub.st stays a mirror. The first-start
   setup reads the newest release from GitHub, then from the mirror if GitHub cannot be reached.
