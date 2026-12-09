@@ -1,6 +1,6 @@
 //! [nvfix] The title's own splash picture while it starts, as its console shows it: the
 //! `SplashScreenImage` its `MicrosoftGame.config` names (`xbs_splash.png`), read from the player's
-//! game folder (nothing of the title's is in this repository). It lies over the title's window, and
+//! game folder (nothing of the title's is in this repository). It covers the monitor the title is shown on, and
 //! once the window has shown about a second of pictures it fades out over the title.
 //! `LARP_SPLASH=0` turns it off.
 //!
@@ -193,17 +193,22 @@ mod imp {
         search.best.map(|(_, r)| r)
     }
 
-    /// Where the splash lies: over the title's window once it is shown, else centred on the
-    /// primary screen at two thirds of its width.
+    /// Where the splash lies: the monitor the title is shown on.
     fn place(pid: u32) -> RECT {
-        if let Some(rect) = runner_window(pid) {
-            return rect;
-        }
+        // [nvfix] The whole monitor, from the start: the title's window's once it has one (it goes
+        // full screen there), else the primary one. The window's own size changes on the way to
+        // full screen, which the splash does not follow.
+        let point = runner_window(pid).map_or(POINT { x: 0, y: 0 }, |r| POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 });
         // SAFETY: plain queries.
-        let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-        let w = sw * 2 / 3;
-        let h = w * 9 / 16;
-        RECT { left: (sw - w) / 2, top: (sh - h) / 2, right: (sw + w) / 2, bottom: (sh + h) / 2 }
+        unsafe {
+            let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(monitor, &mut info) != 0 {
+                return info.rcMonitor;
+            }
+            RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) }
+        }
     }
 
     /// The picture drawn to cover `w` x `h` (cut at the edges to keep its shape), in a fresh DC.

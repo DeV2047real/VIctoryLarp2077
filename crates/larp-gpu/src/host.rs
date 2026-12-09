@@ -13492,6 +13492,10 @@ impl Meter {
             // SAFETY: a window handle and a buffer of that length.
             let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
             buffer.truncate(n.max(0) as usize);
+            // [nvfix] The program's name, not the title's own ("Americas", its code name).
+            if String::from_utf16_lossy(&buffer).trim().eq_ignore_ascii_case("americas") {
+                buffer = WINDOW_NAME.encode_utf16().collect();
+            }
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
@@ -13798,7 +13802,12 @@ impl Host {
         format: DXGI_FORMAT,
     ) -> windows::core::Result<Presenter> {
         let hwnd = match title_window() {
-            Some(hwnd) => hwnd,
+            Some(hwnd) => {
+                // [nvfix] The title made its window (named "Americas", its code name): our name
+                // and icon on it.
+                own_title_window(hwnd);
+                hwnd
+            }
             None => window(width, height)?,
         };
         self.log_video_memory("right before the swap chain is made");
@@ -14936,7 +14945,9 @@ static SWITCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// The menu's borderless option (`None`: its default, the window as it is). Taken up on
 /// the window's thread at its next message, which this posts.
 pub fn ask_borderless(on: Option<bool>) {
-    BORDERLESS_ASKED.store(match on { None => 0, Some(false) => 1, Some(true) => 2 }, Ordering::Relaxed);
+    // [nvfix] The default is borderless full screen, unless LARP_DISPLAY_MODE asks for a window.
+    let windowed = std::env::var("LARP_DISPLAY_MODE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("windowed"));
+    BORDERLESS_ASKED.store(match on { None if windowed => 0, None => 2, Some(false) => 1, Some(true) => 2 }, Ordering::Relaxed);
     let shown = SHOWN_IN.load(Ordering::Acquire);
     if shown != 0 {
         // SAFETY: a plain post to the window; a window gone makes it fail, nothing else.
@@ -15052,6 +15063,34 @@ fn switch_borderless(hwnd: HWND) {
             "Alt+Enter: the window covers its monitor, without a frame"
         );
     }
+}
+
+/// [nvfix] The name the title's window shows (before the frame rate's numbers).
+const WINDOW_NAME: &str = "VIctoryLarp2077";
+
+/// [nvfix] Our name and icon on a window the title made: its text (the title's code name,
+/// "Americas") becomes [`WINDOW_NAME`], and its class and window icons the player's
+/// ([`window_icons`]). Setting the text waits for the window's thread, so a thread of ours does it.
+fn own_title_window(hwnd: HWND) {
+    let (big, small) = window_icons();
+    // SAFETY: a window of this process; the class and window icons are swapped for ours, which
+    // stay loaded for the run.
+    unsafe {
+        if let Some(big) = big {
+            SetClassLongPtrW(hwnd, GCLP_HICON, big.0 as isize);
+            let _ = PostMessageW(Some(hwnd), WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(big.0 as isize));
+        }
+        if let Some(small) = small {
+            SetClassLongPtrW(hwnd, GCLP_HICONSM, small.0 as isize);
+            let _ = PostMessageW(Some(hwnd), WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(small.0 as isize));
+        }
+    }
+    let at = hwnd.0 as usize;
+    let _ = std::thread::Builder::new().name("larp-window-name".into()).spawn(move || {
+        let text: Vec<u16> = WINDOW_NAME.encode_utf16().chain([0]).collect();
+        // SAFETY: a window handle and a terminated text.
+        let _ = unsafe { SetWindowTextW(HWND(at as *mut _), PCWSTR(text.as_ptr())) };
+    });
 }
 
 /// [nvfix] The `.ico` file the window and its taskbar button show, if there is one: the player's own

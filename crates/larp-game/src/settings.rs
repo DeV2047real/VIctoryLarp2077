@@ -79,7 +79,7 @@ impl Target {
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
-            Target::Borderless => Some("as the window is (Alt+Enter switches)"),
+            Target::Borderless => Some("on: full screen (Alt+Enter switches)"),
             Target::Reflex => Some("on"),
             Target::AntiLag2 => Some("off"),
             Target::FrameGeneration => Some("off"),

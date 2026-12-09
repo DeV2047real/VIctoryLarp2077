@@ -14,8 +14,15 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 * **Sharp mod overlays**: the runner is per-monitor DPI aware, so a mod's window (Meritline's) is drawn at
   the screen's pixels instead of stretched by Windows' display scale. `LARP_DPI_AWARE=0` turns it off.
 * **Start splash**: the game's own splash picture (`SplashScreenImage` in `MicrosoftGame.config`,
-  `xbs_splash.png`) lies over the window while the game starts, then fades out once it shows about a
-  second of frames. It is read from the game folder; `LARP_SPLASH=0` turns it off.
+  `xbs_splash.png`) covers the whole monitor from the start while the game starts, then fades out once it
+  shows about a second of frames. It is read from the game folder; `LARP_SPLASH=0` turns it off.
+* **Full screen by default**: with the borderless option at its default, the window goes borderless full
+  screen (`LARP_DISPLAY_MODE=windowed` keeps a window; the option's off, or Alt+Enter, still switch).
+* **The window is VIctoryLarp2077's**: the game names its own window "Americas" (its code name); the
+  runner renames it and gives it the player's icon, which it never had (the game makes the window).
+* **Achievements close with the menus**: F10, F9 and Options (the game's pause menu) close a mod's open
+  overlay, by a short press of B in the mods' XInput only. Esc does not, since Meritline presses Esc itself
+  to pause the game.
 * **Program icon**: a build finds `xbs_logo_480.ico` in the game folder `%LOCALAPPDATA%\larp\game-dir.txt`
   names (or the `.ico` `LARP_ICON` names) and builds it in as the program's icon. Release builds
   (`LARP_RELEASE_VERSION`) and `LARP_NO_ICON=1` build none in; nothing of the game's is in the repository.

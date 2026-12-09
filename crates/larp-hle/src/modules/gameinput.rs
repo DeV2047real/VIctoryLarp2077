@@ -275,6 +275,7 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     let held = keys.iter().any(|k| k.virtual_key == F9);
     if HELD.swap(held, Ordering::Relaxed) != held && held {
         larp_gpu::overlay::perf::toggle();
+        close_mod_overlays();
     }
     keys.retain(|k| k.virtual_key != F9);
     keys
@@ -375,6 +376,26 @@ pub fn xinput_buttons() -> Option<u16> {
     (v & 1 << 16 != 0).then_some(v as u16)
 }
 
+/// [nvfix] Until when (ms since [`EPOCH`]) the mods' XInput shows B held: a press of B closes an
+/// overlay a mod has open (Meritline's achievements), and is nothing to one that has none.
+static CLOSE_UNTIL: AtomicU64 = AtomicU64::new(0);
+static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
+/// [nvfix] How long that press of B lasts: some of a mod's polls see it held, then let go.
+const CLOSE_PRESS: Duration = Duration::from_millis(200);
+
+/// [nvfix] Closes the overlays mods have open (by a press of B in their XInput, never given to
+/// the title): the settings menu (F10), the performance panel (F9) or the title's pause menu is
+/// opening.
+pub fn close_mod_overlays() {
+    let until = EPOCH.elapsed() + CLOSE_PRESS;
+    CLOSE_UNTIL.store(until.as_millis() as u64, Ordering::Relaxed);
+}
+
+/// [nvfix] Whether the mods' XInput shows B held now ([`close_mod_overlays`]).
+pub fn xinput_close_press() -> bool {
+    (EPOCH.elapsed().as_millis() as u64) < CLOSE_UNTIL.load(Ordering::Relaxed)
+}
+
 /// [nvfix] Our pad's buttons as XInput's (`wButtons`); Guide from [`GUIDE_LONG`].
 fn as_xinput(buttons: u32, guide_long: bool) -> u16 {
     const MAP: [(u32, u16); 14] = [
@@ -469,6 +490,15 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
         held |= menu::TOGGLE;
     }
     let guide_long = GUIDE_LONG.load(Ordering::Relaxed);
+    // [nvfix] Options pressed (not in a chord with Create): the title's pause menu opens over a
+    // mod's overlay, which closes.
+    {
+        static OPTIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let options = first.is_some_and(|b| b & MENU != 0 && b & CREATE == 0);
+        if !OPTIONS.swap(options, Ordering::Relaxed) && options {
+            close_mod_overlays();
+        }
+    }
     XINPUT_BUTTONS.store(first.map_or(0, |b| 1 << 16 | u32::from(as_xinput(b, guide_long))), Ordering::Relaxed);
     if create_tap(create, create_chord) {
         held |= menu::FIRST_PERSON;
@@ -509,7 +539,16 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
         let playstation = LAST_PRESS_PLAYSTATION.load(Ordering::Relaxed);
         menu::from_pad(pad_pressed && keys.is_empty(), playstation);
     }
-    if menu::input(held, anything) {
+    let shown = menu::input(held, anything);
+    // [nvfix] The settings menu opening closes a mod's overlay.
+    {
+        static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let open = menu::is_open();
+        if !OPEN.swap(open, Ordering::Relaxed) && open {
+            close_mod_overlays();
+        }
+    }
+    if shown {
         (pads.map(|p| p.map(|_| PadState::default())), Vec::new())
     } else {
         (pads, keys)
@@ -1891,5 +1930,19 @@ mod guide_tests {
         assert!(GUIDE_LONG.load(Ordering::Relaxed), "held: Guide");
         assert!(!guide_tap(false), "a hold does not open the menu");
         assert!(!GUIDE_LONG.load(Ordering::Relaxed));
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+
+    /// [nvfix] Asked to close the mods' overlays, their XInput shows B for a moment, then not.
+    #[test]
+    fn closing_is_a_short_press_of_b() {
+        close_mod_overlays();
+        assert!(xinput_close_press());
+        std::thread::sleep(CLOSE_PRESS + Duration::from_millis(50));
+        assert!(!xinput_close_press());
     }
 }

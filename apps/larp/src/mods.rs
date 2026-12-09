@@ -195,12 +195,30 @@ mod xinput {
         // SAFETY: XInput's function, kept from its GetProcAddress.
         let real: GetState = unsafe { std::mem::transmute(real.load(Ordering::Relaxed)) };
         let code = unsafe { real(user, out) };
-        if code == 0 || user != 0 || out.is_null() {
+        if user != 0 || out.is_null() {
             return code;
         }
-        let Some(mut buttons) = larp_hle::modules::gameinput::xinput_buttons() else {
+        // A press of B while the runner's menus or the title's pause menu open: an overlay the
+        // mod has open closes (`close_mod_overlays`).
+        let close = larp_hle::modules::gameinput::xinput_close_press();
+        if code == 0 {
+            if close {
+                // SAFETY: XInput's own answer in the caller's XINPUT_STATE, 16 bytes; its packet
+                // number marked as another while B is added.
+                unsafe {
+                    let w = out.add(4).cast::<u16>();
+                    w.write_unaligned(w.read_unaligned() | 0x2000);
+                    let p = out.cast::<u32>();
+                    p.write_unaligned(p.read_unaligned() ^ 0x8000_0000);
+                }
+            }
             return code;
-        };
+        }
+        let host = larp_hle::modules::gameinput::xinput_buttons();
+        if host.is_none() && !close {
+            return code;
+        }
+        let mut buttons = host.unwrap_or(0) | if close { 0x2000 } else { 0 };
         if !guide {
             buttons &= !0x0400;
         }
