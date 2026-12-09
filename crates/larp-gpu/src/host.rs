@@ -13539,6 +13539,7 @@ impl Host {
         frame: u64,
     ) -> Option<bool> {
         let _zone = larp_tracy::zone!("present: copy and Present");
+        PRESENTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let texture = &shown.texture;
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
@@ -14791,6 +14792,14 @@ pub(crate) fn transition(
     }
 }
 
+/// [nvfix] The pictures presented to it so far.
+static PRESENTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [nvfix] How many pictures have been presented to the title's window.
+pub fn frames_presented() -> u64 {
+    PRESENTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A window of the given client size, owned by its own message thread.
 fn window(width: u32, height: u32) -> windows::core::Result<HWND> {
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -15062,6 +15071,10 @@ pub fn set_window_icon(path: std::path::PathBuf) {
 fn window_icons() -> (Option<HICON>, Option<HICON>) {
     use std::os::windows::ffi::OsStrExt;
     let Some(path) = WINDOW_ICON.get().filter(|p| p.is_file()) else {
+        match WINDOW_ICON.get() {
+            Some(path) => tracing::info!(path = %path.display(), "window icon: no such file, the program's own icon stays"),
+            None => tracing::info!("window icon: none asked for, the program's own icon stays"),
+        }
         return (None, None);
     };
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();

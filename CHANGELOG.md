@@ -6,6 +6,21 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **PS button, tap or hold**: a tap opens and closes F10 (now at the release); held for half a second it
+  is the Xbox Guide button for mods that read XInput, so Meritline's achievements open on a DualSense.
+* **Mods see the pad through XInput**: a mod that looks up `XInputGetState` or `XInputGetStateEx` gets
+  the runner's; where XInput has no pad (a DualSense) it answers with the runner's first pad (buttons,
+  PS held as Guide). An Xbox pad still answers as itself.
+* **Sharp mod overlays**: the runner is per-monitor DPI aware, so a mod's window (Meritline's) is drawn at
+  the screen's pixels instead of stretched by Windows' display scale. `LARP_DPI_AWARE=0` turns it off.
+* **Start splash**: the game's own splash picture (`SplashScreenImage` in `MicrosoftGame.config`,
+  `xbs_splash.png`) lies over the window while the game starts, then fades out once it shows about a
+  second of frames. It is read from the game folder; `LARP_SPLASH=0` turns it off.
+* **Program icon**: a build finds `xbs_logo_480.ico` in the game folder `%LOCALAPPDATA%\larp\game-dir.txt`
+  names (or the `.ico` `LARP_ICON` names) and builds it in as the program's icon. Release builds
+  (`LARP_RELEASE_VERSION`) and `LARP_NO_ICON=1` build none in; nothing of the game's is in the repository.
+  `play.log` now says why the window has no icon when it has none.
+
 ## [VIctoryLarp2077 1.2] – 2026-12-08
 
 Ported from Valhalla Build 1.0 (bulacha2/VALHALLA-Community-Port, GPL-3.0-or-later), with its tests:

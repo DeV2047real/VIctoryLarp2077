@@ -41,7 +41,7 @@ pub mod spatial_fallback;
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
 pub use larp_gpu::bvh;
-pub use larp_gpu::set_window_icon;
+pub use larp_gpu::{frames_presented, set_window_icon};
 pub use larp_gpu::cardmem;
 pub use larp_gpu::cardzones;
 pub use larp_gpu::dlss;

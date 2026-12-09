@@ -17,6 +17,7 @@ mod nvprofile;
 mod pieces;
 mod play;
 mod run;
+mod splash;
 mod shader;
 mod subrender;
 mod translate;
@@ -168,6 +169,13 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    // [nvfix] The splash process the run starts beside the title (see splash.rs).
+    {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        if args.first().is_some_and(|a| a == splash::ARG) {
+            std::process::exit(splash::run(&args[1..]));
+        }
+    }
     // `play` (or a bare start of `victory.exe`): the game through the package's launch.ps1, before
     // anything else is set up (see play.rs).
     if let Some(args) = play::requested() {
@@ -220,7 +228,11 @@ fn main() -> Result<()> {
             title_args,
         } => {
             if execute {
+                // [nvfix] Windows draws this process's windows at the screen's own pixels: a mod's
+                // overlay (Meritline's) is not stretched, and blurred, by the display's scale.
+                dpi_aware();
                 advisor::check();
+                splash::show(exe.parent().unwrap_or(std::path::Path::new(".")));
                 mods::load_mfg();
                 mods::load_mods();
             }
@@ -306,5 +318,21 @@ mod view_limit_tests {
         for value in [None, Some(""), Some("   "), Some("abc"), Some("4294967296")] {
             assert_eq!(view_limit_from_env(value), None, "{value:?}");
         }
+    }
+}
+
+/// [nvfix] Per-monitor DPI awareness for the whole process (`LARP_DPI_AWARE=0` leaves Windows'
+/// default): the windows a mod makes on its own threads are drawn at the screen's pixels, not
+/// stretched by the display's scale. The title's window already was (`larp_gpu::host`).
+fn dpi_aware() {
+    if std::env::var("LARP_DPI_AWARE").is_ok_and(|v| v.trim() == "0") {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+        // SAFETY: a process-wide setting made before any window of ours.
+        let ok = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) } != 0;
+        tracing::info!(ok, "DPI: per-monitor aware (mods' windows at the screen's pixels)");
     }
 }

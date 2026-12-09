@@ -31,6 +31,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
+        program_icon();
     }
     // The build the command line and `zip-logs` name: the tag the checkout is
     // at, with -dirty for local changes (`git describe`);
@@ -199,4 +200,83 @@ fn watch_git_commit(repo: &std::path::Path) {
     if git.join("packed-refs").is_file() {
         println!("cargo:rerun-if-changed={}", git.join("packed-refs").display());
     }
+}
+
+/// [nvfix] The program's own icon (Explorer's, the taskbar's before the title's window): the
+/// player's `.ico`, built in when it is found here, never from the repository (which has nothing
+/// of the title's): `LARP_ICON` names one, else `xbs_logo_480.ico` in the game folder the
+/// package's `game-dir.txt` (`%LOCALAPPDATA%\larp`) names. `LARP_NO_ICON=1` builds none in; so
+/// does a release build (`LARP_RELEASE_VERSION`), whose program others download.
+fn program_icon() {
+    for var in ["LARP_ICON", "LARP_NO_ICON", "LOCALAPPDATA"] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
+    let off = |v: &str| std::env::var(v).is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0");
+    if off("LARP_NO_ICON") || off("LARP_RELEASE_VERSION") {
+        return;
+    }
+    let path = match std::env::var_os("LARP_ICON").filter(|v| !v.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => {
+            let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+            let listed = Path::new(&local).join("larp").join("game-dir.txt");
+            println!("cargo:rerun-if-changed={}", listed.display());
+            let Ok(dir) = std::fs::read_to_string(&listed) else { return };
+            Path::new(dir.trim().trim_matches('"')).join("xbs_logo_480.ico")
+        }
+    };
+    println!("cargo:rerun-if-changed={}", path.display());
+    let Ok(ico) = std::fs::read(&path) else { return };
+    let Some(res) = icon_resources(&ico) else {
+        println!("cargo:warning=program icon: {} is not an icon file; none built in", path.display());
+        return;
+    };
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("program-icon.res");
+    if std::fs::write(&out, res).is_ok() {
+        println!("cargo:rustc-link-arg-bins={}", out.display());
+    }
+}
+
+/// A compiled resource file (`.res`, which the linker takes) holding the icon `ico`: each of its
+/// pictures (RT_ICON, ids from 1) and the group that names them (RT_GROUP_ICON 1).
+fn icon_resources(ico: &[u8]) -> Option<Vec<u8>> {
+    let u16_at = |at: usize| Some(u16::from_le_bytes(ico.get(at..at + 2)?.try_into().ok()?));
+    let u32_at = |at: usize| Some(u32::from_le_bytes(ico.get(at..at + 4)?.try_into().ok()?));
+    if u16_at(0)? != 0 || u16_at(2)? != 1 {
+        return None;
+    }
+    let count = u16_at(4)?;
+    if count == 0 {
+        return None;
+    }
+    fn entry(res: &mut Vec<u8>, kind: u16, id: u16, flags: u16, data: &[u8]) {
+        res.extend((data.len() as u32).to_le_bytes());
+        res.extend(32u32.to_le_bytes());
+        res.extend([0xFFFF, kind, 0xFFFF, id].iter().flat_map(|v: &u16| v.to_le_bytes()));
+        res.extend(0u32.to_le_bytes()); // data version
+        res.extend(flags.to_le_bytes());
+        res.extend(0x0409u16.to_le_bytes()); // US English
+        res.extend([0u8; 8]); // version, characteristics
+        res.extend(data);
+        while res.len() % 4 != 0 {
+            res.push(0);
+        }
+    }
+    let mut res = Vec::new();
+    entry(&mut res, 0, 0, 0, &[]); // the empty first entry of every .res
+    let mut group = Vec::new();
+    group.extend([0u16, 1, count].iter().flat_map(|v| v.to_le_bytes()));
+    for i in 0..usize::from(count) {
+        let at = 6 + i * 16;
+        let head = ico.get(at..at + 8)?;
+        let (size, offset) = (u32_at(at + 8)? as usize, u32_at(at + 12)? as usize);
+        let picture = ico.get(offset..offset.checked_add(size)?)?;
+        let id = i as u16 + 1;
+        entry(&mut res, 3, id, 0x1010, picture);
+        group.extend(head);
+        group.extend((size as u32).to_le_bytes());
+        group.extend(id.to_le_bytes());
+    }
+    entry(&mut res, 14, 1, 0x1030, &group);
+    Some(res)
 }
