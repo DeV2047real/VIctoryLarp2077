@@ -210,14 +210,24 @@ pub(crate) fn open(dir: PathBuf) {
 /// to the stages before the decoder (`super::unpacked_source`) raises
 /// [`FORMAT`].
 fn identity() -> [u8; 32] {
+    let [source, tables] = larp_formats::bcpack::IDENTITY;
+    identity_of(source, tables, larp_formats::bcpack::old_bc7_reading())
+}
+
+fn identity_of(source: &[u8], tables: &[u8], old_bc7: bool) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&FORMAT.to_le_bytes());
-    for part in larp_formats::bcpack::IDENTITY {
+    // [nvfix] The decoder's source as Git keeps it, with `\n` line ends: a checkout with
+    // `\r\n` (VI Launcher's clone, with core.autocrlf) had another identity than the release
+    // program built from one with `\n`, and each switch between them emptied the store (2.5 GB
+    // of textures unpacked again during play). The `\n` form is the one release 1.3 had.
+    let source: Vec<u8> = source.iter().copied().filter(|&b| b != b'\r').collect();
+    for part in [&source[..], tables] {
         hash.update(&(part.len() as u64).to_le_bytes());
         hash.update(part);
     }
     // the A/B switch changes what the decoder writes for BC7
-    hash.update(&[u8::from(larp_formats::bcpack::old_bc7_reading())]);
+    hash.update(&[u8::from(old_bc7)]);
     *hash.finalize().as_bytes()
 }
 
@@ -826,6 +836,33 @@ pub(crate) fn report() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [nvfix] A checkout with `\r\n` line ends and one with `\n` give one identity; the
+    /// tables' bytes and the BC7 switch still count.
+    #[test]
+    fn line_ends_do_not_change_the_identity() {
+        let [source, tables] = larp_formats::bcpack::IDENTITY;
+        let lf: Vec<u8> = source.iter().copied().filter(|&b| b != b'\r').collect();
+        let crlf: Vec<u8> = lf.iter().flat_map(|&b| if b == b'\n' { vec![b'\r', b'\n'] } else { vec![b] }).collect();
+        assert_eq!(identity_of(&lf, tables, false), identity_of(&crlf, tables, false));
+        assert_eq!(identity(), identity_of(&crlf, tables, larp_formats::bcpack::old_bc7_reading()));
+        assert_ne!(identity_of(&lf, tables, false), identity_of(&lf, tables, true));
+        assert_ne!(identity_of(&lf, tables, false), identity_of(&lf, &tables[1..], false));
+    }
+
+    /// [nvfix] Read-only: whether the store on this PC was filled by a program with this
+    /// identity (it is then kept). `cargo test -p larp-hle store_on_this_pc -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn store_on_this_pc_is_kept() {
+        let dir = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join(r"larp\cache\dstorage");
+        for name in ["data.bin", "index.bin"] {
+            let bytes = std::fs::read(dir.join(name)).map(|b| b[..HEADER as usize].to_vec()).unwrap_or_default();
+            let kept = bytes.len() == HEADER as usize && &bytes[..16] == MAGIC && bytes[16..] == identity();
+            println!("{name}: kept={kept}");
+            assert!(kept);
+        }
+    }
 
     struct TempDir(PathBuf);
 

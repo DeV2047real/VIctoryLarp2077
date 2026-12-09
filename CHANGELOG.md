@@ -6,6 +6,24 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+## [VIctoryLarp2077 1.3.1] – 2026-12-09
+
+* **VI Launcher with the release link: your options, upscaler and frame generation**: given the release
+  link, VI Launcher unpacks the zip into its own folder and starts that `bin\victorylarp2077.exe` with
+  `run`. The runner took a package's program as already set up by `launch.ps1`, so that start had no
+  `options.ini` (XeSS frame generation and the rest), no DLSS and no FSR: no upscaler and no frame
+  generation (about 17 frames a second shown instead of 30 and more). Such a start now goes through the
+  package's `launch.ps1` in `%LOCALAPPDATA%\larp`, as a start from a source build does, and the game runs
+  in the launcher's program. A start that `launch.ps1` made (`LARP_CACHE_DIR`) or the package's own
+  program in `%LOCALAPPDATA%\larp\bin` is left as it is. Where no `launch.ps1` set them, DLSS and FSR are
+  looked for in `dlss` and `fsr` beside the program.
+* **The texture store is kept across builds**: the store of unpacked textures (`cache\dstorage`, up to
+  several GB) is keyed by the texture decoder's source file. A source build from a checkout with Windows
+  line ends (VI Launcher's clone) and the release program (built from one with Unix line ends) had two
+  keys, and each switch between them emptied the store, so textures were unpacked again during play
+  (10–19 ms of each frame). The key now reads the source with Unix line ends, the key release 1.3 had:
+  a store filled by 1.3 is kept.
+
 ## [VIctoryLarp2077 1.3] – 2026-12-09
 
 * **The achievements list closes every time**: the runner reads Meritline's own log (`achievements.log`),
@@ -127,7 +145,6 @@ Fork of larp-amd amd-4.6 for NVIDIA cards (sampler order, TAA default, shader tr
 24 fixes from larp v1.2.5 / v1.2.6-rc.1, PS button and touchpad, Exit game, remembered fullscreen,
 Darner's theme for the settings menu, no screen sleep while playing. Shader recompile: yes. Details:
 RELEASE_NOTES.md.
-
 
 ## [2026.12.06-amd-4.3-test1] – 2026-12-06 (pre-release)
 

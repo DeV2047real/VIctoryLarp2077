@@ -688,7 +688,8 @@ pub fn prepare() -> Result<String, String> {
         )
     };
     // The model's folder, searched after the program's own.
-    let model = std::env::var("LARP_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
+    // [nvfix] Else the package's `bin\dlss`, beside the program (no `launch.ps1` set it).
+    let model = larp_core::launch::library_dir("LARP_DLSS_PATH", "dlss");
     // Kept for the run: NGX may look in the folder after init returns.
     let paths: &'static [*const u16] = Box::leak(
         model.as_deref().map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).into_iter().collect(),

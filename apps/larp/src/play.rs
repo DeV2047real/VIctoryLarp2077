@@ -90,19 +90,24 @@ pub fn requested() -> Option<Request> {
     }
 }
 
-/// Whether this program runs from a package (its replacement shaders beside it, or named by
-/// `LARP_SHADER_REPLACE`): then `run` is left as it is.
+/// Whether this run was set up already, so `run` is left as it is: the package's `launch.ps1`
+/// started it (it always sets `LARP_CACHE_DIR`), it runs the game here after one
+/// (`LARP_PROGRAM_DIR`), a launcher named the replacement shaders (`LARP_SHADER_REPLACE`), or it
+/// is the package's own program (`%LOCALAPPDATA%\larp\bin`).
+///
+/// [nvfix] A copy of the package elsewhere is not enough: VI Launcher, given the release link,
+/// unpacks the zip into its own folder and starts that `bin\victorylarp2077.exe` with `run`.
+/// Taken as set up, that run had no `launch.ps1`: no `options.ini` (XeSS frame generation and
+/// the rest), no DLSS or FSR folders, so no upscaler and no frame generation at all.
 fn in_package() -> bool {
-    if std::env::var_os(larp_core::launch::PROGRAM_DIR).is_some_and(|v| !v.is_empty()) {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if set(larp_core::launch::PROGRAM_DIR) || set("LARP_SHADER_REPLACE") || set("LARP_CACHE_DIR") {
         return true;
     }
-    if std::env::var_os("LARP_SHADER_REPLACE").is_some_and(|v| !v.is_empty()) {
-        return true;
-    }
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("shader-replace").is_dir()))
-        .unwrap_or(false)
+    let (Ok(me), Ok(home)) = (std::env::current_exe(), home()) else {
+        return false;
+    };
+    me.parent().is_some_and(|dir| same_file(dir, &home.join("bin")))
 }
 
 fn own_stem() -> Option<String> {
