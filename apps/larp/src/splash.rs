@@ -2,7 +2,8 @@
 //! `SplashScreenImage` its `MicrosoftGame.config` names (`xbs_splash.png`), read from the player's
 //! game folder (nothing of the title's is in this repository). It covers the monitor the title is shown on, and
 //! once the window has shown about a second of pictures it fades out over the title.
-//! `LARP_SPLASH=0` turns it off.
+//! Off unless `LARP_SPLASH=1`: LarpCity, which does not hold the title at the start, shows the
+//! game's own splash instead, which is likely the better one (`LARP_PIPELINE_HOLD=drawn` here).
 //!
 //! The splash is a process of its own (`victorylarp2077.exe --splash <picture> <pid>`): a window
 //! of the runner's process would be among those the layer and the mods search for the title's
@@ -53,7 +54,7 @@ fn event_name(pid: u32) -> Vec<u16> {
 /// Starts the splash beside this run, and tells it to fade once the title's window has shown
 /// [`SHOWN_BEFORE_FADE`] pictures.
 pub fn show(title_dir: &Path) {
-    if std::env::var("LARP_SPLASH").is_ok_and(|v| v.trim() == "0") {
+    if !std::env::var("LARP_SPLASH").is_ok_and(|v| v.trim() == "1") {
         return;
     }
     let Some(path) = picture(title_dir) else {

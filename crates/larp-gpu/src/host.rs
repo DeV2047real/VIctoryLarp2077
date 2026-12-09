@@ -15070,17 +15070,24 @@ const WINDOW_NAME: &str = "VIctoryLarp2077";
 /// which also names the window [`WINDOW_NAME`]): earlier, while the swap chain was being made, the
 /// title stopped answering and its watchdog ended it.
 fn own_title_icon(hwnd: HWND) {
-    let (big, small) = window_icons();
-    // SAFETY: a window of this process; its class's icons are swapped for ours, which stay
-    // loaded for the run.
-    unsafe {
-        if let Some(big) = big {
-            SetClassLongPtrW(hwnd, GCLP_HICON, big.0 as isize);
+    // On a thread of its own: changing a class's icon waits for the window's thread (it redraws
+    // the frame), and the window's thread may be waiting for the thread that presents, which
+    // calls this. Called there, the two waited for each other until the title's watchdog ended it.
+    let at = hwnd.0 as usize;
+    let _ = std::thread::Builder::new().name("larp-window-icon".into()).spawn(move || {
+        let hwnd = HWND(at as *mut _);
+        let (big, small) = window_icons();
+        // SAFETY: a window of this process; its class's icons are swapped for ours, which stay
+        // loaded for the run.
+        unsafe {
+            if let Some(big) = big {
+                SetClassLongPtrW(hwnd, GCLP_HICON, big.0 as isize);
+            }
+            if let Some(small) = small {
+                SetClassLongPtrW(hwnd, GCLP_HICONSM, small.0 as isize);
+            }
         }
-        if let Some(small) = small {
-            SetClassLongPtrW(hwnd, GCLP_HICONSM, small.0 as isize);
-        }
-    }
+    });
 }
 
 /// [nvfix] The `.ico` file the window and its taskbar button show, if there is one: the player's own

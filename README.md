@@ -57,7 +57,7 @@ in `options.ini`, `launcher.cmd` or F10). `LARP_HOME` names another package fold
 | **DualSense** | PS button opens and closes the menu (as F10). The touchpad press opens the map. A tap of Create switches the first-person view (as F7). Create + Options still opens the menu. |
 | **Exit game** | Last line of the F10 Display tab: press A/Enter twice to close the game. The shaders are kept. |
 | **Window icon** | The game window and its taskbar button show `xbs_logo_480.ico` from your game folder, if you put one there (`LARP_WINDOW_ICON` names another). A build on your PC also builds it in as the program's own icon (`LARP_ICON` names another, `LARP_NO_ICON=1` skips it). |
-| **Start splash** | The game's own `xbs_splash.png` from your game folder covers the screen while the game starts, then fades out over the game in full screen (`LARP_SPLASH=0` turns it off; `LARP_DISPLAY_MODE=windowed` starts in a window). |
+| **Start splash** | Off unless `LARP_SPLASH=1`: the game's own `xbs_splash.png` from your game folder covers the screen while the game starts, then fades out. |
 | **Mods and the PS button** | Hold PS for half a second: mods that read XInput (Meritline's achievements) see the Xbox Guide button. A tap still opens F10, and F10, F9 or Options close the achievements list. Mod overlays are drawn sharp at any display scale. |
 | **No screen sleep** | The display and PC stay on while the game runs, as with a video player (pad input alone did not count as activity). |
 | **Fullscreen remembered** | Alt+Enter is saved to the Borderless fullscreen setting, so the game opens the way you left it. |
