@@ -757,6 +757,8 @@ const LILAC: Rgb = (0xD5, 0xA2, 0xD4);
 const INK: Rgb = (0x24, 0x00, 0x38);
 const PINK: Rgb = (0xFD, 0x74, 0xAF);
 const DIM: Rgb = (0xB8, 0x9C, 0xC0);
+/// [nvfix] The marks on the white key badges and button icons, as the game's own prompts: near black.
+const KEY_INK: Rgb = (0x16, 0x0E, 0x1A);
 
 const TITLE_FACE: &str = "Bahnschrift SemiBold Condensed";
 const HEAD_FACE: &str = "Bahnschrift SemiBold Condensed";
@@ -1043,6 +1045,29 @@ impl Canvas {
         });
     }
 
+    /// [nvfix] A box with rounded corners (radius `rad`).
+    fn rounded(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rad: f32, rgb: Rgb) {
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let (hx, hy) = ((x1 - x0) / 2.0 - rad, (y1 - y0) / 2.0 - rad);
+        self.shape((x0, y0, x1, y1), rgb, 1.0, true, |px, py| {
+            let (qx, qy) = ((px - cx).abs() - hx, (py - cy).abs() - hy);
+            (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - rad
+        });
+    }
+
+    /// [nvfix] A key badge as the game draws its own (`L1`, `R3`): white, rounded, a thin dark
+    /// line just inside its edge, the key's name dark in the middle.
+    fn badge(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, unit: f32, name: &str, font: Font) {
+        let rad = (unit * 4.0).max(1.5);
+        let line = (unit * 1.6).max(1.0);
+        let inset = (unit * 2.0).max(1.0);
+        self.rounded(x0, y0, x1, y1, rad, WHITE);
+        self.rounded(x0 + inset, y0 + inset, x1 - inset, y1 - inset, (rad - inset).max(1.0), KEY_INK);
+        self.rounded(x0 + inset + line, y0 + inset + line, x1 - inset - line, y1 - inset - line, (rad - inset - line).max(0.5), WHITE);
+        let w = self.width(name, font);
+        self.text((x0 + x1 - w) / 2.0, (y0 + y1) / 2.0, name, font, KEY_INK);
+    }
+
     fn disc(&mut self, cx: f32, cy: f32, r: f32, rgb: Rgb) {
         self.shape((cx - r, cy - r, cx + r, cy + r), rgb, 1.0, true, |px, py| ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r);
     }
@@ -1182,12 +1207,13 @@ fn draw_control(
 fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: char, pad: bool, ps: bool, px: u32) -> f32 {
     let r = geo.s(17.0) * geo.text;
     let gap = geo.s(14.0) * geo.text;
-    let key_font = (HEAD_FACE, geo.px(19.0), 400);
+    let key_font = (HEAD_FACE, geo.px(19.0), 700);
+    // [nvfix] As the game's prompts: keys in white badges, pad buttons as white discs with
+    // their mark in dark.
     let boxed = |c: &mut Canvas, k: &str| {
         let kw = c.width(k, key_font);
-        let key_w = kw + geo.s(22.0);
-        c.outline(right - key_w, mid - r, right, mid + r, geo.s(2.0).max(1.0), WHITE, 1.0);
-        c.text(right - key_w + geo.s(11.0), mid, k, key_font, WHITE);
+        let key_w = (kw + geo.s(20.0)).max(2.0 * r);
+        c.badge(right - key_w, mid - r, right, mid + r, geo.s(1.0) * geo.text, k, key_font);
         key_w
     };
     let key_w = if key == 'T' {
@@ -1196,34 +1222,34 @@ fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: 
         // [nvfix] A PlayStation pad's face button: its shape in the ring (A is Cross, B Circle,
         // X Square, Y Triangle, by place).
         let cx = right - r;
-        let t = geo.s(2.2) * geo.text;
-        c.ring(cx, mid, r - geo.s(1.0), t, WHITE);
-        let q = r * 0.42;
+        let t = geo.s(2.6) * geo.text;
+        c.disc(cx, mid, r, WHITE);
+        let q = r * 0.46;
         match key {
             'A' => {
-                c.line((cx - q, mid - q), (cx + q, mid + q), t, WHITE);
-                c.line((cx - q, mid + q), (cx + q, mid - q), t, WHITE);
+                c.line((cx - q, mid - q), (cx + q, mid + q), t, KEY_INK);
+                c.line((cx - q, mid + q), (cx + q, mid - q), t, KEY_INK);
             }
             'X' => {
                 let h = q * 0.85;
-                c.outline(cx - h, mid - h, cx + h, mid + h, t, WHITE, 1.0);
+                c.outline(cx - h, mid - h, cx + h, mid + h, t, KEY_INK, 1.0);
             }
             'Y' => {
                 let (top, l, rr) = ((cx, mid - q * 1.05), (cx - q * 1.05, mid + q * 0.75), (cx + q * 1.05, mid + q * 0.75));
-                c.line(top, l, t, WHITE);
-                c.line(l, rr, t, WHITE);
-                c.line(rr, top, t, WHITE);
+                c.line(top, l, t, KEY_INK);
+                c.line(l, rr, t, KEY_INK);
+                c.line(rr, top, t, KEY_INK);
             }
-            _ => c.ring(cx, mid, q, t, WHITE),
+            _ => c.ring(cx, mid, q, t, KEY_INK),
         }
         2.0 * r
     } else if pad {
         let cx = right - r;
-        c.ring(cx, mid, r - geo.s(1.0), geo.s(2.2), WHITE);
+        c.disc(cx, mid, r, WHITE);
         let k = key.to_string();
-        let kf = (HEAD_FACE, geo.px(22.0), 400);
+        let kf = (HEAD_FACE, geo.px(22.0), 700);
         let kw = c.width(&k, kf);
-        c.text(cx - kw / 2.0, mid, &k, kf, WHITE);
+        c.text(cx - kw / 2.0, mid, &k, kf, KEY_INK);
         2.0 * r
     } else {
         boxed(
@@ -1356,9 +1382,8 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     for (kname, kx) in [(key_l, geo.x(48.0)), (key_r, right_key)] {
         let kf = (HEAD_FACE, geo.px(19.0), 700);
         let kw = c.width(kname, kf);
-        let (bw, bh) = ((kw + geo.s(12.0)).max(geo.s(30.0)), geo.s(22.0));
-        c.rect(kx - bw / 2.0, tmid - bh / 2.0, kx + bw / 2.0, tmid + bh / 2.0, WHITE, 1.0, true);
-        c.text(kx - kw / 2.0, tmid, kname, kf, INK);
+        let (bw, bh) = ((kw + geo.s(16.0)).max(geo.s(32.0)), geo.s(28.0));
+        c.badge(kx - bw / 2.0, tmid - bh / 2.0, kx + bw / 2.0, tmid + bh / 2.0, geo.s(1.0), kname, kf);
     }
 
     // The list: rows always 68 high (the list scrolls), a heading 68 high with 30 before it.

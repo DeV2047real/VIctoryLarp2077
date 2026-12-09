@@ -8,6 +8,8 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 * **Screenshots** in game: PrtScn or holding Create (PlayStation pad) saves the frame, full size, to
   `Pictures\Screenshots\VIctoryLarp2077` and puts it on the clipboard (HDR 10-bit outputs are saved as they are, not tone mapped).
+* The new menu look draws its prompts as the game does: keys in white rounded badges with a dark edge, pad
+  buttons as white discs with their mark (shape or letter) in dark.
 * The new menu look is the default, with a solid background (0 % see-through). Controls > **Button prompts**:
   Automatic, PlayStation or Xbox (kept in `menu_style.ini` and in exports).
 * The new menu look shows PlayStation shapes (Cross, Circle, Square, Triangle) and L1 / R1 when a PlayStation pad
