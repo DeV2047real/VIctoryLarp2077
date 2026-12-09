@@ -6,6 +6,8 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+## [VIctoryLarp2077 1.3] – 2026-12-09
+
 * **The achievements list closes every time**: the runner reads Meritline's own log (`achievements.log`),
   so it knows when the list is open. Opening the pause menu (Options), the map (the touchpad's press),
   F10 or F9 presses B for the mod until its log says the list closed (2.4 s at most), instead of one
@@ -20,14 +22,11 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   `launch.ps1`, so `options.ini` applies as before, then runs the game in `victory.exe` itself instead
   of in `bin\victorylarp2077.exe`: VI Launcher watches its own program's window, so its splash fades once
   the game shows, and its Stop, full-screen option and in-game bar reach the game. The log is still
-  `logs\play.log`. The first start this way, the NVIDIA shader heap advice names `victory.exe`; started
-  as Administrator (VI Launcher is), it is set for it once and applies from the next start.
+  `logs\play.log`. NVIDIA's driver gives `victory.exe` its own profile for a game of the same name, which already
+  has a 2048 MiB shader heap; its own shader cache for the program fills over the first runs.
 
 * **Cursor with a controller**: the mouse pointer (Windows' loading wheel at the start) is hidden over the
   game window once a controller button is pressed, and shows again when the mouse moves.
-* **Achievements close reliably**: opening the pause menu, F9 or F10 now sends the close to the mod twice,
-  so a mod that misses one press still closes. With an XInput pad (an Xbox pad, or DS4Windows), the mod sees
-  Guide only while PS is held, not on each tap: a tap opens the settings and no longer also toggles the list.
 
 * **PS button, tap or hold**: a tap opens and closes F10 (now at the release); held for half a second it
   is the Xbox Guide button for mods that read XInput, so Meritline's achievements open on a DualSense.
