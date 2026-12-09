@@ -61,3 +61,5 @@ https://github.com/DeV2047real/VIctoryLarp2077 (git.gtahub.st/DeV2047/VIctoryLar
 * `VIctoryLarp2077-1.2.zip`: the complete package (use this).
 * `victorylarp2077.exe`: only for this same package.
 
+SHA-256 of the zip: `87b723055a6b4a286f69c3bc3b08ebd31b8c7eccb846cb381728e79b9e16dbb3`
+SHA-256 of victorylarp2077.exe: `026c7ad189a11f36616ade262e02f9d0292c40f68770af0525d8bb31de50534e`
