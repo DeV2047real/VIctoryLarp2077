@@ -39,6 +39,7 @@
     "look.section.mouse": "Souris",
     "look.section.other": "Autres",
     "look.section.output": "Sortie",
+    "look.section.prompts": "Symboles des boutons",
     "look.section.untested": "Non testé : lu par le titre, effet ici inconnu",
     "look.section.upscaler": "Mise à l’échelle",
     "look.see.about": "La part du jeu visible à travers le fond du menu. Le texte et les commandes restent opaques.",

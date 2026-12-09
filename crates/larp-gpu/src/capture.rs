@@ -535,7 +535,7 @@ fn save_shot(width: u32, height: u32, pitch: usize, kind: Pixels, rows: &[u8]) {
     }
     let rgb = rgb8(width, height, pitch, kind, rows);
     let work = move || {
-        let folder = pictures_folder().join("VIctoryLarp2077");
+        let folder = pictures_folder().join("Screenshots").join("VIctoryLarp2077");
         let path = folder.join(format!("VIctoryLarp2077 {}.png", local_stamp()));
         let saved = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&path, png_of(width, height, &rgb)));
         let clipped = to_clipboard(width, height, &rgb);

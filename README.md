@@ -98,10 +98,11 @@ Explorer; *Import settings* reads such a file, from this build or from LarpCity 
 by this build's names; its own extras are skipped). Folders, paths and memory budgets are never in it.
 
 **Screenshots:** PrtScn, or holding Create on a DualSense, saves the game's picture at full size to
-Pictures\VIctoryLarp2077 and copies it to the clipboard; a note at the top says where. The F10 menu and the
+Pictures\Screenshots\VIctoryLarp2077 and copies it to the clipboard; a note at the top says where. The F10 menu and the
 runner's own panels are not in it. Windows' own PrtScn (Snipping Tool) may still open as well.
-In the new look the buttons shown follow the pad last used: PlayStation shapes and L1 / R1 for a DualSense or
-DualShock 4, Xbox letters for others, keys for the keyboard.
+The new look is the default (solid background; Display > Menu changes the style and see-through). Its buttons
+follow the pad last used: PlayStation shapes and L1 / R1 for a DualSense or DualShock 4, Xbox letters for others,
+keys for the keyboard; Controls > Button prompts fixes them to PlayStation or Xbox instead.
 
 **Tip:** where a row shows `title (...)` or `default (...)`, picking the value itself (for example `high`
 instead of `default (high)`) makes sure it is applied.

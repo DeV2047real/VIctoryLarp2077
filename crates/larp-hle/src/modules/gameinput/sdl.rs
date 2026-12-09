@@ -344,7 +344,7 @@ impl Raw {
         // SAFETY: an open gamepad.
         let playstation = matches!(unsafe { (api.get_gamepad_type)(gamepad) }, 4..=6);
         // SAFETY: an open gamepad and SDL's button and axis numbers.
-        unsafe {
+        let raw = unsafe {
             Raw {
                 buttons: BUTTONS
                     .iter()
@@ -352,7 +352,9 @@ impl Raw {
                     .fold(0, |all, &(button, bit)| all | if playstation && button == BACK { CREATE } else { bit }),
                 axes: std::array::from_fn(|axis| (api.get_gamepad_axis)(gamepad, axis as c_int)),
             }
-        }
+        };
+        super::note_pad_kind(raw.buttons, playstation);
+        raw
     }
 
     /// Raw values, no dead zone, as XInput's (`host::convert`): sticks -1

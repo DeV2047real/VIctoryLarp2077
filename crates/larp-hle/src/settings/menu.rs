@@ -110,15 +110,30 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     }
 }
 
-/// [nvfix] Whether the classic panel is shown: it is unless the menu file asks for the new look.
+/// [nvfix] Whether the classic panel is shown: only when the menu file asks for it (the new look
+/// is the default).
 pub(super) fn classic(s: &State) -> bool {
-    value(s, "style").as_deref() != Some("new")
+    value(s, "style").as_deref() == Some("classic")
+}
+
+/// [nvfix] The new look's button prompts: found from the pad used (`auto`), or always a
+/// PlayStation pad's or an Xbox pad's.
+pub(super) const PROMPTS: [(&str, &str); 3] = [("auto", "Automatic"), ("playstation", "PlayStation"), ("xbox", "Xbox")];
+
+/// [nvfix] The prompts chosen, an index into [`PROMPTS`].
+pub(super) fn prompts(s: &State) -> usize {
+    value(s, "prompts").and_then(|v| PROMPTS.iter().position(|p| p.0.eq_ignore_ascii_case(&v))).unwrap_or(0)
+}
+
+/// [nvfix] The prompts set to `PROMPTS[to]` and kept in the menu's file.
+pub(super) fn set_prompts(s: &mut State, to: usize) {
+    set_value(s, "prompts", (to != 0).then_some(PROMPTS[to].0));
 }
 
 /// [nvfix] The see-through choices of the new look's background, in percent.
 pub(super) const SEES: [u8; 9] = [0, 10, 20, 30, 40, 50, 60, 70, 80];
-/// Darner's: a fifth of the game shows through.
-pub(super) const SEE_DEFAULT: u8 = 20;
+/// [nvfix] Solid by default, as the game's own settings are (Darner's was a fifth).
+pub(super) const SEE_DEFAULT: u8 = 0;
 
 /// [nvfix] How much of the game shows through the new look, in percent.
 pub(super) fn see(s: &State) -> u8 {

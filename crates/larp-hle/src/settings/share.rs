@@ -110,6 +110,7 @@ pub(super) fn snapshot(s: &State) -> Vec<Entry> {
     out.push(entry(MENU_SECTION, "style", if menu::classic(s) { "classic" } else { "new" }));
     out.push(entry(MENU_SECTION, "see", menu::see(s).to_string()));
     out.push(entry(MENU_SECTION, "text", look::text_name(s)));
+    out.push(entry(MENU_SECTION, "prompts", menu::PROMPTS[menu::prompts(s)].0));
     out.retain(|e| !excluded(&e.key));
     out
 }
@@ -180,6 +181,7 @@ pub(super) enum MenuSet {
     Style { classic: bool },
     See(u8),
     Text(&'static str),
+    Prompts(usize),
 }
 
 /// What an import will do, checked: nothing here is applied yet.
@@ -245,6 +247,10 @@ pub(super) fn plan(lines: &[Line]) -> Plan {
                     Some(t) => plan.menu.push(MenuSet::Text(t)),
                     None => not_a_value(&mut plan, &name, &l.value),
                 },
+                "prompts" => match menu::PROMPTS.iter().position(|p| p.0.eq_ignore_ascii_case(&l.value)) {
+                    Some(i) => plan.menu.push(MenuSet::Prompts(i)),
+                    None => not_a_value(&mut plan, &name, &l.value),
+                },
                 _ => plan.ignored.push(name),
             },
             _ => plan.ignored.push(name),
@@ -303,6 +309,7 @@ pub(super) fn apply(s: &mut State, mut plan: Plan) -> Outcome {
             }
             MenuSet::See(v) => menu::set_see(s, v),
             MenuSet::Text(name) => menu::set_value(s, "text", (name != look::text_names()[0]).then_some(name)),
+            MenuSet::Prompts(i) => menu::set_prompts(s, i),
         }
         applied += 1;
     }

@@ -7,9 +7,11 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 ## [Unreleased]
 
 * **Screenshots** in game: PrtScn or holding Create (PlayStation pad) saves the frame, full size, to
-  `Pictures\VIctoryLarp2077` and puts it on the clipboard (HDR 10-bit outputs are saved as they are, not tone mapped).
+  `Pictures\Screenshots\VIctoryLarp2077` and puts it on the clipboard (HDR 10-bit outputs are saved as they are, not tone mapped).
+* The new menu look is the default, with a solid background (0 % see-through). Controls > **Button prompts**:
+  Automatic, PlayStation or Xbox (kept in `menu_style.ini` and in exports).
 * The new menu look shows PlayStation shapes (Cross, Circle, Square, Triangle) and L1 / R1 when a PlayStation pad
-  was used last, Xbox letters for other pads.
+  was used last (read through SDL or natively), Xbox letters for other pads.
 * F10 menu, ported from LarpCity v1.3.0 (GPL-3.0-or-later): **Menu style** (the classic panel or LarpCity's new full-screen
   look, blended over the game, with its see-through and text size), **Export settings** and **Import settings**
   (`larp-settings-export.ini`, LarpCity's format, so files go both ways). New keys: Q / E switch tabs,

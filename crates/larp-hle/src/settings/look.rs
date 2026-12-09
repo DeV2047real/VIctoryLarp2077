@@ -51,6 +51,8 @@ pub(super) enum Item {
     See,
     /// The size of the new look's text.
     Text,
+    /// [nvfix] Which pad's buttons the new look shows (`menu::PROMPTS`).
+    Prompts,
     /// Writes every F10 setting to a shareable `.ini` (`super::share`).
     Export,
     /// Reads such a file, chosen in a dialog, and applies it.
@@ -84,7 +86,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     ),
     (
         "look.tab.controls",
-        &[("look.section.camera", &["first_person"]), ("look.section.mouse", &["darner_mouse"])],
+        &[("look.section.camera", &["first_person"]), ("look.section.mouse", &["darner_mouse"]), ("look.section.prompts", &["*prompts"])],
     ),
     (
         "look.tab.upscaling",
@@ -139,6 +141,7 @@ fn tabs(s: &State) -> Vec<Tab> {
                                 "*style" => return Some(Item::Style),
                                 "*see" => return Some(Item::See),
                                 "*text" => return Some(Item::Text),
+                                "*prompts" => return Some(Item::Prompts),
                                 "*export" => return Some(Item::Export),
                                 "*import" => return Some(Item::Import),
                                 "*exit" => return Some(Item::Exit),
@@ -191,6 +194,7 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
         Item::Style => Some((2, usize::from(menu::classic(s)))),
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0))),
         Item::See => Some((menu::SEES.len(), menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(0))),
+        Item::Prompts => Some((menu::PROMPTS.len(), menu::prompts(s))),
         _ => None,
     }
 }
@@ -210,6 +214,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         }
         Item::Text => menu::set_value(s, "text", (to != 0).then_some(TEXTS[to].0)),
         Item::See => menu::set_see(s, menu::SEES[to]),
+        Item::Prompts => menu::set_prompts(s, to),
         Item::Exit | Item::Export | Item::Import => {}
     }
 }
@@ -308,6 +313,12 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 let n = TEXTS.len();
                 let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
                 menu::set_value(s, "text", (to != 0).then_some(TEXTS[to].0));
+            }
+            Some(Item::Prompts) => {
+                let now = menu::prompts(s);
+                let n = menu::PROMPTS.len();
+                let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
+                menu::set_prompts(s, to);
             }
             Some(Item::See) => {
                 let now = menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(2);
@@ -463,6 +474,14 @@ fn view(s: &State) -> View {
                     dim: false,
                     pending: false,
                 },
+                Item::Prompts => Line::Row {
+                    label: "Button prompts".to_owned(),
+                    value: menu::PROMPTS[menu::prompts(s)].1.to_owned(),
+                    values: menu::PROMPTS.iter().map(|p| p.1.to_owned()).collect(),
+                    control: Control::Choice,
+                    dim: false,
+                    pending: false,
+                },
                 Item::See => Line::Row {
                     label: t("look.see.label").to_owned(),
                     value: format!("{} %", menu::see(s)),
@@ -528,6 +547,12 @@ fn view(s: &State) -> View {
             t("look.text.label").to_owned(),
             t("look.text.about").to_owned(),
             TEXTS.iter().map(|x| (t(x.1).to_owned(), x.0 == text_size(s).0)).collect(),
+            Vec::new(),
+        ),
+        Some(Item::Prompts) => (
+            "Button prompts".to_owned(),
+            "The buttons the menu shows for a pad: found from the pad you press (Automatic), or always a PlayStation pad's (Cross, Circle, Square, Triangle, L1 / R1) or an Xbox pad's (A, B, X, Y, LB / RB). The keyboard's keys show when you use the keyboard.".to_owned(),
+            menu::PROMPTS.iter().enumerate().map(|(i, p)| (p.1.to_owned(), i == menu::prompts(s))).collect(),
             Vec::new(),
         ),
         Some(Item::See) => (
@@ -612,7 +637,11 @@ fn view(s: &State) -> View {
         notes,
         foot_note,
         pad: s.menu.look.pad,
-        ps: s.menu.look.ps,
+        ps: match menu::prompts(s) {
+            1 => true,
+            2 => false,
+            _ => s.menu.look.ps,
+        },
         ask_reset: s.menu.look.ask_reset,
         see: menu::see(s),
         text: text_size(s).2,

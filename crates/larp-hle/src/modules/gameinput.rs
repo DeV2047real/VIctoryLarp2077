@@ -78,6 +78,17 @@ const GUIDE: u32 = 0x8000_0000;
 /// with both bumpers, it is View in the menu's chords ([`menu_input`]).
 const CREATE: u32 = 0x4000_0000;
 
+/// [nvfix] Whether the pad whose buttons were last pressed is a PlayStation one, as the source
+/// reading it knows (SDL's pad type, or a native HID pad): the new menu look shows its shapes.
+static LAST_PRESS_PLAYSTATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [nvfix] Notes a pad's buttons read: pressed ones say which kind of pad was used last.
+fn note_pad_kind(buttons: u32, playstation: bool) {
+    if buttons != 0 {
+        LAST_PRESS_PLAYSTATION.store(playstation, Ordering::Relaxed);
+    }
+}
+
 /// Devices: host pad slots, the keyboard's stand-in pad, the keyboard.
 const PADS: usize = 4;
 const FALLBACK: usize = PADS;
@@ -424,7 +435,7 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
     if anything {
         // [nvfix] The new look shows the pad's buttons or the keys, by what was used last.
         // A PlayStation pad's shapes when the pad pressed is one (by its slot).
-        let playstation = pads.iter().enumerate().any(|(i, p)| p.as_ref().is_some_and(PadState::pressed) && host::is_playstation(i));
+        let playstation = LAST_PRESS_PLAYSTATION.load(Ordering::Relaxed);
         menu::from_pad(pad_pressed && keys.is_empty(), playstation);
     }
     if menu::input(held, anything) {
@@ -1567,10 +1578,6 @@ mod host {
     /// Native PlayStation HID pad IDs currently assigned to each slot.
     static PS_SLOT_IDS: [AtomicU64; PADS] = [const { AtomicU64::new(u64::MAX) }; PADS];
 
-    /// [nvfix] Whether the pad in `slot` is a native PlayStation one (DualSense, DualShock 4).
-    pub(super) fn is_playstation(slot: usize) -> bool {
-        PS_SLOT_IDS.get(slot).is_some_and(|id| id.load(Ordering::Relaxed) != u64::MAX)
-    }
 
     #[derive(Default)]
     pub(super) struct Host {
@@ -1613,6 +1620,7 @@ mod host {
                         | (u32::from(state.Gamepad.bRightTrigger >= TRIGGER_DOWN) << 17);
                     let pad = convert(&state.Gamepad);
                     self.packets.read(slot, state.dwPacketNumber, down, &pad);
+                    super::note_pad_kind(pad.buttons, false);
                     return Some(pad);
                 }
                 CONNECTED[slot].store(false, Ordering::Relaxed);
@@ -1623,6 +1631,7 @@ mod host {
                 PS_SLOT_IDS[i].load(Ordering::Relaxed)
             }) {
                 PS_SLOT_IDS[slot].store(ps_id, Ordering::Relaxed);
+                super::note_pad_kind(ps_pad.buttons, true);
                 return Some(ps_pad);
             }
             PS_SLOT_IDS[slot].store(u64::MAX, Ordering::Relaxed);
