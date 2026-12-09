@@ -87,13 +87,22 @@ pub fn bytes_of(mb: u32) -> u32 {
     mb << 20
 }
 
+/// [nvfix] Whether `exe` names a program by its full path (`C:\...\victory.exe`). For one, the
+/// driver's `NvAPI_DRS_FindApplicationByName` answers with the profile it applies to that file.
+pub fn is_path(exe: &str) -> bool {
+    let exe = exe.trim();
+    exe.len() > 3 && exe.as_bytes()[1] == b':' && matches!(exe.as_bytes()[2], b'\\' | b'/')
+}
+
 pub fn exe_names(own: Option<&str>, extra: &[String]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let candidates = std::iter::once("larp.exe")
         .chain(own)
         .chain(extra.iter().map(String::as_str));
     for name in candidates {
-        let name = name.rsplit(['\\', '/']).next().unwrap_or(name).trim();
+        // [nvfix] A full path stays one: the driver matches it before a bare name
+        // (`is_path`), so a program that shares its name with a game the driver knows gets ours.
+        let name = if is_path(name) { name.trim() } else { name.rsplit(['\\', '/']).next().unwrap_or(name).trim() };
         if name.is_empty() {
             continue;
         }
@@ -333,6 +342,20 @@ pub fn status(exes: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// [nvfix] Read-only, for the startup advisor: the profile the driver applies to the program at
+/// `path` (a full path), when it is a profile of the driver's own for another program of the
+/// same name (`victory.exe` is "The Culling"'s): that game's settings, not ours, apply to it.
+/// `None` without an NVIDIA driver, or when the profile is ours or one made by hand.
+pub fn foreign_profile_of(path: &str) -> Option<String> {
+    let drs = Drs::open().ok()?;
+    let (handle, name) = drs.profile_of(path).ok()??;
+    let mut info = zeroed::<Profile>();
+    info.version = version::<Profile>(1);
+    // SAFETY: a profile handle of this session and a zeroed info of the version set.
+    let status = unsafe { (drs.api.get_profile_info)(drs.session, handle, &mut *info) };
+    (status == OK && info.is_predefined != 0 && name != PROFILE).then_some(name)
+}
+
 /// Read-only query for the startup advisor: returns `Some(Some(mb))` if NVIDIA
 /// driver is present and shader heap is set, `Some(None)` if NVIDIA driver is
 /// present and shader heap is still at default 512 MiB, or `None` if no NVIDIA driver.
@@ -359,6 +382,13 @@ pub fn install(mb: u32, exes: &[String]) -> Result<()> {
     for exe in exes {
         match drs.profile_of(exe)? {
             Some((_, name)) if name == PROFILE => println!("{exe}: already in \"{PROFILE}\""),
+            // [nvfix] A full path in another profile (a game of the same name, as "The Culling"
+            // is victory.exe's): the path is added to ours, which the driver then applies to
+            // this file, with none of that game's settings.
+            Some((_, name)) if is_path(exe) => {
+                drs.add_app(ours, exe)?;
+                println!("{exe}: was given the profile \"{name}\"; now in \"{PROFILE}\"");
+            }
             // Another profile (made by another larp build or by hand) that already has at least this
             // much keeps its own value: lowering it is not ours to do.
             Some((handle, name)) if drs.heap(handle)?.is_some_and(|have| have >= bytes) => {
@@ -399,4 +429,29 @@ pub fn remove() -> Result<()> {
         None => println!("there is no profile \"{PROFILE}\": nothing to remove"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn a_full_path_stays_one() {
+        assert!(is_path(r"C:\Users\A B\AppData\Local\VILauncher\target\x\release\victory.exe"));
+        assert!(!is_path("victory.exe"));
+        let names = exe_names(Some("victory.exe"), &[r"C:\x\victory.exe".to_owned()]);
+        assert_eq!(names, ["larp.exe", "victory.exe", r"C:\x\victory.exe"]);
+    }
+}
+
+#[cfg(test)]
+mod driver_tests {
+    /// Read-only, on a PC with an NVIDIA driver: `LARP_TEST_EXE=<full path> cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn names_the_foreign_profile() {
+        let path = std::env::var("LARP_TEST_EXE").expect("LARP_TEST_EXE");
+        println!("foreign profile of {path}: {:?}", super::foreign_profile_of(&path));
+        println!("foreign profile of victorylarp2077.exe: {:?}", super::foreign_profile_of("victorylarp2077.exe"));
+    }
 }
