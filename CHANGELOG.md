@@ -6,6 +6,13 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **The achievements list closes every time**: the runner reads Meritline's own log (`achievements.log`),
+  so it knows when the list is open. Opening the pause menu (Options), the map (the touchpad's press),
+  F10 or F9 presses B for the mod until its log says the list closed (2.4 s at most), instead of one
+  fixed pair of presses the mod could miss; a closed list gets none. Meritline's "native pause" sends
+  Escape to the game when its list opens; `disable-native-pause.txt` in its folder
+  (`%LOCALAPPDATA%\victory\Achievements`) turns that off.
+
 * **VI Launcher starts the game once, and its splash fades**: VI Launcher asks `victory.exe play --help`
   before the first Play of a session, and the runner took that as a start of the game (the game that
   opened without a splash, then "relaunched" when closed). Help and version requests are answered now.

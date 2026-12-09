@@ -26,6 +26,7 @@ use crate::{HleExport, HleModule};
 
 pub mod mnk;
 pub mod mouse;
+mod modlist;
 mod playstation;
 mod script;
 mod sdl;
@@ -397,29 +398,49 @@ pub fn xinput_buttons() -> Option<u16> {
     (v & 1 << 16 != 0).then_some(v as u16)
 }
 
-/// [nvfix] Until when (ms since [`EPOCH`]) the mods' XInput shows B held: a press of B closes an
-/// overlay a mod has open (Meritline's achievements), and is nothing to one that has none.
+/// [nvfix] When (ms since [`EPOCH`], +1; 0 for none) the mods were last asked to close their overlays: a
+/// press of B closes one a mod has open (Meritline's achievements), and is nothing to one that has none.
 static CLOSE_UNTIL: AtomicU64 = AtomicU64::new(0);
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
-/// [nvfix] The close is two presses of B, each this long with as long between: a mod that
-/// misses one (polling slowly, or taking B only as a new press) has the other.
+/// [nvfix] The close is presses of B, each this long with as long between: a mod that misses
+/// one (polling slowly, or taking B only as a new press) has the next.
 const CLOSE_PRESS: Duration = Duration::from_millis(150);
+/// [nvfix] How long presses go on while the mod's log still says its list is open.
+const CLOSE_FOR: Duration = Duration::from_millis(2400);
 
 /// [nvfix] Closes the overlays mods have open (by presses of B in their XInput, never given to
-/// the title): the settings menu (F10), the performance panel (F9) or the title's pause menu is
-/// opening.
+/// the title): the settings menu (F10), the performance panel (F9), the title's pause menu
+/// (Options) or its map (the touchpad, View) is opening. With the mod's log (`modlist`) the
+/// presses go on until it says its list closed, and none are sent to a closed one; without it,
+/// two presses.
 pub fn close_mod_overlays() {
-    let until = EPOCH.elapsed() + CLOSE_PRESS * 3;
-    CLOSE_UNTIL.store(until.as_millis() as u64, Ordering::Relaxed);
+    if modlist::state() == modlist::State::Closed {
+        return;
+    }
+    // +1: 0 is "none asked".
+    CLOSE_UNTIL.store(EPOCH.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
 }
 
-/// [nvfix] Whether the mods' XInput shows B held now ([`close_mod_overlays`]): the first and the
-/// third of three [`CLOSE_PRESS`] spans.
+/// [nvfix] Whether the mods' XInput shows B held now ([`close_mod_overlays`]): every other
+/// [`CLOSE_PRESS`] span from the request, until the list closed ([`CLOSE_FOR`] at most), or
+/// the first two presses where the mod's state is not known.
 pub fn xinput_close_press() -> bool {
-    let now = EPOCH.elapsed().as_millis() as u64;
-    let until = CLOSE_UNTIL.load(Ordering::Relaxed);
+    let from = CLOSE_UNTIL.load(Ordering::Relaxed);
+    if from == 0 {
+        return false;
+    }
+    let since = (EPOCH.elapsed().as_millis() as u64 + 1).saturating_sub(from);
     let span = CLOSE_PRESS.as_millis() as u64;
-    now < until && (until - now > 2 * span || until - now <= span)
+    let longest = match modlist::state() {
+        modlist::State::Closed => 0,
+        modlist::State::Open => CLOSE_FOR.as_millis() as u64,
+        modlist::State::Unknown => 3 * span,
+    };
+    if since >= longest {
+        CLOSE_UNTIL.store(0, Ordering::Relaxed);
+        return false;
+    }
+    (since / span) % 2 == 0
 }
 
 /// [nvfix] Whether the PS button has been held long enough to be Guide ([`GUIDE_HOLD`]).
@@ -521,12 +542,14 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
         held |= menu::TOGGLE;
     }
     let guide_long = GUIDE_LONG.load(Ordering::Relaxed);
-    // [nvfix] Options pressed (not in a chord with Create): the title's pause menu opens over a
-    // mod's overlay, which closes.
+    // [nvfix] Options (the title's pause menu) or the touchpad's press (View: its map) pressed,
+    // not in a chord with Create: it opens over a mod's overlay, which closes. Each press, opening
+    // or closing the title's menu: a close is sent only to an overlay the mod says is open.
     {
-        static OPTIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let options = first.is_some_and(|b| b & MENU != 0 && b & CREATE == 0);
-        if !OPTIONS.swap(options, Ordering::Relaxed) && options {
+        static PRESSED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let now = first.map_or(0, |b| if b & CREATE == 0 { b & (MENU | VIEW) } else { 0 });
+        let before = PRESSED.swap(now, Ordering::Relaxed);
+        if now & !before != 0 {
             close_mod_overlays();
         }
     }
@@ -1975,14 +1998,31 @@ mod close_tests {
 
     /// [nvfix] Asked to close the mods' overlays, their XInput shows B for a moment, then not.
     #[test]
-    fn closing_is_two_short_presses_of_b() {
+    fn closing_presses_b_until_the_mod_says_closed() {
+        let step = CLOSE_PRESS + Duration::from_millis(40);
+        // Unknown (no mod log): two presses, then nothing.
+        modlist::set_for_test(modlist::State::Unknown);
         close_mod_overlays();
         assert!(xinput_close_press(), "pressed");
-        std::thread::sleep(CLOSE_PRESS + Duration::from_millis(40));
+        std::thread::sleep(step);
         assert!(!xinput_close_press(), "let go between");
         std::thread::sleep(CLOSE_PRESS);
         assert!(xinput_close_press(), "pressed again");
         std::thread::sleep(CLOSE_PRESS);
         assert!(!xinput_close_press(), "let go");
+        // Open: pressed again and again until the log says closed.
+        modlist::set_for_test(modlist::State::Open);
+        close_mod_overlays();
+        for n in 0..3 {
+            assert!(xinput_close_press(), "press {n}");
+            std::thread::sleep(step);
+            assert!(!xinput_close_press(), "let go {n}");
+            std::thread::sleep(CLOSE_PRESS - Duration::from_millis(40) + Duration::from_millis(10));
+        }
+        modlist::set_for_test(modlist::State::Closed);
+        assert!(!xinput_close_press(), "closed: no more presses");
+        // Closed: nothing is sent.
+        close_mod_overlays();
+        assert!(!xinput_close_press(), "nothing to close");
     }
 }
