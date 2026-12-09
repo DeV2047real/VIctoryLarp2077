@@ -159,8 +159,9 @@ fn start(args: &[OsString]) -> anyhow::Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
-/// Where the newest release is read from (Forgejo's API): `LARP_RELEASES_URL` names another.
-const RELEASES: &str = "https://git.gtahub.st/api/v1/repos/DeV2047/VIctoryLarp2077/releases/latest";
+/// Where the newest release is read from, in order, `;` between them (GitHub's API, then the
+/// gtahub mirror's Forgejo API, which answer alike): `LARP_RELEASES_URL` names others.
+const RELEASES: &str = "https://api.github.com/repos/DeV2047real/VIctoryLarp2077/releases/latest;https://git.gtahub.st/api/v1/repos/DeV2047/VIctoryLarp2077/releases/latest";
 
 /// Downloads the newest release's `VIctoryLarp2077*.zip`, checks it against the SHA-256 its
 /// release notes give ("SHA-256 of the zip: `...`"), and unpacks it into `home`. Files already in
@@ -173,10 +174,16 @@ $api = $env:VLARP_SETUP_RELEASES
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $ProgressPreference = 'SilentlyContinue'
 Write-Host "First start: VIctoryLarp2077 is set up in $dest from the newest release ($api)."
-try { $rel = Invoke-RestMethod -Uri $api -UseBasicParsing -TimeoutSec 60 }
-catch { throw "no release could be read from $api ($($_.Exception.Message)). Has a release been published?" }
-$asset = @($rel.assets | Where-Object { $_.name -like 'VIctoryLarp2077*.zip' })[0]
-if (-not $asset) { throw "release $($rel.tag_name) has no VIctoryLarp2077*.zip attached" }
+$rel = $null; $asset = $null; $why = @()
+foreach ($url in ($api -split ';' | Where-Object { $_ })) {
+    try {
+        $r = Invoke-RestMethod -Uri $url -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'VIctoryLarp2077-setup' }
+        $a = @($r.assets | Where-Object { $_.name -like 'VIctoryLarp2077*.zip' })[0]
+        if ($a) { $rel = $r; $asset = $a; Write-Host "Release $($r.tag_name) from $url"; break }
+        $why += "$url : release $($r.tag_name) has no VIctoryLarp2077*.zip attached"
+    } catch { $why += "$url : $($_.Exception.Message)" }
+}
+if (-not $asset) { throw "no release with a VIctoryLarp2077*.zip could be read ($($why -join '; ')). Has a release been published?" }
 $tmp = Join-Path $env:TEMP "victorylarp-setup-$(Get-Random)"
 New-Item -ItemType Directory -Force $tmp | Out-Null
 try {

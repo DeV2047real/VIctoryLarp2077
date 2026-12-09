@@ -33,11 +33,12 @@ Alt+Enter switches between a window and borderless fullscreen, and the choice is
 Laptops and PCs with a CPU's built-in graphics: in Windows Settings → System → Display → Graphics, set
 `bin\victorylarp2077.exe` to High performance.
 
-## Americas Launcher (Custom Runner)
+## VI Launcher or Americas Launcher
 
-1. In Americas Launcher, add `https://git.gtahub.st/DeV2047/VIctoryLarp2077` as a Custom Runner, then
-   **Update Source**, **Build** and **Launch Game**.
-2. The first **Launch Game** downloads the newest release's zip from this repository (about 120 MB),
+1. Add `https://github.com/DeV2047real/VIctoryLarp2077` as a build (VI Launcher: Add a build) or as a Custom
+   Runner (Americas Launcher: then **Update Source**, **Build** and **Launch Game**). The mirror
+   `https://git.gtahub.st/DeV2047/VIctoryLarp2077` works the same.
+2. The first start downloads the newest release's zip from GitHub (about 120 MB; the mirror if GitHub cannot be reached),
    checks it against the SHA-256 in its release notes and unpacks it into `%LOCALAPPDATA%\larp`. Your saves,
    settings and shader cache live there too (`data\`, `cache\`), not in the launcher's Pipeline Cache folder.
    Coming from another larp folder? Copy its `data\` and `cache\` into `%LOCALAPPDATA%\larp` first.

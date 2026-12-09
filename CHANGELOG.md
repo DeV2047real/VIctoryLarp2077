@@ -6,6 +6,11 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+## [VIctoryLarp2077 1.2] – 2026-12-08
+
+* The repository is on GitHub (`DeV2047real/VIctoryLarp2077`); git.gtahub.st stays a mirror. The first-start
+  setup reads the newest release from GitHub, then from the mirror if GitHub cannot be reached.
+
 * **Screenshots** in game: PrtScn or holding Create (PlayStation pad) saves the frame, full size, to
   `Pictures\Screenshots\VIctoryLarp2077` and puts it on the clipboard (HDR 10-bit outputs are saved as they are, not tone mapped).
 * The new menu look draws its prompts as the game does: keys in white rounded badges with a dark edge, pad

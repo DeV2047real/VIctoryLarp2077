@@ -1,62 +1,52 @@
-# VIctoryLarp2077 1.1
+# VIctoryLarp2077 1.2
 
-Brings in larp-amd [amd-4.6.1](https://github.com/iceboerg00/larp-amd/releases/tag/amd-4.6.1): a race
-behind "device lost" page-fault crashes fixed, XeSS and FSR frame generation fixes, ultrawide on Series S.
-Also: Americas Launcher support, and the version in the F9 panel now follows the build.
+A new F10 menu in the style of the game's own settings, settings you can export and share, in-game
+screenshots, and the NVIDIA shader heap fixed for you. The repository is now on GitHub:
+https://github.com/DeV2047real/VIctoryLarp2077 (git.gtahub.st/DeV2047/VIctoryLarp2077 stays as a mirror).
 
-**Shader rebuild: no.** Nothing in this update changes the shader translator; your shaders from 1.0 are kept.
+**Shader rebuild: no.** Nothing in this update changes the shader translator; your shaders from 1.1 are kept.
 
-## Fixed (from larp-amd 4.6.1)
+## New
 
-* **Crashes ("device lost", exit -2005270523, page faults)**: the copy queue wrote streamed geometry while
-  the graphics queue changed the memory mappings of the same buffers. The graphics queue now waits for
-  those copies first (larp-amd issue 698; `LARP_TILES_AFTER_COPIES=0` turns it off).
-* **XeSS frame generation**: depth and motion vectors are held until the GPU has read them, and the HUD-less
-  picture is in the layout Intel's swap chain expects (GPU hangs; pull request 639).
-* **FSR frame generation**: no more black flicker when the picture is scaled into a larger window (pull
-  request 622). The F9 panel is drawn once per game frame.
-* A descriptor slot is no longer handed to another thread before its old resource is let go (pull request
-  726, a port of larpcity/larp #1735); the card-memory budget for small copies is reserved atomically (727);
-  copies from a later mip level or array slice take that subresource's layout (393, larpcity/larp #2259).
-* Saves: moving old saves to the new layout no longer loses a file another program held open (725,
-  larpcity/larp #1760).
-* Ultrawide with Xbox Series S no longer crashes at the start (16:9 with bars; use Series X for the full width).
-* AZERTY and other layouts: `bindings.ini` keys are read by their place on a US keyboard.
-* F9 panel: clearer Anti-Lag 2 status; the log no longer prints counts like 18446744073709551608.
-* Also taken for AMD cards: the driver's shader compiler crashing no longer ends the game
-  (`LARP_COMPILER_GUARD`, on by default on AMD only), and the Proton/AMD fix for coloured spots on lights.
+* **F10 menu, new look** (ported from LarpCity v1.3.0): full screen, laid out like the game's settings, on
+  tabs: Display, Controls, Upscaling, Frames, then the untested Quality, Shadows, Textures, Water. It is now
+  the default; Display > Menu switches back to the classic panel and sets the background's see-through
+  (0 % by default) and the text size.
+* **Button prompts** drawn as the game draws them: keys in white badges, pad buttons as white discs. They follow
+  what you used last: PlayStation shapes and L1 / R1 for a DualSense or DualShock 4, Xbox letters for other pads,
+  keys for the keyboard. Controls > Button prompts fixes them to PlayStation or Xbox.
+* New keys in the menu: Q / E switch tabs, Space (Square / X) puts a row back to its default, F (Triangle / Y)
+  the whole tab (asks first).
+* **Export / Import settings** (Display > Menu): writes every F10 setting to `larp-settings-export.ini` beside
+  `settings.ini`, or reads one in from a file dialog. LarpCity's export files work too. Folders, paths and
+  memory budgets are never in it.
+* **Screenshots**: PrtScn, or hold Create on a DualSense, saves the game's picture at full size to
+  `Pictures\Screenshots\VIctoryLarp2077` and copies it to the clipboard. The F10 menu is not in it.
+* **DualSense**: a tap of Create switches the first-person view; the touchpad press stays the map.
+* **NVIDIA shader heap**: started as Administrator, the game raises the driver's shader heap for itself to
+  2048 MB (helps against "device lost" crashes after 15–25 minutes). The launcher window's Problems tab
+  has a button for it too (one Windows prompt).
+* Window icon: drop `xbs_logo_480.ico` in the game folder and the window and taskbar show it.
 
-## Changed
+## Fixed
 
-* **Frame generation defaults** (new installs): `xess_fg = off` and `fg_proxy = off` (larp paces FSR frame
-  generation). XeSS frame generation cut 8 GB cards to 3–8 fps. "Use the recommended settings" now picks:
-  * RTX 40 / 50: DLSS 2x.
-  * Other cards with 12 GB or more (RTX 20 / 30 have no DLSS frame generation): XeSS 2x.
-  * Below 12 GB: off.
-  DLSS frame generation is no longer offered on RTX 20 / 30 cards.
-* The launcher's "back to the defaults" sets the game's anti-aliasing to `auto` (it set `keep`, which brings
-  back the NVIDIA shadow mosaic), and its hint says so.
-* **Americas Launcher**: add `https://git.gtahub.st/DeV2047/VIctoryLarp2077` as a Custom Runner, then Update
-  Source, Build and Launch Game. The first launch downloads this release into `%LOCALAPPDATA%\larp` and
-  checks it against the SHA-256 below; later builds only replace the program there.
-* The F9 panel and `--version` name the commit the program was built from, also after a rebuild.
+* `nv-profile --mb` no longer lowers a larger heap someone already set (3072 MB stayed 3072 MB).
+* The startup advisor names the real program (`victorylarp2077.exe`).
+* The menu's words are in every language again (the tab names were English only).
 
 ## Notes
 
-* Updating from 1.0: unpack into a new folder and copy `data\` and `cache\` over. Keep your `options.ini` if
-  you like your frame generation as it is; the new defaults only matter for new installs.
-* Through Americas Launcher: Update Source, then Build. That updates the program only; the launcher window
-  (`launcher.cmd`) of an existing `%LOCALAPPDATA%\larp` stays at 1.0. For the new one, copy
-  `bin\launcher.ps1` and `bin\launch.ps1` from this zip into `%LOCALAPPDATA%\larp\bin`.
-* NVIDIA with crashes after 15–25 minutes: the log's advisor line names the shader heap fix
-  (`victorylarp2077.exe nv-profile --mb 2048` from an Administrator PowerShell in `bin`).
-* Tested on an NVIDIA GeForce RTX 3090 with a DualSense, as an Xbox Series X. The 4.6.1 fixes come as
-  larp-amd tested them (on AMD cards); this build has not been retested on an AMD card.
+* **NVIDIA Reflex**: on an RTX 3090, Reflex + Boost made indoor props flicker black (paintings, plates,
+  shelves). Use plain **On** (the default).
+* **First start** (VI Launcher or Americas Launcher) downloads the newest release from GitHub, or from the
+  gtahub mirror if GitHub cannot be reached, checks it against the SHA-256 below and unpacks it into
+  `%LOCALAPPDATA%\larp`. Saves, settings and the shader cache there are kept.
+* Updating from 1.1 by hand: unpack into a new folder and copy `data\`, `cache\` and your `options.ini` over.
+  Through a launcher: Update Source, then Build (that updates the program); for the new launcher window,
+  copy `bin\launcher.ps1` from this zip into `%LOCALAPPDATA%\larp\bin`.
+* Tested on an NVIDIA GeForce RTX 3090 with a DualSense, as an Xbox Series X. Not retested on an AMD card.
 
 ## Downloads
 
-* `VIctoryLarp2077-1.1.zip`: the complete package (use this).
+* `VIctoryLarp2077-1.2.zip`: the complete package (use this).
 * `victorylarp2077.exe`: only for this same package.
-
-SHA-256 of the zip: `238a2dc114473f113cfa9b87c6d8b26fe949d418d2080fe06170e19d82910ad7`
-SHA-256 of victorylarp2077.exe: `5a2d32c3ce9c21dd81526a2fe9bbe442bb87a0f915f75727cf14efc4b0f534c3`
