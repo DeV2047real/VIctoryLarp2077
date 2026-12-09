@@ -18,8 +18,10 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   shows about a second of frames. It is read from the game folder; `LARP_SPLASH=0` turns it off.
 * **Full screen by default**: with the borderless option at its default, the window goes borderless full
   screen (`LARP_DISPLAY_MODE=windowed` keeps a window; the option's off, or Alt+Enter, still switch).
-* **The window is VIctoryLarp2077's**: the game names its own window "Americas" (its code name); the
-  runner renames it and gives it the player's icon, which it never had (the game makes the window).
+* **The window is VIctoryLarp2077's**: the game names its own window "Americas" (its code name); once the
+  game draws, the runner renames it and gives its class the player's icon, which it never had (the game
+  makes the window). Doing it earlier, while the swap chain was made, froze the game until its watchdog
+  ended it.
 * **Achievements close with the menus**: F10, F9 and Options (the game's pause menu) close a mod's open
   overlay, by a short press of B in the mods' XInput only. Esc does not, since Meritline presses Esc itself
   to pause the game.

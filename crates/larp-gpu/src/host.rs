@@ -13495,6 +13495,8 @@ impl Meter {
             // [nvfix] The program's name, not the title's own ("Americas", its code name).
             if String::from_utf16_lossy(&buffer).trim().eq_ignore_ascii_case("americas") {
                 buffer = WINDOW_NAME.encode_utf16().collect();
+                // The title's own window: the player's icon on it too.
+                own_title_icon(hwnd);
             }
             self.caption = Some(buffer);
         }
@@ -13802,12 +13804,7 @@ impl Host {
         format: DXGI_FORMAT,
     ) -> windows::core::Result<Presenter> {
         let hwnd = match title_window() {
-            Some(hwnd) => {
-                // [nvfix] The title made its window (named "Americas", its code name): our name
-                // and icon on it.
-                own_title_window(hwnd);
-                hwnd
-            }
+            Some(hwnd) => hwnd,
             None => window(width, height)?,
         };
         self.log_video_memory("right before the swap chain is made");
@@ -15068,29 +15065,22 @@ fn switch_borderless(hwnd: HWND) {
 /// [nvfix] The name the title's window shows (before the frame rate's numbers).
 const WINDOW_NAME: &str = "VIctoryLarp2077";
 
-/// [nvfix] Our name and icon on a window the title made: its text (the title's code name,
-/// "Americas") becomes [`WINDOW_NAME`], and its class and window icons the player's
-/// ([`window_icons`]). Setting the text waits for the window's thread, so a thread of ours does it.
-fn own_title_window(hwnd: HWND) {
+/// [nvfix] The player's icon on a window the title made ([`window_icons`]), as its class's icons:
+/// no message is sent to the window. Done once the title draws (with the caption's first text,
+/// which also names the window [`WINDOW_NAME`]): earlier, while the swap chain was being made, the
+/// title stopped answering and its watchdog ended it.
+fn own_title_icon(hwnd: HWND) {
     let (big, small) = window_icons();
-    // SAFETY: a window of this process; the class and window icons are swapped for ours, which
-    // stay loaded for the run.
+    // SAFETY: a window of this process; its class's icons are swapped for ours, which stay
+    // loaded for the run.
     unsafe {
         if let Some(big) = big {
             SetClassLongPtrW(hwnd, GCLP_HICON, big.0 as isize);
-            let _ = PostMessageW(Some(hwnd), WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(big.0 as isize));
         }
         if let Some(small) = small {
             SetClassLongPtrW(hwnd, GCLP_HICONSM, small.0 as isize);
-            let _ = PostMessageW(Some(hwnd), WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(small.0 as isize));
         }
     }
-    let at = hwnd.0 as usize;
-    let _ = std::thread::Builder::new().name("larp-window-name".into()).spawn(move || {
-        let text: Vec<u16> = WINDOW_NAME.encode_utf16().chain([0]).collect();
-        // SAFETY: a window handle and a terminated text.
-        let _ = unsafe { SetWindowTextW(HWND(at as *mut _), PCWSTR(text.as_ptr())) };
-    });
 }
 
 /// [nvfix] The `.ico` file the window and its taskbar button show, if there is one: the player's own
