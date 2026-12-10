@@ -205,7 +205,12 @@ pub unsafe fn parsing(element: usize) {
         previous = row;
     }
     PENDING.store(true, Ordering::Release);
-    tracing::info!("pause menu: our rows went into the pause list's layout");
+    tracing::info!(
+        element = format!("{element:#x}"),
+        children = read::<u32>(element + SOURCE_COUNT).unwrap_or(0),
+        paused = crate::mousehook::menu_or_paused_cause().unwrap_or("no"),
+        "pause menu: our rows went into the pause list's layout"
+    );
 }
 
 // --- The widgets ---------------------------------------------------------------------------
@@ -290,8 +295,91 @@ pub fn attaching(root: usize) {
     if walk(at, root, 0, &mut nodes) {
         PENDING.store(false, Ordering::Release);
         tracing::info!(nodes, "pause menu: our rows found in the pause list and labelled");
+        return;
+    }
+    survey(at, root, nodes);
+}
+
+/// What a tree holds, for the log while our rows are not found: how many nodes, row widgets,
+/// text widgets and Settings labels it has, and the most rows under one node.
+#[derive(Default, Debug)]
+struct Survey {
+    nodes: usize,
+    rows: usize,
+    most_rows_together: usize,
+    texts: usize,
+    settings_labels: usize,
+    /// The vtables (rvas) of the first few nodes that hold a Settings label anywhere.
+    holders: Vec<usize>,
+}
+
+fn survey_node(at: &Addresses, base: usize, node: usize, depth: usize, s: &mut Survey) {
+    if node == 0 || depth > DEPTH_LIMIT || s.nodes >= NODE_LIMIT {
+        return;
+    }
+    s.nodes += 1;
+    let vtable = vtable_of(node).unwrap_or(0);
+    if vtable == at.row_vtable {
+        s.rows += 1;
+    }
+    if at.text_vtables.contains(&vtable) {
+        s.texts += 1;
+    }
+    if read::<u32>(node + TEXT_LABEL) == Some(SETTINGS_LABEL) {
+        s.settings_labels += 1;
+        if s.holders.len() < 6 {
+            s.holders.push(vtable.wrapping_sub(base));
+        }
+    }
+    let kids = children(node).unwrap_or_default();
+    let together = kids.iter().filter(|&&c| vtable_of(c) == Some(at.row_vtable)).count();
+    s.most_rows_together = s.most_rows_together.max(together);
+    for c in kids {
+        survey_node(at, base, c, depth + 1, s);
     }
 }
+
+/// Logs (a few times a start) what a tree attached while our rows were not found holds; trees
+/// with no rows or Settings labels in them only count.
+fn survey(at: &Addresses, root: usize, walked: usize) {
+    static LOGGED: AtomicUsize = AtomicUsize::new(0);
+    static QUIET: AtomicUsize = AtomicUsize::new(0);
+    if LOGGED.load(Ordering::Relaxed) >= 24 {
+        return;
+    }
+    let base = at.row_vtable - ROW_VTABLE_RVA;
+    let mut s = Survey::default();
+    survey_node(at, base, root, 0, &mut s);
+    if s.rows == 0 && s.settings_labels == 0 {
+        let n = QUIET.fetch_add(1, Ordering::Relaxed) + 1;
+        if [1, 10, 100, 1000, 10_000].contains(&n) {
+            tracing::info!(
+                trees = n,
+                nodes = s.nodes,
+                paused = crate::mousehook::menu_or_paused_cause().unwrap_or("no"),
+                "pause menu: trees attached while our rows wait hold no rows or Settings labels"
+            );
+        }
+        return;
+    }
+    LOGGED.fetch_add(1, Ordering::Relaxed);
+    let holders: Vec<String> = s.holders.iter().map(|v| format!("{v:#x}")).collect();
+    tracing::info!(
+        walked,
+        nodes = s.nodes,
+        rows = s.rows,
+        most_rows_together = s.most_rows_together,
+        texts = s.texts,
+        settings_labels = s.settings_labels,
+        holders = holders.join(" "),
+        root_vtable = format!("{:#x}", vtable_of(root).unwrap_or(0).wrapping_sub(base)),
+        trees_with_nothing = QUIET.load(Ordering::Relaxed),
+        "pause menu: a tree attached while our rows wait, not the pause list as expected"
+    );
+}
+
+/// The row widget's vtable in the image, to give the log rvas.
+const ROW_VTABLE_RVA: usize = 0x631_0470;
 
 /// A message to `widget`: a focus gained or lost by one of our rows says which is picked.
 ///
