@@ -11,6 +11,16 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   2880x1616 at 3840x2160. Sharper than quality for about a third more pixels drawn; DLSS is given its
   quality setting for it, as many DLSS versions refuse their own ultra quality. Named in the menu and
   the performance panel in every language.
+* **Texture archives read side by side** (from MiniXS 2.1.1; upstream larp #3951): the game's archives were
+  read through one handle each, and Windows runs one read at a time on such a handle, so the texture
+  loading threads queued behind each other. Each read now takes a handle of its own (kept for the next),
+  on drives known not to seek (SSDs); a hard drive, or one Windows cannot tell, reads as before. The log
+  says which at the first archive (`dstorage: archive reads each through a handle of their own`).
+* **The game's fence wait no longer spins a core** (from MiniXS 2.1.1): where the game waits for the GPU to
+  reach a fence it spun on the value; it now spins briefly, then sleeps until the value is set (woken at
+  once, at most 1 ms later where the value changes without a wake). Supported build only, its code
+  checked before the hook; counters in the log (`hook: title fence wait counters`). `LARP_OPT_FENCE_WAIT=0`
+  turns it off.
 
 ## [VIctoryLarp2077 1.3.1] – 2026-12-09
 

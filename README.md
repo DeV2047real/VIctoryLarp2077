@@ -153,5 +153,7 @@ in `docs/environment-variables.md`.
 - VIctory by Marvisak and contributors, the base of larp.
 - [Darner](https://github.com/tyr0nsur/Darner) (the settings menu's theme, DualSense, button prompts, mouse camera) and MrEikka/jaxe
   (RX 6000 fixes).
+- [MiniXS](https://github.com/Androtim/MiniXS) 2.1.1 by Androtim and contributors: the side-by-side archive reads
+  (from upstream larp #3951) and the title fence wait by address.
 
 Licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).

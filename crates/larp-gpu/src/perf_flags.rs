@@ -47,3 +47,12 @@ pub(crate) fn opt_release_held() -> bool {
         "non-blocking release_held + bounded COM reaper",
     )
 }
+
+/// [MiniXS 2.1.1] Default ON (`LARP_OPT_FENCE_WAIT=0|off` to disable): the title's
+/// busy-wait on a fence (`+0x4FB0AD0` in the supported build) becomes a short spin, then
+/// `WaitOnAddress`, woken by `WakeByAddressAll` in `fence::set` (1 ms at most per wait).
+#[inline]
+pub fn opt_fence_wait() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_OPT_FENCE_WAIT", "title fence wait")
+}

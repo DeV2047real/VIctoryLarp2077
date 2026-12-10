@@ -132,6 +132,7 @@ mod writers;
 
 pub use host::{alt_enter, ask_borderless, frames_presented, set_window_icon, borderless_status, on_alt_enter, on_every_report, on_failure, on_frame_thread, on_report};
 pub use hostmem::title_wc_heap;
+pub use perf_flags::opt_fence_wait;
 pub use titleviews::title_memory_view;
 /// For the runtime's changes of mapping (`larp-hle` xmem): `f`, a call
 /// that maps (`unmap` false) or takes away (true) a view of title memory,
