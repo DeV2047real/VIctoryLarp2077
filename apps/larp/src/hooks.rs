@@ -2758,6 +2758,14 @@ extern "system" fn text_lookup_detour(table: *mut u64, hash: u32, exact: u8, fou
 /// [nvfix] Places the pause menu's rows of ours for the build we have them for, after checking
 /// every vtable and function they use. Call before the title runs.
 pub fn pause_menu(blake3_hex: &str, base: usize) {
+    // Off: in play (2026-12-10) the pause menu's six rows were never built from any layout
+    // element of the pause list's shape; the copies went into four other lists (none with the
+    // Settings label in it) and never showed. On again once the pause list's builder is known.
+    const ROWS_FOUND_TO_WORK: bool = false;
+    if !ROWS_FOUND_TO_WORK {
+        tracing::debug!("hook: pause menu rows are off (their layout is not the one the menu is built from)");
+        return;
+    }
     let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.pause_menu) else {
         tracing::debug!("hook: no pause menu rows for this build");
         return;
