@@ -1244,6 +1244,37 @@ pub struct FenceWait {
     pub default_compare: usize,
 }
 
+/// [nvfix] The title's pause menu, after VISE 0.3.2 (`core/src/game_ui.cpp`, pause rows; MIT):
+/// the list's layout source is parsed into widgets, our rows are copies of its Settings row
+/// put after it before the parse, relabelled with text of ours once the widgets are attached,
+/// and their A press is taken from the title (`larp_hle::pausemenu`). Addresses for 1.0.2.1;
+/// VISE had them byte-checked, not run.
+#[derive(Debug, Clone, Copy)]
+pub struct PauseMenu {
+    /// Parses one element of a layout source (parser, element, destination).
+    pub parse: Function,
+    /// Copies a source element (element) -> the copy; and puts an element after another
+    /// (element, after). Called, not hooked: the rva and the first bytes, checked first.
+    pub copy_element: (usize, &'static [u8]),
+    pub insert_after: (usize, &'static [u8]),
+    /// Attaches a widget tree (node, root, first).
+    pub attach: Function,
+    /// Sends a message to a widget (widget, message).
+    pub send: Function,
+    /// Routes an input event (router, event) -> handled.
+    pub route: Function,
+    /// Looks a text label up by its hash (table, hash, exact, table found) -> the entry.
+    pub text_lookup: Function,
+    /// Vtables (rvas) of a pause row, the text widgets, the focus messages and the A press.
+    pub row_vtable: usize,
+    pub text_vtables: [usize; 2],
+    pub focus_gained: usize,
+    pub focus_lost: usize,
+    pub press_a: usize,
+    /// Each vtable (rva) and the rva its first entry must hold: checked before any hook goes in.
+    pub vtables_point_at: [(usize, usize); 6],
+}
+
 /// The hooks of one build.
 #[derive(Debug, Clone, Copy)]
 pub struct Hooks {
@@ -1344,6 +1375,8 @@ pub struct Hooks {
     pub constant_alignments: &'static [usize],
     /// The title's fence wait (`apps/larp` `hooks::fence_wait`).
     pub fence_wait: Option<FenceWait>,
+    /// [nvfix] Rows of our own in the title's pause menu (`larp_hle::pausemenu`).
+    pub pause_menu: Option<PauseMenu>,
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -1355,6 +1388,48 @@ const HOOKS: &[Hooks] = &[Hooks {
             rip_relative: &[],
         },
         default_compare: 0x10_A330,
+    }),
+    pause_menu: Some(PauseMenu {
+        parse: Function {
+            rva: 0x406_2610,
+            entry: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xA8, 0x00, 0x00, 0x00],
+            rip_relative: &[],
+        },
+        copy_element: (0x407_86E0, &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCF, 0xB9, 0x68, 0x00, 0x00, 0x00]),
+        insert_after: (0x4FB_59E0, &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x39, 0xCA, 0x74, 0x38, 0x48, 0x89, 0xD6, 0x48, 0x89, 0xCF]),
+        attach: Function {
+            rva: 0x57E_5AB0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x50, 0x80, 0xB9, 0x7E, 0x01, 0x00, 0x00, 0x00],
+            rip_relative: &[],
+        },
+        send: Function {
+            rva: 0x59_1110,
+            entry: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x01, 0x48, 0x89, 0xD6, 0x48, 0x89, 0xCF],
+            rip_relative: &[],
+        },
+        route: Function {
+            rva: 0x22B_EE30,
+            entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x89, 0xCF, 0x48, 0x89, 0xD6, 0x8B, 0x49, 0x1C],
+            rip_relative: &[],
+        },
+        text_lookup: Function {
+            rva: 0x375_80D0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x78],
+            rip_relative: &[],
+        },
+        row_vtable: 0x631_0470,
+        text_vtables: [0x61A_2C90, 0x61A_38E0],
+        focus_gained: 0x631_7300,
+        focus_lost: 0x631_7340,
+        press_a: 0x631_8160,
+        vtables_point_at: [
+            (0x631_0470, 0x22C_C910),
+            (0x631_7300, 0x2A8_5380),
+            (0x631_7340, 0x2A8_53D0),
+            (0x631_8160, 0x2A5_06A0),
+            (0x61A_2C90, 0x22B_8540),
+            (0x61A_38E0, 0x22B_9440),
+        ],
     }),
     constant_alignments: &[0x4D9_F530, 0x4EE_CCD0, 0x3_78DD, 0x4_C11D, 0x248_D6ED, 0x248_D79D],
     pieces: Some(Pieces {

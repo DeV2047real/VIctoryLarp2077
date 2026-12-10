@@ -6,6 +6,14 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Options and Exit Game in the game's pause menu**: two rows after Settings. Options opens the
+  Larp settings menu over the paused game; closing it goes back to the pause menu. Exit Game opens it
+  at its Exit game row: one more A / Enter closes the game (the shader cache kept), B goes back.
+  The rows are copies of the Settings row put into the pause list's layout before the game builds it,
+  relabelled once its widgets exist; their A press is ours. Addresses from VISE 0.3.2 for 1.0.2.1,
+  each checked before a hook goes in (VISE had not run this path); anything unexpected leaves the
+  pause menu as it was. play.log: `pause menu: our rows found in the pause list and labelled`.
+
 * **The settings menu's new look pauses the game**: opened during play (not on a pause menu, the map
   or a loading screen), it holds the game's own pause button for 150 ms (Options on the pad, Esc
   without one), so the game is paused under it and its pause menu is up when the settings menu

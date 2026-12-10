@@ -2681,3 +2681,120 @@ mod tests {
         assert!(!fence_reached(0x0080_0000_0000_0000, 0));
     }
 }
+
+// [nvfix] The title's pause menu: rows of ours (Options, Exit Game), after VISE 0.3.2
+// (`larp_hle::pausemenu`, `larp_game::hooks::PauseMenu`).
+static PAUSE_PARSE: AtomicUsize = AtomicUsize::new(0);
+static PAUSE_ATTACH: AtomicUsize = AtomicUsize::new(0);
+static PAUSE_SEND: AtomicUsize = AtomicUsize::new(0);
+static PAUSE_ROUTE: AtomicUsize = AtomicUsize::new(0);
+static TEXT_LOOKUP: AtomicUsize = AtomicUsize::new(0);
+
+/// What the title's text lookup reports as the table an entry of ours came from (VISE's).
+const ANY_TEXT_TABLE: u64 = 0xFFFF_FFFE_A5B6_7FD4;
+
+extern "system" fn pause_parse_detour(parser: usize, element: usize, destination: usize) {
+    thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+    let depth = DEPTH.with(|d| d.get());
+    if depth == 0 {
+        // SAFETY: the parser's element, on its thread.
+        unsafe { larp_hle::pausemenu::parsing(element) };
+    }
+    DEPTH.with(|d| d.set(depth + 1));
+    // SAFETY: the original, same signature.
+    unsafe {
+        std::mem::transmute::<usize, extern "system" fn(usize, usize, usize)>(PAUSE_PARSE.load(Ordering::Acquire))(
+            parser,
+            element,
+            destination,
+        )
+    };
+    DEPTH.with(|d| d.set(depth));
+}
+
+extern "system" fn pause_attach_detour(node: usize, root: usize, first: u8) {
+    larp_hle::pausemenu::attaching(root);
+    // SAFETY: the original, same signature.
+    unsafe {
+        std::mem::transmute::<usize, extern "system" fn(usize, usize, u8)>(PAUSE_ATTACH.load(Ordering::Acquire))(node, root, first)
+    };
+}
+
+extern "system" fn pause_send_detour(widget: usize, message: usize) {
+    // SAFETY: the title's message.
+    unsafe { larp_hle::pausemenu::message(widget, message) };
+    // SAFETY: the original, same signature.
+    unsafe { std::mem::transmute::<usize, extern "system" fn(usize, usize)>(PAUSE_SEND.load(Ordering::Acquire))(widget, message) };
+}
+
+extern "system" fn pause_route_detour(router: usize, event: usize) -> i32 {
+    // SAFETY: the title's event.
+    if unsafe { larp_hle::pausemenu::routing(event) } {
+        return 1;
+    }
+    // SAFETY: the original, same signature.
+    unsafe { std::mem::transmute::<usize, extern "system" fn(usize, usize) -> i32>(PAUSE_ROUTE.load(Ordering::Acquire))(router, event) }
+}
+
+extern "system" fn text_lookup_detour(table: *mut u64, hash: u32, exact: u8, found: *mut u64) -> *const c_void {
+    if let Some(entry) = larp_hle::pausemenu::text(hash) {
+        // SAFETY: the caller's out slots, where given.
+        unsafe {
+            if !table.is_null() {
+                table.write_unaligned(ANY_TEXT_TABLE);
+            }
+            if !found.is_null() {
+                found.write_unaligned(ANY_TEXT_TABLE);
+            }
+        }
+        return entry;
+    }
+    // SAFETY: the original, same signature.
+    unsafe {
+        std::mem::transmute::<usize, extern "system" fn(*mut u64, u32, u8, *mut u64) -> *const c_void>(
+            TEXT_LOOKUP.load(Ordering::Acquire),
+        )(table, hash, exact, found)
+    }
+}
+
+/// [nvfix] Places the pause menu's rows of ours for the build we have them for, after checking
+/// every vtable and function they use. Call before the title runs.
+pub fn pause_menu(blake3_hex: &str, base: usize) {
+    let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.pause_menu) else {
+        tracing::debug!("hook: no pause menu rows for this build");
+        return;
+    };
+    // SAFETY: rvas inside this build's image.
+    let vtables_hold = p.vtables_point_at.iter().all(|&(vt, f)| unsafe { ((base + vt) as *const usize).read_unaligned() } == base + f);
+    // SAFETY: as above.
+    let code_holds = [p.copy_element, p.insert_after]
+        .iter()
+        .all(|&(rva, bytes)| unsafe { std::slice::from_raw_parts((base + rva) as *const u8, bytes.len()) } == bytes);
+    if !vtables_hold || !code_holds {
+        tracing::warn!(vtables_hold, code_holds, "hook: the pause menu is not as expected; no rows of ours in it");
+        return;
+    }
+    let hooks: [(larp_game::hooks::Function, usize, &AtomicUsize, &str); 5] = [
+        (p.text_lookup, text_lookup_detour as *const () as usize, &TEXT_LOOKUP, "text lookup"),
+        (p.send, pause_send_detour as *const () as usize, &PAUSE_SEND, "widget messages"),
+        (p.route, pause_route_detour as *const () as usize, &PAUSE_ROUTE, "input routing"),
+        (p.attach, pause_attach_detour as *const () as usize, &PAUSE_ATTACH, "widget attach"),
+        (p.parse, pause_parse_detour as *const () as usize, &PAUSE_PARSE, "layout parse"),
+    ];
+    for (f, hook, original, what) in hooks {
+        // SAFETY: this build's entry, checked by the detour; the title has not started.
+        if let Err(e) = unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+            tracing::warn!("hook: the pause menu's {what} at title+{:#x} not placed: {e}; no rows of ours", f.rva);
+            return;
+        }
+    }
+    larp_hle::pausemenu::install(larp_hle::pausemenu::Addresses {
+        copy_element: base + p.copy_element.0,
+        insert_after: base + p.insert_after.0,
+        row_vtable: base + p.row_vtable,
+        text_vtables: p.text_vtables.map(|v| base + v),
+        focus_gained: base + p.focus_gained,
+        focus_lost: base + p.focus_lost,
+        press_a: base + p.press_a,
+    });
+}

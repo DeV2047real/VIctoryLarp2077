@@ -32,7 +32,7 @@ use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, siz
 
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad, input,
-    is_open, pause_press,
+    is_open, open_from_pause, pause_press,
 };
 
 /// An option's value: one of its choices, or `None`, the title's own (the

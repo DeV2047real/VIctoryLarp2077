@@ -178,6 +178,21 @@ fn tabs(s: &State) -> Vec<Tab> {
     tabs
 }
 
+/// [nvfix] The cursor on the Exit game row (the pause menu's Exit Game, `menu::open_from_pause`).
+pub(super) fn point_at_exit(s: &mut State) {
+    let tabs = tabs(s);
+    s.menu.look.row.resize(tabs.len(), 0);
+    for (t, tab) in tabs.iter().enumerate() {
+        if let Some(r) = rows(tab).iter().position(|&i| i == Item::Exit) {
+            s.menu.look.tab = t;
+            s.menu.look.row[t] = r;
+            s.menu.look.choosing = None;
+            s.menu.look.ask_reset = false;
+            return;
+        }
+    }
+}
+
 fn rows(tab: &Tab) -> Vec<Item> {
     tab.sections.iter().flat_map(|s| s.items.iter().copied()).collect()
 }

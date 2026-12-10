@@ -113,6 +113,8 @@
     "menu.when.reset": "sofort(Reset)",
     "menu.when.start": "nächster Start",
     "overlay.compiling_pipelines": "Kompiliere Pipelines",
+    "pause.exit_game": "Spiel beenden",
+    "pause.options": "Optionen",
     "perf.01pct_low": "0,1%-Low",
     "perf.1pct_low": "1%-Low",
     "perf.compiling": "kompiliert",

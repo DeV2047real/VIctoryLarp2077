@@ -258,6 +258,27 @@ pub(super) fn pick(index: usize) -> Pick {
     index.checked_sub(1)
 }
 
+/// [nvfix] A row of ours in the title's pause menu was pressed (`crate::pausemenu`): the menu
+/// opens over the paused title; for Exit Game at its Exit game row, asking for the press
+/// that ends the game. Closing it goes back to the pause menu.
+pub fn open_from_pause(exit: bool) {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    if s.menu.open {
+        return;
+    }
+    s.menu.open = true;
+    s.menu.swallow = false;
+    if exit {
+        s.menu.page = 0;
+        s.menu.cursor[0] = on_page(s, 0).len().saturating_sub(1);
+        super::look::point_at_exit(s);
+        s.menu.exit_armed = true;
+        s.menu.note = Some("Press A/Enter again to exit the game.".to_owned());
+    }
+    show(s);
+}
+
 /// [nvfix] How long the title's pause button is held for it when the new look opens in play.
 const PAUSE_PRESS: Duration = Duration::from_millis(150);
 

@@ -113,6 +113,8 @@
     "menu.when.reset": "hemen(sıfırla)",
     "menu.when.start": "sonraki açılış",
     "overlay.compiling_pipelines": "Ardışık düzenler derleniyor",
+    "pause.exit_game": "Oyundan çık",
+    "pause.options": "Seçenekler",
     "perf.01pct_low": "%0,1 düşük",
     "perf.1pct_low": "%1 düşük",
     "perf.compiling": "derleniyor",

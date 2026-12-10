@@ -155,5 +155,7 @@ in `docs/environment-variables.md`.
   (RX 6000 fixes).
 - [MiniXS](https://github.com/Androtim/MiniXS) 2.1.1 by Androtim and contributors: the side-by-side archive reads
   (from upstream larp #3951) and the title fence wait by address.
+- [VISE](https://github.com/letilav0/VISE) 0.3.2 (MIT) by letilav0, 5TXdYWK and contributors: the pause menu's
+  layout, widget and text-label addresses behind the Options and Exit Game rows.
 
 Licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).
