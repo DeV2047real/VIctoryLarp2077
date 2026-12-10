@@ -6,6 +6,12 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Upscaler mode "ultra quality"**: renders each side at 0.75 of the output's, between native and
+  quality: 1920x1088 at 2560x1440 (the title's render size is on a 16-pixel grid, so not 1080),
+  2880x1616 at 3840x2160. Sharper than quality for about a third more pixels drawn; DLSS is given its
+  quality setting for it, as many DLSS versions refuse their own ultra quality. Named in the menu and
+  the performance panel in every language.
+
 ## [VIctoryLarp2077 1.3.1] – 2026-12-09
 
 * **VI Launcher with the release link: your options, upscaler and frame generation**: given the release

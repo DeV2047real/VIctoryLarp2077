@@ -291,7 +291,11 @@ pub fn answers() -> bool {
 /// `height`: each side the scale taken of the output's, to the nearest
 /// line of the title's grid ([`GRID`]) that is not past the output's.
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
-    let scale = f64::from(f32::from_bits(taken() as u32));
+    sized(f64::from(f32::from_bits(taken() as u32)), width, height)
+}
+
+/// [`render_size`] for a given scale.
+fn sized(scale: f64, width: i32, height: i32) -> (i32, i32) {
     let side = |output: i32| {
         let lines = (f64::from(output) * scale / f64::from(GRID) + 0.5).floor() as i32;
         lines.min(output / GRID).max(1) * GRID
@@ -1107,7 +1111,7 @@ fn once_failed(what: &str, result: u32) {
 fn perf_quality(ratio: f32) -> i32 {
     match ratio {
         r if r >= 0.98 => 5,  // DLAA
-        r if r >= 0.65 => 2,  // MaxQuality (0.667)
+        r if r >= 0.65 => 2,  // MaxQuality (0.667; ultra quality 0.75 too: many DLSS versions refuse UltraQuality)
         r if r >= 0.57 => 1,  // Balanced (0.58)
         r if r >= 0.49 => 0,  // MaxPerf (0.5)
         _ => 3,               // UltraPerformance (0.333)
@@ -1505,4 +1509,23 @@ pub(crate) fn report(frames: f64) {
         RELEASED.load(Relaxed),
         FORCED.load(Relaxed),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{perf_quality, sized};
+
+    #[test]
+    fn ultra_quality_renders_three_quarters_on_the_grid() {
+        // 1440 x 0.75 is 1080, 67.5 lines of 16: the nearest is 68, so 1088.
+        assert_eq!(sized(f64::from(0.75_f32), 2560, 1440), (1920, 1088));
+        assert_eq!(sized(f64::from(0.75_f32), 3840, 2160), (2880, 1616));
+        assert_eq!(sized(f64::from(0.75_f32), 1920, 1080), (1440, 816));
+        // Quality and native stay as they were.
+        assert_eq!(sized(f64::from((2.0_f64 / 3.0) as f32), 2560, 1440), (1712, 960));
+        assert_eq!(sized(1.0, 2560, 1440), (2560, 1440));
+        // DLSS is told MaxQuality for it, not UltraQuality (4).
+        assert_eq!(perf_quality(1920.0 / 2560.0), 2);
+        assert_eq!(perf_quality(1712.0 / 2560.0), 2);
+    }
 }
