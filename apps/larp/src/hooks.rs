@@ -2696,10 +2696,8 @@ const ANY_TEXT_TABLE: u64 = 0xFFFF_FFFE_A5B6_7FD4;
 extern "system" fn pause_parse_detour(parser: usize, element: usize, destination: usize) {
     thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
     let depth = DEPTH.with(|d| d.get());
-    if depth == 0 {
-        // SAFETY: the parser's element, on its thread.
-        unsafe { larp_hle::pausemenu::parsing(element) };
-    }
+    // SAFETY: the parser's element, on its thread.
+    unsafe { larp_hle::pausemenu::parsing(element, depth) };
     DEPTH.with(|d| d.set(depth + 1));
     // SAFETY: the original, same signature.
     unsafe {

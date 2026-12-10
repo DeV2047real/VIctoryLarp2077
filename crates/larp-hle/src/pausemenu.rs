@@ -178,14 +178,39 @@ fn settings_source(element: usize) -> Option<usize> {
     (first >= 3).then_some(settings)
 }
 
-/// At the parse of a layout source element (outermost only): the pause list's gets two
-/// copies of its Settings row after it.
+/// Whether the title's Settings label is among the first bytes of a source element or of its
+/// descendants (four levels), as an attribute of the row would be.
+fn mentions_settings(node: usize, depth: usize) -> bool {
+    if node == 0 || depth > 4 {
+        return false;
+    }
+    if (0..64).any(|i| read::<u32>(node + 4 * i) == Some(SETTINGS_LABEL)) {
+        return true;
+    }
+    let mut child = read::<usize>(node + SOURCE_FIRST_CHILD).unwrap_or(0);
+    for _ in 0..16 {
+        if child == 0 {
+            break;
+        }
+        if mentions_settings(child, depth + 1) {
+            return true;
+        }
+        child = read::<usize>(child + SOURCE_NEXT).unwrap_or(0);
+    }
+    false
+}
+
+/// At the parse of a layout source element, at `depth` (0 outermost) among the parser's
+/// calls: the pause list's gets two copies of its Settings row after it. The pause list is
+/// parsed inside its screen's layout, so not only outermost elements are looked at (VISE
+/// looked at those only).
 ///
 /// # Safety
 /// `element` is the element the title's parser was given, on the parsing thread.
-pub unsafe fn parsing(element: usize) {
+pub unsafe fn parsing(element: usize, depth: u32) {
     let Some(at) = ready() else { return };
     let Some(settings) = settings_source(element) else { return };
+    let labelled = mentions_settings(settings, 0);
     type Copy = unsafe extern "system" fn(usize) -> usize;
     type Insert = unsafe extern "system" fn(usize, usize);
     // SAFETY: the title's functions (checked at install), on its parsing thread.
@@ -208,6 +233,8 @@ pub unsafe fn parsing(element: usize) {
     tracing::info!(
         element = format!("{element:#x}"),
         children = read::<u32>(element + SOURCE_COUNT).unwrap_or(0),
+        depth,
+        labelled,
         paused = crate::mousehook::menu_or_paused_cause().unwrap_or("no"),
         "pause menu: our rows went into the pause list's layout"
     );
@@ -253,6 +280,7 @@ fn texts_labelled(at: &Addresses, node: usize, hash: u32, depth: usize, out: &mu
 }
 
 /// Looks for the pause list under `node`: the rows after its Settings row get our labels.
+/// [nvfix] Settings is found among the rows by its label, wherever it is (VISE took the sixth).
 fn walk(at: &Addresses, node: usize, depth: usize, nodes: &mut usize) -> bool {
     if node == 0 || depth > DEPTH_LIMIT || *nodes >= NODE_LIMIT {
         return false;
@@ -260,26 +288,30 @@ fn walk(at: &Addresses, node: usize, depth: usize, nodes: &mut usize) -> bool {
     *nodes += 1;
     let Some(kids) = children(node) else { return false };
     let rows: Vec<usize> = kids.iter().copied().filter(|&c| vtable_of(c) == Some(at.row_vtable)).collect();
-    if rows.len() >= 7 {
-        let mut settings = Vec::new();
-        texts_labelled(at, rows[5], SETTINGS_LABEL, 0, &mut settings);
-        if !settings.is_empty() {
-            for (slot, (&row, label)) in rows[6..].iter().zip([OPTIONS, EXIT]).enumerate() {
-                let mut texts = Vec::new();
-                texts_labelled(at, row, SETTINGS_LABEL, 0, &mut texts);
-                for t in texts {
-                    // SAFETY: a text widget of the title's (its vtable and label just read):
-                    // our label, and its resolved text cleared so it is looked up again.
-                    unsafe {
-                        ((t + TEXT_LABEL) as *mut u32).write_unaligned(label);
-                        ((t + TEXT_RESOLVED) as *mut usize).write_unaligned(0);
-                    }
+    // The rows labelled Settings: the title's and, after it, our two copies.
+    let labelled: Vec<(usize, Vec<usize>)> = rows
+        .iter()
+        .map(|&row| {
+            let mut texts = Vec::new();
+            texts_labelled(at, row, SETTINGS_LABEL, 0, &mut texts);
+            (row, texts)
+        })
+        .filter(|(_, texts)| !texts.is_empty())
+        .collect();
+    if labelled.len() >= 3 {
+        for (slot, ((row, texts), label)) in labelled[1..3].iter().zip([OPTIONS, EXIT]).enumerate() {
+            for &t in texts {
+                // SAFETY: a text widget of the title's (its vtable and label just read): our
+                // label, and its resolved text cleared so it is looked up again.
+                unsafe {
+                    ((t + TEXT_LABEL) as *mut u32).write_unaligned(label);
+                    ((t + TEXT_RESOLVED) as *mut usize).write_unaligned(0);
                 }
-                WIDGETS[slot].store(row, Ordering::Release);
             }
-            FOCUSED.store(0, Ordering::Relaxed);
-            return true;
+            WIDGETS[slot].store(*row, Ordering::Release);
         }
+        FOCUSED.store(0, Ordering::Relaxed);
+        return true;
     }
     kids.into_iter().any(|c| walk(at, c, depth + 1, nodes))
 }
@@ -311,6 +343,19 @@ struct Survey {
     settings_labels: usize,
     /// The vtables (rvas) of the first few nodes that hold a Settings label anywhere.
     holders: Vec<usize>,
+    /// The first text label of each row under the node with the most rows.
+    labels: Vec<u32>,
+}
+
+/// The first text widget's label under `node` (eight levels at most).
+fn first_label(at: &Addresses, node: usize, depth: usize) -> Option<u32> {
+    if node == 0 || depth > 8 {
+        return None;
+    }
+    if is_text(at, node) {
+        return read::<u32>(node + TEXT_LABEL);
+    }
+    children(node).unwrap_or_default().into_iter().find_map(|c| first_label(at, c, depth + 1))
 }
 
 fn survey_node(at: &Addresses, base: usize, node: usize, depth: usize, s: &mut Survey) {
@@ -333,7 +378,14 @@ fn survey_node(at: &Addresses, base: usize, node: usize, depth: usize, s: &mut S
     }
     let kids = children(node).unwrap_or_default();
     let together = kids.iter().filter(|&&c| vtable_of(c) == Some(at.row_vtable)).count();
-    s.most_rows_together = s.most_rows_together.max(together);
+    if together > s.most_rows_together {
+        s.most_rows_together = together;
+        s.labels = kids
+            .iter()
+            .filter(|&&c| vtable_of(c) == Some(at.row_vtable))
+            .map(|&c| first_label(at, c, 0).unwrap_or(0))
+            .collect();
+    }
     for c in kids {
         survey_node(at, base, c, depth + 1, s);
     }
@@ -364,6 +416,7 @@ fn survey(at: &Addresses, root: usize, walked: usize) {
     }
     LOGGED.fetch_add(1, Ordering::Relaxed);
     let holders: Vec<String> = s.holders.iter().map(|v| format!("{v:#x}")).collect();
+    let labels: Vec<String> = s.labels.iter().map(|v| format!("{v:#x}")).collect();
     tracing::info!(
         walked,
         nodes = s.nodes,
@@ -372,6 +425,7 @@ fn survey(at: &Addresses, root: usize, walked: usize) {
         texts = s.texts,
         settings_labels = s.settings_labels,
         holders = holders.join(" "),
+        row_labels = labels.join(" "),
         root_vtable = format!("{:#x}", vtable_of(root).unwrap_or(0).wrapping_sub(base)),
         trees_with_nothing = QUIET.load(Ordering::Relaxed),
         "pause menu: a tree attached while our rows wait, not the pause list as expected"
