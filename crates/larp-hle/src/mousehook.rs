@@ -281,6 +281,13 @@ fn paused_for_streaming() -> bool {
     matches!(menu_or_paused_cause(), Some(cause) if cause != "no_local_player")
 }
 
+/// [nvfix] Whether the title is in its world with a player and nothing paused or open: the one
+/// time the settings menu's new look may pause it (`crate::settings` `pause_press`). Never true for
+/// another build, whose pause cannot be read.
+pub fn in_play() -> bool {
+    READ_BASE.load(Ordering::Acquire) != 0 && menu_or_paused_cause().is_none()
+}
+
 /// The first check that makes [`is_menu_or_paused`] true, or `None`.
 pub fn menu_or_paused_cause() -> Option<&'static str> {
     let base = READ_BASE.load(Ordering::Acquire);

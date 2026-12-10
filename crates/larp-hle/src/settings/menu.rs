@@ -258,6 +258,32 @@ pub(super) fn pick(index: usize) -> Pick {
     index.checked_sub(1)
 }
 
+/// [nvfix] How long the title's pause button is held for it when the new look opens in play.
+const PAUSE_PRESS: Duration = Duration::from_millis(150);
+
+/// [nvfix] When the new look last opened in play ([`pause_press`]).
+static PAUSE_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+fn lock_pause() -> std::sync::MutexGuard<'static, Option<Instant>> {
+    PAUSE_AT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// [nvfix] Whether the title is to see its pause button held now: for [`PAUSE_PRESS`] after the
+/// new look opened in play, and only while the menu is still open.
+pub fn pause_press() -> bool {
+    // The menu's state before ours: `input` takes them in that order.
+    let open = is_open();
+    let mut at = lock_pause();
+    match *at {
+        Some(t) if t.elapsed() < PAUSE_PRESS && open => true,
+        Some(_) => {
+            *at = None;
+            false
+        }
+        None => false,
+    }
+}
+
 /// Whether the menu is shown (mouse and keyboard lets the mouse go while it is).
 pub fn is_open() -> bool {
     state().as_ref().is_some_and(|s| s.menu.open)
@@ -302,6 +328,12 @@ pub fn input(held: u32, anything: bool) -> bool {
         } else {
             s.menu.open = true;
             s.menu.swallow = false;
+            // [nvfix] The new look opened in play pauses the title under it, so closing the menu
+            // leaves its pause menu up; the classic panel leaves the title running.
+            if !classic(s) && crate::mousehook::in_play() {
+                *lock_pause() = Some(Instant::now());
+                tracing::info!("settings menu: opened in play, the title is paused under it");
+            }
             show(s);
         }
         return true;

@@ -6,6 +6,11 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **The settings menu's new look pauses the game**: opened during play (not on a pause menu, the map
+  or a loading screen), it holds the game's own pause button for 150 ms (Options on the pad, Esc
+  without one), so the game is paused under it and its pause menu is up when the settings menu
+  closes. Closing does not unpause. The classic panel leaves the game running, as before. Only for
+  the game build the runner reads the pause state of.
 * **Upscaler mode "ultra quality"**: renders each side at 0.75 of the output's, between native and
   quality: 1920x1088 at 2560x1440 (the title's render size is on a 16-pixel grid, so not 1080),
   2880x1616 at 3840x2160. Sharper than quality for about a third more pixels drawn; DLSS is given its

@@ -608,7 +608,18 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
         }
     }
     if shown {
-        (pads.map(|p| p.map(|_| PadState::default())), Vec::new())
+        let mut rest = pads.map(|p| p.map(|_| PadState::default()));
+        // [nvfix] The new look just opened in play: the title sees its pause button (Options on
+        // the first pad there is, else Esc), so its pause menu is up when ours closes.
+        if menu::pause_press() {
+            if let Some(pad) = rest.iter_mut().flatten().next() {
+                pad.buttons = MENU;
+                return (rest, Vec::new());
+            }
+            // Esc: the keyboard's (scan code 1) and its stand-in pad's Options.
+            return (rest, vec![KeyState { scan_code: 0x01, virtual_key: 0x1B, ..Default::default() }]);
+        }
+        (rest, Vec::new())
     } else {
         (pads, keys)
     }
