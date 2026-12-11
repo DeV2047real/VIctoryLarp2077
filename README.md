@@ -113,6 +113,20 @@ keys for the keyboard; Controls > Button prompts fixes them to PlayStation or Xb
 **Tip:** where a row shows `title (...)` or `default (...)`, picking the value itself (for example `high`
 instead of `default (high)`) makes sure it is applied.
 
+## Spotify on the radio wheel
+
+The source of [GTA VI Spotify Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio) 0.3.2-rc.1 (MIT, by c4k3ss)
+is in `third_party/vi_radio`: a station on the game's radio wheel that plays what the Spotify app plays, through
+the game's own audio. Build and install it once (it needs the Spotify desktop app; game build 1.0.2.1):
+
+```powershell
+.\tools\build-spotify-radio.ps1
+```
+
+It goes to `%LOCALAPPDATA%\larp\mods\vi_radio.asi`, which the runner loads at every start (VI Launcher too).
+This copy is built without the mod's self-update: it never downloads or replaces itself. Delete the file to
+remove the station; `LARP_NO_MODS=1` turns all mods off.
+
 ## Something goes wrong?
 
 | Symptom | What to do |
@@ -161,6 +175,8 @@ in `docs/environment-variables.md`.
   input, display modes and settings).
 - [MiniXS](https://github.com/Androtim/MiniXS) 2.1.1 by Androtim and contributors: the side-by-side archive reads
   (from upstream larp #3951) and the title fence wait by address, in this fork before the VODKA rebase.
+- [GTA VI Spotify Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio) 0.3.2-rc.1 (MIT) by c4k3ss: the Spotify
+  station in `third_party/vi_radio` (its LICENSE is beside it).
 - [VISE](https://github.com/letilav0/VISE) 0.3.2 (MIT) by letilav0, 5TXdYWK and contributors: the pause menu's
   layout, widget and text-label addresses behind the Options and Exit Game rows.
 

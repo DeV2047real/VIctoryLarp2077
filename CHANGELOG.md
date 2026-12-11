@@ -6,6 +6,10 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Spotify on the radio wheel**: GTA VI Spotify Radio 0.3.2-rc.1 (c4k3ss, MIT) in
+  `third_party/vi_radio`, built by `tools/build-spotify-radio.ps1` into `%LOCALAPPDATA%\larp\mods`. Built
+  with its self-update switched off at build time (feature `bundled`): it does not contact GitHub or
+  replace itself.
 * **Rebased on VODKA 0.5.5** (skuza-oss/vodka, GPL-3.0-or-later): the renderer, pipeline warm-up,
   deferred command lists, fence wait, archive reads, input and settings are VODKA's now, with this
   fork's own features carried over: the settings menu (new look, tabs, export and import, Exit game,
