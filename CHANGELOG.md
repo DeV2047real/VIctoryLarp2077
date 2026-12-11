@@ -6,6 +6,10 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Spotify on the radio wheel**: GTA VI Spotify Radio 0.3.2-rc.1 (c4k3ss, MIT) in
+  `third_party/vi_radio`, built by `tools/build-spotify-radio.ps1` into `%LOCALAPPDATA%\larp\mods`. Built
+  with its self-update switched off at build time (feature `bundled`): it does not contact GitHub or
+  replace itself.
 * **Options and Exit Game in the game's pause menu**: two rows after Settings. Options opens the
   Larp settings menu over the paused game; closing it goes back to the pause menu. Exit Game closes
   the game at once, writing the shader cache first (as the settings menu's Exit game does).

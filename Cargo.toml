@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*"]
+# The Spotify radio mod builds on its own (its own lock file and target folder): see third_party/vi_radio.
+exclude = ["third_party/vi_radio"]
 
 [workspace.package]
 version = "0.1.0"

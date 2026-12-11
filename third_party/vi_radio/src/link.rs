@@ -1,0 +1,572 @@
+//! Step 5: the Spotify link in-process (replaces tools/radio_link.py). One thread of ours polls every 0.5 s:
+//! - the game: our station is current (radio object +0xF60 == clone) and the radio is on (+0x1000);
+//! - Spotify desktop through the Windows media session API (GlobalSystemMediaTransportControls, the same API
+//!   tools/spotify_ctl.py uses; no Spotify keys): plays while our station is on, pauses when the player leaves it
+//!   (only if it was playing for us), and puts each new title/artists into the wheel's song text (songs::set_song);
+//!   its play state also gates the in-car dancing (dance::MUSIC);
+//! - item 3 (inject.rs): while our station plays and the wave player hook is in, Spotify's own output is lowered to
+//!   -80 dB and its captured audio goes through the game. Leaving the station, Spotify keeps playing (lowered) for
+//!   GRACE, like a real station that plays on while you listen to another, so coming back (or scrolling past it on
+//!   the wheel) is instant; then it is paused and its volume put back. The game state is checked every 50 ms.
+//! - Spotify already playing on the PC when the game world loads: paused once (`pause_on_start`, the default), so it
+//!   only plays through the station. With `pause_on_start = false` in vi_radio.toml it is left alone, and a Spotify
+//!   that was playing before the station took it is handed back playing (after HANDBACK_GRACE) when the player leaves.
+//! Unload: tools/inject.py calls vi_link_stop first, which waits until the thread has fully exited; DLL code must not
+//! be running on any thread when FreeLibrary unmaps it.
+use crate::game::*;
+use crate::{log, songs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+};
+use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+static STOP: AtomicBool = AtomicBool::new(false);
+/// After the player leaves our station Spotify plays on (lowered, inaudible) this long before it is paused.
+const GRACE: Duration = Duration::from_secs(30);
+/// Same, for a Spotify handed back playing (pause_on_start = false): short, or leaving the car would be 30 s of silence.
+const HANDBACK_GRACE: Duration = Duration::from_secs(2);
+/// pause_on_start: only a Spotify seen playing this soon after the link starts (the world just loaded) is paused.
+const START_CHECK: Duration = Duration::from_secs(15);
+static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+pub fn start() {
+    let mut t = match THREAD.lock() { Ok(t) => t, Err(_) => return };
+    if t.is_some() { return; }
+    STOP.store(false, Ordering::SeqCst);
+    match std::thread::Builder::new().name("vi_radio link".into()).spawn(run) {
+        Ok(h) => { *t = Some(h); log("link: thread started"); }
+        Err(e) => log(&format!("link: thread spawn failed: {e}")),
+    }
+}
+
+/// Stop the DLL's threads before an unload: the start-up thread (it may still be waiting for the game, see
+/// lib.rs wait_ready), the beat thread (beat.rs) and the link thread; waits up to 10 s / 5 s. 0 = both gone, 1 = something still runs (do not
+/// unload then).
+#[no_mangle]
+pub unsafe extern "system" fn vi_link_stop(_: *const u64) -> u32 {
+    crate::QUIT.store(true, Ordering::SeqCst);
+    let t0 = Instant::now();
+    while crate::RUNNING.load(Ordering::SeqCst) {
+        if t0.elapsed() > Duration::from_secs(10) { log("link: start-up thread did not stop within 10 s"); return 1; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(100)); // its last instructions after clearing RUNNING
+    if !crate::update::stop() { return 1; }
+    if !crate::files::stop() { return 1; }
+    if !crate::pad::stop() { return 1; }
+    if !crate::beat::stop() { return 1; }
+    STOP.store(true, Ordering::SeqCst);
+    // the link thread stops pad + files again on its way out (it may have started them); one that timed out there is
+    // handed back and still runs: then no unload. Checked after the link thread is gone, here and on a retry
+    let children = || if crate::pad::stop() && crate::files::stop() { 0 } else { 1 };
+    let h = match THREAD.lock() { Ok(mut t) => t.take(), Err(_) => return 1 };
+    let Some(h) = h else { return children() };
+    use std::os::windows::io::AsRawHandle;
+    if WaitForSingleObject(h.as_raw_handle() as _, 5000) != WAIT_OBJECT_0 {
+        log("link: thread did not stop within 5 s");
+        if let Ok(mut t) = THREAD.lock() { *t = Some(h); }
+        return 1;
+    }
+    let _ = h.join();
+    log("link: thread stopped");
+    children()
+}
+
+/// DllMain detach: by now the thread must be gone (inject.py unload calls vi_link_stop first).
+pub fn on_detach() {
+    STOP.store(true, Ordering::SeqCst);
+    if let Ok(t) = THREAD.try_lock() {
+        if t.is_some() { log("link: WARNING: unloading while the link thread runs (vi_link_stop was not called)"); }
+    }
+}
+
+fn status_name(s: Status) -> &'static str {
+    match s.0 { 0 => "closed", 1 => "opened", 2 => "changing", 3 => "stopped", 4 => "playing", 5 => "paused", _ => "?" }
+}
+
+struct Link {
+    vol: crate::inject::SpotifyVolume,
+    last_stats: Instant,
+    left_at: Option<Instant>, // the player left our station while Spotify played for it
+    last_want: bool,
+    last_playing: bool,
+    mgr: Option<Manager>,
+    next_mgr_try: Instant,
+    ours_playing: bool,      // Spotify was playing for our station (only then do we pause it when the player leaves)
+    last_state: String,
+    last_song: (String, String),
+    last_err: String,
+    // all the song's artists (artists.rs, Spotify's accessibility tree; the media session has the first one only)
+    artists: crate::artists::Artists,
+    raw: (String, String, String),  // the media session's title + artist + album the list below belongs to
+    all: Option<Vec<String>>,
+    read_until: Option<Instant>,    // keep asking until then (Spotify's page can lag the media session)
+    next_read: Instant,
+    last_early: u32,
+    last_carrier: u32,
+    last_sid: u32,
+    pause_on_start: bool,           // vi_radio.toml, default true
+    start_check: Option<Instant>,   // pause_on_start: the one look at Spotify at game start is still due (until then)
+    was_playing: bool,              // Spotify was already playing when our station took it
+    loud: crate::loud::Loud,        // local files at the loudness of streamed songs
+    local: Option<bool>,            // the song is a local file (None: not known yet)
+    local_until: Option<Instant>,   // look for a local file's bar until then
+    art: crate::art::Art,           // the album cover as the wheel icon (vi_radio.toml album_art, default off)
+}
+
+/// How long a song with no track number is looked for in Spotify's bar as a local file.
+const LOCAL_LOOK: Duration = Duration::from_secs(30);
+
+/// Asking Spotify's page again after a miss (a bar check is < 1 ms; artists.rs limits full searches to one a second).
+const READ_EVERY: Duration = Duration::from_millis(250);
+
+impl Link {
+    fn read_due(&self) -> bool { self.read_until.is_some() && Instant::now() >= self.next_read }
+}
+
+fn run() {
+    // Core Audio (inject.rs, Spotify's session volume) needs COM on this thread; WinRT works in the same MTA
+    unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+    let toml = std::fs::read_to_string(crate::our_dir().join("vi_radio.toml")).unwrap_or_default();
+    let lufs = toml_num(&toml, "local_files_lufs").filter(|v| (-30.0..=-5.0).contains(v)).unwrap_or(-14.0);
+    let loud = crate::loud::Loud::new(toml_bool(&toml, "normalize_local_files").unwrap_or(true), lufs);
+    let mut l = Link { vol: crate::inject::SpotifyVolume::new(), last_stats: Instant::now(), left_at: None, last_want: false,
+                       last_playing: false, mgr: None, next_mgr_try: Instant::now(), ours_playing: false, last_state: String::new(),
+                       last_song: (String::new(), String::new()), last_err: String::new(),
+                       artists: crate::artists::Artists::new(), raw: (String::new(), String::new(), String::new()), all: None, read_until: None,
+                       next_read: Instant::now(), last_early: 0,
+                       last_carrier: f32::NAN.to_bits(), last_sid: 0x10000, pause_on_start: true, start_check: None,
+                       was_playing: false, loud, local: None, local_until: None,
+                       art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)) };
+    if l.loud.is_on() { crate::files::start(l.loud.file_keys()); } // local files measured before they play
+    l.pause_on_start = toml_bool(&toml, "pause_on_start").unwrap_or(true);
+    if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log("link: pause_on_start = false: Spotify playing outside the game is left alone"); }
+    if toml_bool(&toml, "controller_skip").unwrap_or(true) { crate::pad::start(); } else { log("link: controller_skip = false: no skipping from the controller"); }
+    while !STOP.load(Ordering::SeqCst) {
+        if let Err(e) = l.tick() {
+            let s = format!("{e}");
+            if s != l.last_err { log(&format!("link: media session error: {s}")); l.last_err = s; }
+            l.mgr = None; // ask for the manager again
+        }
+        // next full tick in 0.25 s (a new song is seen within that), or at once when the player tunes to / away from our
+        // station, when a new song's artists are due to be asked for again, or when its cover is due to be read
+        for _ in 0..5 {
+            if STOP.load(Ordering::SeqCst) { break; }
+            std::thread::sleep(Duration::from_millis(50));
+            #[cfg(feature = "dev")] crate::rec::drain();
+            if want_now() != l.last_want || l.read_due() || l.art.due() || crate::pad::pending() { break; }
+        }
+    }
+    // unload: Spotify playing for us (lowered) would come back at full volume; pause it first (not one to hand back)
+    if l.ours_playing && crate::inject::installed() && !(l.was_playing && !l.pause_on_start) {
+        if let Err(e) = l.pause_spotify() { log(&format!("link: pause on exit failed: {e}")); }
+    }
+    #[cfg(feature = "dev")] crate::rec::shutdown();
+    // vi_link_stop stopped these before this thread, but this thread may have started them after that (its own
+    // start-up above, still running when the unload came); vi_link_stop waits for this thread, so for them too
+    crate::pad::stop();
+    crate::files::stop();
+    l.loud.file_measured(crate::files::take_done()); // the scan stopped before this thread (vi_link_stop)
+    l.loud.finish();
+    l.mgr = None;
+    l.vol.shutdown();
+    drop(l);
+    unsafe { windows::Win32::System::Com::CoUninitialize(); }
+}
+
+/// Our station plays for the player (driver or passenger) with the radio on. Reads only (and the game's own
+/// vehicle -> emitter lookup, see game::player_station).
+fn want_now() -> bool {
+    let image = crate::image_base();
+    if image == 0 { return false; }
+    let r = radio_object(image);
+    let clone = crate::setup::CLONE.load(Ordering::Relaxed);
+    r != 0 && clone != 0 && radio_on(r) && unsafe { player_station(image, r) } == clone
+}
+
+impl Link {
+    /// Publish metadata before artwork or accessibility lookups can stall this tick; enrich artists later.
+    fn publish_song(&mut self, title: &str, artist: &str) {
+        let song = song_text(title, artist, self.all.as_deref());
+        if song != self.last_song {
+            unsafe { songs::set_song(&song.0, &song.1); }
+            log(&format!("link: song text -> {} / {}{}", song.0, song.1, if self.all.is_some() { " (all artists)" } else { "" }));
+            self.last_song = song;
+        }
+    }
+
+    fn pause_spotify(&mut self) -> windows::core::Result<()> {
+        let mgr = match self.mgr.take() { Some(m) => m, None => Manager::RequestAsync()?.join()? };
+        let sessions = mgr.GetSessions()?;
+        for i in 0..sessions.Size()? {
+            let s = sessions.GetAt(i)?;
+            if s.SourceAppUserModelId().map(|id| id.to_string().to_lowercase().contains("spotify")).unwrap_or(false) {
+                s.TryPauseAsync()?.join()?;
+                self.ours_playing = false;
+                log("link: Spotify paused (unload)");
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn state(&mut self, s: String) {
+        if s != self.last_state { log(&format!("link: {s}")); self.last_state = s; }
+    }
+
+    fn tick(&mut self) -> windows::core::Result<()> {
+        let image = crate::image_base();
+        let r = if image != 0 { radio_object(image) } else { 0 };
+        let clone = crate::setup::CLONE.load(Ordering::Relaxed);
+        // the player's car radio, driver or passenger (current_station alone is 0 for a passenger)
+        let (cur, on) = if r != 0 { (unsafe { player_station(image, r) }, radio_on(r)) } else { (0, false) };
+        let want = clone != 0 && cur == clone && on;
+        let skips = crate::pad::take(); // controller presses (pad.rs): acted on below, or dropped
+        // Lower Spotify only while a started capture can feed the game; errors/restarters restore desktop output.
+        let inj = crate::inject::installed() && crate::beat::available();
+        if want { self.left_at = None; } else if self.ours_playing && self.left_at.is_none() { self.left_at = Some(Instant::now()); }
+        // just left our station: Spotify plays on, lowered (only through the game; without the hook it would be heard)
+        let grace_len = if self.was_playing && !self.pause_on_start { HANDBACK_GRACE } else { GRACE };
+        let grace = inj && !want && self.ours_playing && self.left_at.map(|t| t.elapsed() < grace_len).unwrap_or(false);
+        self.last_want = want;
+        // item 3: Spotify through the game while our station plays (lowers / restores Spotify's own output)
+        self.vol.tick(want && inj, grace, self.last_playing);
+        self.loud.file_measured(crate::files::take_done()); // local files measured from their files (files.rs)
+        let early = songs::EARLY.load(Ordering::Relaxed);
+        if early != self.last_early {
+            log(&format!("songs: {} retune frame(s) given our text (emitter state {}), {early} in all",
+                early.wrapping_sub(self.last_early), songs::EARLY_STATE.load(Ordering::Relaxed)));
+            self.last_early = early;
+        }
+        let sid = crate::inject::sound_id();
+        if sid != self.last_sid {
+            if sid <= 0xffff && self.last_sid <= 0xffff { log(&format!("inject: station sound id {:#x} -> {sid:#x}", self.last_sid)); }
+            self.last_sid = sid;
+        }
+        let cdb = crate::inject::carrier_db();
+        if crate::inject::feeding() && !cdb.is_nan() && cdb.to_bits() != self.last_carrier {
+            self.last_carrier = cdb.to_bits();
+            log(&format!("inject: carrier song headroom {cdb:+.2} dB, our audio raised by it"));
+        }
+        if crate::inject::feeding() && self.last_stats.elapsed() >= Duration::from_secs(30) {
+            self.last_stats = Instant::now();
+            log(&format!("inject: {}", crate::inject::stats()));
+        }
+        if self.mgr.is_none() {
+            if Instant::now() < self.next_mgr_try { return Ok(()); }
+            self.next_mgr_try = Instant::now() + Duration::from_secs(5);
+            self.mgr = Some(Manager::RequestAsync()?.join()?);
+        }
+        let Some(mgr) = self.mgr.as_ref() else { return Ok(()) };
+        let sessions = mgr.GetSessions()?;
+        let mut spotify: Option<Session> = None;
+        for i in 0..sessions.Size()? {
+            let s = sessions.GetAt(i)?;
+            if s.SourceAppUserModelId().map(|id| id.to_string().to_lowercase().contains("spotify")).unwrap_or(false) {
+                spotify = Some(s); break;
+            }
+        }
+        let Some(s) = spotify else {
+            if !skips.is_empty() { log("pad: skip ignored (Spotify is not running)"); }
+            self.start_check = None; // not running when the game started: nothing to pause
+            crate::dance::MUSIC.store(false, Ordering::Relaxed);
+            self.state(format!("ours={want} radio_on={on} spotify=not running"));
+            return Ok(());
+        };
+        let status = s.GetPlaybackInfo()?.PlaybackStatus()?;
+        let mut playing = status == Status::Playing;
+        // game start (pause_on_start): Spotify playing on the PC is paused once. The first look at its play state
+        // decides (before anything else here can fail); a failed or refused pause is tried again until the deadline.
+        if let Some(until) = self.start_check {
+            if !playing || want {
+                self.start_check = None;
+            } else if Instant::now() >= until {
+                self.start_check = None;
+                log("link: Spotify was playing when the game started and could not be paused");
+            } else if s.TryPauseAsync()?.join()? {
+                self.start_check = None;
+                playing = false;
+                log("link: Spotify was playing when the game started: paused (pause_on_start = false in vi_radio.toml keeps it playing)");
+            }
+        }
+        // controller skip (pad.rs): only while our station plays (Spotify playing for anything else is not ours to skip)
+        let mut sent = false;
+        for (at, k) in skips {
+            let what = if k == crate::pad::Skip::Next { "next song" } else { "previous song" };
+            // checked right before each skip: the calls above (or an earlier skip) take time, the player can tune away
+            if !crate::pad::fresh(at) { log(&format!("pad: {what} dropped (pressed too long ago)")); continue; }
+            if !want_now() { log("pad: skip ignored (the car radio is not on the Spotify station)"); continue; }
+            sent = true;
+            let op = match k {
+                crate::pad::Skip::Next => s.TrySkipNextAsync(),
+                crate::pad::Skip::Previous => s.TrySkipPreviousAsync(),
+            };
+            // waited for 1 s at most (a Spotify that never answers must not hold up the volume, the station or an
+            // unload); its errors stay here (the rest of the tick goes on)
+            let res = op.and_then(|op| {
+                let t0 = Instant::now();
+                while op.Status()?.0 == 0 /* Started */ {
+                    if t0.elapsed() > Duration::from_secs(1) { return Ok(None); }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                op.GetResults().map(Some)
+            });
+            match res {
+                Ok(Some(true)) => log(&format!("link: {what} (controller)")),
+                Ok(Some(false)) => log(&format!("link: {what} (controller): Spotify refused")),
+                Ok(None) => log(&format!("link: {what} (controller): no answer from Spotify within 1 s")),
+                Err(e) => log(&format!("link: {what} (controller) failed: {e}")),
+            }
+        }
+        // a skip waited: `want` and `playing` above may be stale now (the player tuned away meanwhile); the rest is
+        // decided by the next tick from fresh reads
+        if sent { return Ok(()); }
+        let props = s.TryGetMediaPropertiesAsync()?.join()?;
+        let title = props.Title()?.to_string();
+        let artist = props.Artist()?.to_string();
+        let album = props.AlbumTitle().map(|s| s.to_string()).unwrap_or_default();
+        let track_no = props.TrackNumber().unwrap_or(-1);
+        self.last_playing = playing;
+        crate::dance::MUSIC.store(playing, Ordering::Relaxed); // Lucia and Jason only dance while there is music
+        // the station takes Spotify: was it already playing? (pause_on_start = false hands it back so)
+        if want && !self.ours_playing { self.was_playing = playing; }
+        if want && playing { self.ours_playing = true; }
+        if want && !playing {
+            s.TryPlayAsync()?.join()?; self.ours_playing = true;
+        } else if !want && playing && self.ours_playing && !grace {
+            if self.was_playing && !self.pause_on_start {
+                self.ours_playing = false; // keeps playing; its volume comes back (SpotifyVolume, 600 ms)
+                log("link: Spotify handed back playing (it was playing before the station took it)");
+            } else {
+                s.TryPauseAsync()?.join()?; self.ours_playing = false;
+            }
+        } else if !want && !playing && self.ours_playing && !grace {
+            self.ours_playing = false; // paused by the player after leaving: no longer ours (a later tune-in asks again)
+        }
+        if !title.is_empty() {
+            let raw = (title.clone(), artist.clone(), album.clone());
+            if raw != self.raw {
+                self.raw = raw;
+                self.all = None;
+                self.read_until = Some(Instant::now() + Duration::from_secs(6));
+                self.next_read = Instant::now();
+                self.local = None;
+                self.local_until = Some(Instant::now() + LOCAL_LOOK);
+                self.publish_song(&title, &artist);
+            }
+            let key = crate::loud::key(&title, &artist, &album);
+            self.art.tick(&props, &key);
+            self.loud.tick(&key, &title, None); // reset before a UI Automation search can stall this thread
+            let was_local = self.local;
+            // a local file? (loud.rs) A streamed song has a track number (0 for local files, seen 2026-12-10) and links
+            // in Spotify's bar; a local file shows there as text. Checked before the artists: a local file has no links.
+            if self.local.is_none() {
+                if self.all.is_some() || track_no != 0 {
+                    self.local = Some(false);
+                } else if self.artists.local_bar(&title) == Some(true) {
+                    self.local = Some(true);
+                    self.read_until = None; // no artist links to wait for
+                } else if self.local_until.map_or(true, |t| Instant::now() >= t) {
+                    self.local = Some(!self.artists.available()); // Spotify's page unreadable: the track number decides
+                }
+            }
+            self.loud.tick(&key, &title, self.local);
+            if was_local.is_none() && self.local == Some(true) && self.loud.is_on() && !self.loud.has_file(&key) {
+                crate::files::want(&key); // not measured from its file yet: next
+            }
+            if let Some(until) = self.read_until {
+                if Instant::now() >= until {
+                    self.read_until = None;
+                    log(&format!("link: all artists not found for {title} (shown: {artist})"));
+                } else if Instant::now() >= self.next_read {
+                    self.next_read = Instant::now() + READ_EVERY;
+                    if let Some(a) = self.artists.read(&title, &artist) { self.all = Some(a); self.read_until = None; }
+                }
+            }
+            self.publish_song(&title, &artist);
+        }
+        self.state(format!("ours={want} radio_on={on}{} spotify={} {title}", if grace { " (grace)" } else { "" }, status_name(status)));
+        Ok(())
+    }
+}
+
+/// Immediately usable session metadata, with the full artist list substituted when it becomes available.
+fn song_text(title: &str, artist: &str, all: Option<&[String]>) -> (String, String) {
+    let (title, feats) = split_features(title);
+    let mut artists = all.map(|a| a.to_vec()).unwrap_or_else(|| vec![artist.to_string()]);
+    add_features(&mut artists, feats, all.is_none());
+    artists.retain(|a| !a.is_empty());
+    (title, crate::artists::join(&artists))
+}
+
+// ---- featured artists out of the title (port of radio_link.py's FEAT_RE; byte-wise, never slices inside a char) ----
+
+const BRACKET_WORDS: [&str; 6] = ["featuring", "feat.", "feat", "ft.", "ft", "with"];
+const DASH_WORDS: [&str; 4] = ["feat.", "feat", "ft.", "ft"];
+const PLAIN_WORDS: [&str; 2] = ["feat.", "ft."];
+
+/// If `s` starts with one of `words` (ASCII, any case) followed by whitespace, the rest after that whitespace.
+fn after_word<'a>(s: &'a str, words: &[&str]) -> Option<&'a str> {
+    let b = s.as_bytes();
+    for w in words {
+        let n = w.len();
+        if b.len() > n && b[..n].eq_ignore_ascii_case(w.as_bytes()) && b[n].is_ascii_whitespace() {
+            return Some(s[n..].trim_start());
+        }
+    }
+    None
+}
+
+fn is_word_char(c: Option<char>) -> bool { c.map(|c| c.is_alphanumeric() || c == '_').unwrap_or(false) }
+
+/// "A, B & C and D" -> [A, B, C, D] (split on ',' '&' and the word "and", like re.split(r"\s*(?:,|&|\band\b)\s*")).
+pub fn split_artists(who: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in who.split([',', '&']) {
+        let mut start = 0;
+        for (i, _) in part.match_indices("and") {
+            if i < start { continue; }
+            if !is_word_char(part[..i].chars().next_back()) && !is_word_char(part[i + 3..].chars().next()) {
+                out.push(part[start..i].trim().to_string()); start = i + 3;
+            }
+        }
+        out.push(part[start..].trim().to_string());
+    }
+    out.retain(|a| !a.is_empty());
+    out
+}
+
+/// Appends the featured artists not credited yet. `whole_tag`: `artists` is the media session's one artist string (a
+/// local file, whose bar has no artist links, or a song whose bar was not read yet), which can hold several names
+/// ("Sheck Wes, Yeat"): its names count as credited too. Spotify's artist list (not `whole_tag`) is not split: an
+/// artist with a comma in the name stays one artist.
+fn add_features(artists: &mut Vec<String>, feats: Vec<String>, whole_tag: bool) {
+    let mut known = artists.clone();
+    if whole_tag { for a in artists.iter() { known.extend(split_artists(a)); } }
+    for f in feats {
+        if !known.iter().any(|a| a.eq_ignore_ascii_case(&f)) { known.push(f.clone()); artists.push(f); }
+    }
+}
+
+/// "vamp city (with OsamaSon)" -> ("vamp city", [OsamaSon]); "x (feat. A & B)" -> ("x", [A, B]);
+/// "x - feat. A" and "x feat. A" -> ("x", [A]).
+pub fn split_features(title: &str) -> (String, Vec<String>) {
+    let mut t = title.to_string();
+    let mut feats = Vec::new();
+    // (feat. X) / [ft X] / (with X) anywhere
+    let mut search = 0;
+    while search < t.len() {
+        let b = t.as_bytes();
+        let Some(open) = b[search..].iter().position(|&c| c == b'(' || c == b'[').map(|p| p + search) else { break };
+        let Some(close) = b[open + 1..].iter().position(|&c| c == b')' || c == b']').map(|p| p + open + 1) else { break };
+        if let Some(rest) = after_word(t[open + 1..close].trim_start(), &BRACKET_WORDS) {
+            if !rest.is_empty() {
+                feats.extend(split_artists(rest));
+                let mut start = open;
+                while start > 0 && t.as_bytes()[start - 1].is_ascii_whitespace() { start -= 1; }
+                t.replace_range(start..close + 1, "");
+                search = start;
+                continue;
+            }
+        }
+        search = open + 1;
+    }
+    // trailing " - feat. X" / " feat. X" / " ft. X": at the start of each whitespace run, leftmost first
+    let b = t.as_bytes().to_vec();
+    for i in 0..b.len() {
+        if !b[i].is_ascii_whitespace() || (i > 0 && b[i - 1].is_ascii_whitespace()) { continue; }
+        let rest = t[i..].trim_start();
+        let hit = rest.strip_prefix('-')
+            .filter(|r| r.starts_with(|c: char| c.is_ascii_whitespace()))
+            .and_then(|r| after_word(r.trim_start(), &DASH_WORDS))
+            .or_else(|| after_word(rest, &PLAIN_WORDS));
+        if let Some(who) = hit {
+            if !who.is_empty() { feats.extend(split_artists(who)); t.truncate(i); break; }
+        }
+    }
+    let t = t.trim().to_string();
+    (if t.is_empty() { title.to_string() } else { t }, feats)
+}
+
+/// `key = true` / `key = false` (any spacing and case, `#` comments) in vi_radio.toml; None = not set.
+fn toml_bool(toml: &str, key: &str) -> Option<bool> {
+    match toml_value(toml, key)?.as_str() { "true" => Some(true), "false" => Some(false), _ => None }
+}
+
+/// A number setting (`local_files_lufs = -14`); last line wins.
+fn toml_num(toml: &str, key: &str) -> Option<f64> {
+    toml_value(toml, key)?.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// The value of `key = value` (comments and whitespace dropped, lowercase; the last line with the key wins).
+fn toml_value(toml: &str, key: &str) -> Option<String> {
+    toml.lines().rev().find_map(|l| {
+        let l: String = l.split('#').next().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+        l.strip_prefix(&format!("{}=", key.to_ascii_lowercase())).map(str::to_string)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn f(s: &str) -> (String, Vec<String>) { split_features(s) }
+    fn v(a: &[&str]) -> Vec<String> { a.iter().map(|s| s.to_string()).collect() }
+    #[test]
+    fn title_is_available_before_artist_enrichment() {
+        let initial = song_text("New song (feat. Guest)", "Lead", None);
+        assert_eq!(initial, ("New song".into(), "Lead & Guest".into()));
+        let full = v(&["Lead", "Producer", "Guest"]);
+        let enriched = song_text("New song (feat. Guest)", "Lead", Some(&full));
+        assert_eq!(enriched, ("New song".into(), "Lead, Producer & Guest".into()));
+        assert_eq!(initial.0, enriched.0);
+        assert_eq!(song_text("Next song", "Next artist", None), ("Next song".into(), "Next artist".into()));
+    }
+
+    #[test]
+    fn settings() {
+        assert_eq!(toml_bool("", "pause_on_start"), None);
+        assert_eq!(toml_bool("pause_on_start = false\n", "pause_on_start"), Some(false));
+        assert_eq!(toml_bool("# radio\n  Pause_On_Start=TRUE  # yes\nauto_update = false", "pause_on_start"), Some(true));
+        assert_eq!(toml_bool("# pause_on_start = false", "pause_on_start"), None);
+        assert_eq!(toml_bool("pause_on_start = maybe", "pause_on_start"), None);
+        assert_eq!(toml_bool("pause_on_start_x = false", "pause_on_start"), None);
+        assert_eq!(toml_bool("pause_on_start = true\npause_on_start = false", "pause_on_start"), Some(false));
+    }
+    #[test]
+    fn features() {
+        assert_eq!(f("vamp city (with OsamaSon)"), ("vamp city".into(), v(&["OsamaSon"])));
+        assert_eq!(f("x (feat. A & B)"), ("x".into(), v(&["A", "B"])));
+        assert_eq!(f("FRANCHISE (feat. Young Thug & M.I.A.)"), ("FRANCHISE".into(), v(&["Young Thug", "M.I.A."])));
+        assert_eq!(f("Dum, Dumb, and Dumber (with Young Thug & Future)"), ("Dum, Dumb, and Dumber".into(), v(&["Young Thug", "Future"])));
+        assert_eq!(f("Song [ft. X, Y and Z]"), ("Song".into(), v(&["X", "Y", "Z"])));
+        assert_eq!(f("Song - feat. X"), ("Song".into(), v(&["X"])));
+        assert_eq!(f("Song - Feat X & Y"), ("Song".into(), v(&["X", "Y"])));
+        assert_eq!(f("Song feat. X and Y"), ("Song".into(), v(&["X", "Y"])));
+        assert_eq!(f("Song feat X"), ("Song feat X".into(), v(&[])));          // plain form needs the dot
+        assert_eq!(f("Notfeat. X"), ("Notfeat. X".into(), v(&[])));
+        assert_eq!(f("(with)"), ("(with)".into(), v(&[])));
+        assert_eq!(f("Señorita (feat. Ñandú)"), ("Señorita".into(), v(&["Ñandú"])));
+        assert_eq!(f("日本語 (feat. 名前) リミックス"), ("日本語 リミックス".into(), v(&["名前"])));
+        assert_eq!(f("(feat. X)"), ("(feat. X)".into(), v(&["X"])));
+        assert_eq!(f("Brandy (You're a Fine Girl)"), ("Brandy (You're a Fine Girl)".into(), v(&[])));
+        assert_eq!(f("A (feat. Sand Man & Andy)"), ("A".into(), v(&["Sand Man", "Andy"])));
+        assert_eq!(f("Remix (with X) - feat. Y"), ("Remix".into(), v(&["X", "Y"])));
+        assert_eq!(f("Weird ( unclosed feat. X"), ("Weird ( unclosed".into(), v(&["X"])));
+    }
+    #[test]
+    fn credited_once() {
+        let add = |a: &[&str], feats: &[&str], whole: bool| { let mut a = v(a); add_features(&mut a, v(feats), whole); a };
+        // a local file: the media session's tag already names them (was "Sheck Wes, Yeat, Sheck Wes & Yeat")
+        assert_eq!(add(&["Sheck Wes, Yeat"], &["Sheck Wes", "Yeat"], true), v(&["Sheck Wes, Yeat"]));
+        assert_eq!(add(&["Sheck Wes & yeat"], &["Yeat", "Travis Scott"], true), v(&["Sheck Wes & yeat", "Travis Scott"]));
+        // Spotify's list: whole names only, each feature once
+        assert_eq!(add(&["Tyler, The Creator"], &["Tyler", "Kali Uchis", "Kali Uchis"], false), v(&["Tyler, The Creator", "Tyler", "Kali Uchis"]));
+        assert_eq!(add(&["Yeat", "Lyfestyle Corporation"], &["yeat"], false), v(&["Yeat", "Lyfestyle Corporation"]));
+    }
+}
