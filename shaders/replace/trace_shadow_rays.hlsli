@@ -35,7 +35,6 @@ struct BindlessCBV_1_1_1
 // the heap view (the raw view of the title's graphics heap as the card reads it in place, at the view heap
 // slot after the null slot that ends the title's slots) at the offset in its low 28 bits times 16; otherwise
 // the dword is the slot of a raw view that begins at them. Row `row` of them (16 bytes).
-static const uint TITLE_LIMIT = 606782u; // the title's slots end here (descriptor::host::title_end)
 static const uint HEAP_VIEW_SLOT = 606783u;
 float4 table_cbv(uint e, uint row)
 {
@@ -53,6 +52,7 @@ uint shifted(uint slot, uint off) { uint s = view_shifts.Load<uint>(min(slot, 20
 // the slot's structure view and only then. Any other slot is not traced (the ray misses): a texture, buffer
 // or null view read as a structure is undefined, and on AMD RDNA 2 the walk took its bytes as a node
 // address and page-faulted or hung the GPU at the world's first frames.
+static const uint TITLE_LIMIT = 606782u;
 static const uint SHIFT_STRUCTURE = 0x80u;
 bool shows_structure(uint slot) { return slot < TITLE_LIMIT && view_shifts.Load<uint>(slot * 4) == SHIFT_STRUCTURE; }
 ByteAddressBuffer heap_srv_raw(uint i) { ByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }

@@ -2,6 +2,7 @@
 //! so fence signals complete at once.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::object::{self, E_INVALIDARG, HRESULT, Iid, Object, QUEUE, S_OK, Table, This, guid};
@@ -36,7 +37,7 @@ struct Queue {
     desc: QueueDesc,
     /// What the queue was given after a wait for a fence that had not been
     /// reached, in order; it runs when the fence gets there.
-    held: std::sync::Mutex<Vec<Held>>,
+    held: std::sync::Mutex<VecDeque<Held>>,
 }
 const _: () = assert!(std::mem::offset_of!(Queue, kind) == 0x10);
 
@@ -60,6 +61,9 @@ enum Held {
 /// it and freed with this lock and [`RELEASING`] held ([`release`]): who
 /// reads a queue through it holds one of the two.
 static WAITING: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+/// Lock-free mirror of `WAITING.len()` so `release_held()` skips the mutex
+/// completely when no queue is waiting.
+static WAITING_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// One pass of [`release_held`] at a time. A queue's own submissions keep
 /// their order without it: a pass holds the queue's `held` lock from
@@ -77,9 +81,6 @@ static WAITING: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new())
 /// being freed while a pass reads it from its copy of [`WAITING`]
 /// ([`release`]).
 static RELEASING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-/// Set when a speculative `release_held(false, _)` sees `RELEASING` busy and
-/// returns without blocking; the current holder re-checks after its pass.
-static RECHECK: AtomicBool = AtomicBool::new(false);
 
 /// Who waits to take [`RELEASING`] ([`RELEASE_WAITED`]'s places).
 #[derive(Clone, Copy)]
@@ -158,7 +159,7 @@ fn watch_values() {
             waiting.iter().any(|&q| {
                 // SAFETY: a live queue: one is freed and taken off the list with the list locked ([`release`]).
                 let held = unsafe { &(*(q as *const Queue)).held };
-                held.try_lock().is_ok_and(|held| matches!(held.first(), Some(Held::Value(wait)) if wait.met()))
+                held.try_lock().is_ok_and(|held| matches!(held.front(), Some(Held::Value(wait)) if wait.met()))
             })
         });
         if met {
@@ -232,7 +233,8 @@ fn submit_cut(this: This, lists: &[This]) {
     let Some(host) = crate::host::host() else {
         return;
     };
-    let first = if lock(&queue(this).held).is_empty() {
+    let held = lock(&queue(this).held);
+    let first = if held.is_empty() {
         lists
             .iter()
             .position(|&l| crate::list::cut_list(l))
@@ -255,13 +257,18 @@ fn submit_cut(this: This, lists: &[This]) {
             first < lists.len()
         )
     });
-    if first > 0 && crate::host::late() {
+    let late = first > 0 && crate::host::late();
+    // A concurrent signal or wait on this title queue goes after every
+    // group of the immediate submission.
+    let sent = late && crate::host::sendprep::execute(host, &lists[..first], crate::queues::for_kind(queue(this).kind));
+    drop(held);
+    if late && !sent {
         // Sent to the card and not waited for: their host sides are taken
         // from the title's lists (which it may reset before they have run)
         // and come back, with their tables' slots, when they are settled.
         let (taken, order) = crate::list::detach(&lists[..first]);
         host.execute_late(taken, order, crate::queues::for_kind(queue(this).kind), [0; 2]);
-    } else if first > 0 {
+    } else if first > 0 && !late {
         let now: Vec<_> = lists[..first]
             .iter()
             .flat_map(|&l| crate::list::host_lists_of(l))
@@ -295,12 +302,13 @@ fn submit_cut(this: This, lists: &[This]) {
             let mut held = lock(&queue(this).held);
             for (waits, taken, order) in parts {
                 held.extend(waits.into_iter().map(Held::Value));
-                held.push(Held::Run(taken, order, [0; 2]));
+                held.push_back(Held::Run(taken, order, [0; 2]));
             }
         }
         let mut waiting = lock(&WAITING);
         if !waiting.contains(&(this as usize)) {
             waiting.push(this as usize);
+            WAITING_LEN.store(waiting.len(), Ordering::Release);
         }
     }
     // What ran may be what another queue waits for, and what was just
@@ -318,10 +326,84 @@ fn hold(this: This, what: impl FnOnce() -> Held) -> bool {
     if held.is_empty() {
         return false;
     }
-    held.push(what());
+    held.push_back(what());
     true
 }
 
+/// Runs what waiting queues hold as far as their fences have been reached
+/// (`all`: all of it), each queue's in the order it was given. Called
+/// where a fence may have moved: after a signal and after a submission (a
+/// list's bottom-of-pipe write may be into a fence), never from inside
+/// one. `by` says who calls, for the count of waits to take
+/// [`RELEASING`].
+pub(crate) fn release_held(all: bool, by: Releaser) {
+    if WAITING_LEN.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    if lock(&WAITING).is_empty() {
+        return;
+    }
+    let _zones = crate::submitzones::enter(crate::submitzones::Place::Release);
+    // `LARP_OPT_RELEASE_HELD`: passes that do not wait for another.
+    if crate::renderopt::release_held() {
+        release_held_flagged(all, by);
+        return;
+    }
+    let _one = releasing(by);
+    drain_held(all);
+}
+
+/// `LARP_OPT_RELEASE_HELD` (ported from the newer source tree): set by a
+/// pass that found [`RELEASING`] held and left; the holder, having let the
+/// lock go, finds it and runs one more pass (not forced).
+///
+/// Nothing is lost: the flag is set (sequentially consistent) before the
+/// failed try-lock, so the holder that made it fail lets the lock go after
+/// the set, and every holder reads the flag after letting the lock go; a
+/// holder clears it only right before a pass, which then sees what the
+/// flag was set for. A holder that finds the flag but cannot take the lock
+/// again leaves it to the thread that has the lock, which reads the flag
+/// in its turn. Every holder of [`RELEASING`] does so ([`release`] too).
+static RECHECK: AtomicBool = AtomicBool::new(false);
+
+/// [`release_held`] with `LARP_OPT_RELEASE_HELD`: a title queue call, the
+/// helper and the value watcher, not forcing, leave at a held lock (the
+/// flag set); a fence signal and the present wait for it as before.
+fn release_held_flagged(all: bool, by: Releaser) {
+    let speculative = !all && matches!(by, Releaser::Queue | Releaser::Helper | Releaser::Watcher);
+    let mut one = if speculative {
+        RECHECK.store(true, Ordering::SeqCst);
+        match RELEASING.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return;
+            }
+        }
+    } else {
+        releasing(by)
+    };
+    let mut all = all;
+    loop {
+        RECHECK.store(false, Ordering::SeqCst);
+        drain_held(all);
+        drop(one);
+        if !RECHECK.load(Ordering::SeqCst) {
+            break;
+        }
+        // A rerun never forces: what was left for it is a speculative pass.
+        all = false;
+        one = match RELEASING.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                break;
+            }
+        };
+    }
+}
+
+/// One pass over the waiting queues, [`RELEASING`] held by the caller.
 fn drain_held(all: bool) {
     // Whether a queue is left standing at a memory value: the last pass
     // over the queues says (it moves nothing).
@@ -337,7 +419,7 @@ fn drain_held(all: bool) {
             let held = unsafe { &(*(q as *const Queue)).held };
             let mut held = lock(held);
             loop {
-                let met = match held.first() {
+                let met = match held.front() {
                     None => break,
                     Some(Held::Wait(fence, value))
                         if !all && crate::fence::value(fence.as_this()) < *value =>
@@ -353,7 +435,7 @@ fn drain_held(all: bool) {
                     },
                     Some(_) => None,
                 };
-                match held.remove(0) {
+                match held.pop_front().expect("the queue holds the entry just checked") {
                     Held::Wait(..) => {}
                     Held::Value(wait) => {
                         // The part behind the wait goes behind the write
@@ -399,7 +481,7 @@ fn drain_held(all: bool) {
                             let waits = held.iter().take_while(|h| matches!(h, Held::Value(_))).count();
                             if waits > 0
                                 && matches!(held.get(waits), Some(Held::Run(..)))
-                                && held[..waits].iter().all(|h| matches!(h, Held::Value(w) if w.met()))
+                                && held.iter().take(waits).all(|h| matches!(h, Held::Value(w) if w.met()))
                             {
                                 crate::copystat::add(crate::copystat::C::PartsTogether, 1);
                             }
@@ -444,7 +526,7 @@ fn drain_held(all: bool) {
                     // Behind what was sent to the card and not waited
                     // for, if anything was.
                     Held::Signal(fence, value) => {
-                        if !crate::host::late_signal(fence.as_this(), value) {
+                        if !crate::host::late_signal(fence.addr(), value) {
                             crate::fence::set(fence.as_this(), value);
                         }
                     }
@@ -452,7 +534,9 @@ fn drain_held(all: bool) {
                 moved = true;
             }
             if held.is_empty() {
-                lock(&WAITING).retain(|&w| w != q);
+                let mut waiting = lock(&WAITING);
+                waiting.retain(|&w| w != q);
+                WAITING_LEN.store(waiting.len(), Ordering::Release);
             }
         }
         if !moved {
@@ -460,66 +544,6 @@ fn drain_held(all: bool) {
         }
     }
     stands_at_value(at_value);
-}
-
-/// Runs what waiting queues hold as far as their fences have been reached
-/// (`all`: all of it), each queue's in the order it was given. Called
-/// where a fence may have moved: after a signal and after a submission (a
-/// list's bottom-of-pipe write may be into a fence), never from inside
-/// one. `by` says who calls, for the count of waits to take
-/// [`RELEASING`].
-pub(crate) fn release_held(all: bool, by: Releaser) {
-    if lock(&WAITING).is_empty() {
-        return;
-    }
-    let opt = crate::perf_flags::opt_release_held();
-    let _zones = crate::submitzones::enter(crate::submitzones::Place::Release);
-    // Only speculative queue/helper/watcher passes may return on contention;
-    // fence signals stay synchronous so a rapid fence rewind cannot hide an
-    // intermediate signal value, and present drains synchronously.
-    let mut guard = if opt && !all && !matches!(by, Releaser::Fence | Releaser::Present) {
-        RECHECK.store(true, Ordering::SeqCst);
-        match RELEASING.try_lock() {
-            Ok(g) => g,
-            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return,
-        }
-    } else {
-        releasing(by)
-    };
-    loop {
-        RECHECK.store(false, Ordering::SeqCst);
-        drain_held(all);
-        drop(guard);
-        if !crate::perf_flags::opt_release_held() || !RECHECK.load(Ordering::SeqCst) {
-            break;
-        }
-        guard = match RELEASING.try_lock() {
-            Ok(g) => g,
-            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => break,
-        };
-    }
-}
-
-/// At a present: runs the normal pass (when `late`) and then the forced pass
-/// under a single `RELEASING` guard so a ready producer is always submitted
-/// before any consumer is forced past an unmet wait.
-fn release_held_at_present(late: bool) {
-    if lock(&WAITING).is_empty() {
-        return;
-    }
-    let _zones = crate::submitzones::enter(crate::submitzones::Place::Release);
-    let guard = releasing(Releaser::Present);
-    RECHECK.store(false, Ordering::SeqCst);
-    if late {
-        drain_held(false);
-    }
-    drain_held(true);
-    drop(guard);
-    if crate::perf_flags::opt_release_held() && RECHECK.load(Ordering::SeqCst) {
-        release_held(false, Releaser::Present);
-    }
 }
 
 /// What each waiting queue holds, for the stall report (`crate::stall`):
@@ -540,14 +564,10 @@ pub(crate) fn held_report() -> Vec<String> {
             lines.push(format!("queue {q:#x} kind {}: what it holds is locked", queue.kind));
             continue;
         };
-        let stands = match held.first() {
+        let stands = match held.front() {
             None => "nothing".to_string(),
             Some(Held::Wait(fence, value)) => {
-                format!(
-                    "a wait for the fence {:#x} to reach {value} (now {})",
-                    fence.addr(),
-                    crate::fence::value(fence.as_this())
-                )
+                format!("a wait for the fence {:#x} to reach {value} (now {})", fence.addr(), crate::fence::value(fence.as_this()))
             }
             Some(Held::Value(wait)) => format!("{wait:?} (in memory now: {:?})", wait.now()),
             Some(Held::Run(_, order, _)) => format!("a submission of {} lists", order.len()),
@@ -668,20 +688,19 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
 /// one finds it there freed. A release that leaves a reference takes
 /// neither.
 extern "system" fn release(this: This) -> u32 {
-    let mut held_releasing = false;
-    let count = object::release_boxed_held::<Queue, _>(this, || {
+    let left = object::release_boxed_held::<Queue, _>(this, || {
         let one = releasing(Releaser::Queue);
-        held_releasing = true;
         let mut waiting = lock(&WAITING);
         waiting.retain(|&q| q != this as usize);
+        WAITING_LEN.store(waiting.len(), Ordering::Release);
         (one, waiting)
     });
-    // Hand off any speculative rescan that saw `RELEASING` busy while this
-    // queue was being destroyed.
-    if held_releasing && RECHECK.load(Ordering::SeqCst) {
+    // `LARP_OPT_RELEASE_HELD`: a holder of `RELEASING` too, so it reads the
+    // flag a pass that left it set ([`RECHECK`]).
+    if crate::renderopt::release_held() && RECHECK.load(Ordering::SeqCst) {
         release_held(false, Releaser::Queue);
     }
-    count
+    left
 }
 
 /// Runs the lists' host lists and waits for them (decision 0007). A queue
@@ -694,6 +713,14 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
+        // Lists whose calls are written down: the lists of ours made from them.
+        let made;
+        let lists = if crate::list::thin_on() {
+            made = crate::list::thin_submitted(lists);
+            &made[..]
+        } else {
+            lists
+        };
         larp_tracy::title_thread_name("title: submits");
         let _zones = crate::submitzones::enter(crate::submitzones::Place::Queue);
         #[cfg(feature = "diagnostics")]
@@ -758,7 +785,7 @@ pub(crate) struct Plane {
     resources: *const This,
     _source: *const u8,
     _placement: *const u8,
-    _colour_space: u32,
+    colour_space: u32,
     _rest: [u32; 7],
 }
 const _: () = assert!(std::mem::size_of::<Plane>() == 72);
@@ -793,7 +820,7 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     }
     // Behind the submissions sent to the card and not waited for: the
     // fence is set when they are settled.
-    if crate::host::late_signal(fence, value) {
+    if crate::host::late_signal(fence as usize, value) {
         return S_OK;
     }
     let _ = this;
@@ -827,7 +854,7 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
             let mut held = lock(&queue(this).held);
             let behind = !held.is_empty() || now < value;
             if behind {
-                held.push(Held::Wait(crate::fence::FenceRef::retain(fence), value));
+                held.push_back(Held::Wait(crate::fence::FenceRef::retain(fence), value));
             }
             behind
         };
@@ -989,9 +1016,10 @@ extern "system" fn present(
     crate::passrec::present_begins();
     // The present is sent ahead too: what waits for a value a flight will
     // write runs behind that flight, and nothing is settled here; what a
-    // queue holds runs in its own order before anything is forced. Both the
-    // normal pass and the forced pass execute under one `RELEASING` guard.
-    //
+    // queue holds runs in its own order before anything is forced.
+    if crate::host::late() {
+        release_held(false, Releaser::Present);
+    }
     // shortcut: what a queue still holds at a present runs now, whatever
     // its fence or memory value: a wait is not kept across frames.
     //
@@ -1010,9 +1038,9 @@ extern "system" fn present(
     // run's log shows when it happens: "a wait for a memory value was not
     // met at a present" (each wait passed so, the first 16) and "a queue
     // still held a submission at a present" (once).
-    release_held_at_present(crate::host::late());
+    release_held(true, Releaser::Present);
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
-    if cfg!(feature = "diagnostics") && frame.is_power_of_two() {
+    if frame.is_power_of_two() {
         let (draws, dispatches) = crate::list::take_counts();
         let (drawn, dispatched) = {
             static DRAWN: AtomicU64 = AtomicU64::new(0);
@@ -1041,38 +1069,49 @@ extern "system" fn present(
     if crate::capture::listed(frame) {
         crate::capture::dump_targets(frame);
     }
-    if planes > 0
+    if planes > 0 && !plane_parameters.is_null() {
         // SAFETY: the title passes `planes` plane descriptions.
-        && let Some(plane) = unsafe { plane_parameters.as_ref() }
-        && plane.count > 0
-        && !plane.resources.is_null()
-        // SAFETY: the plane lists `count` resources.
-        && let resource = unsafe { *plane.resources }
-        && let Some((texture, _)) = crate::resource::host_side(resource)
-        && let Some(host) = crate::host::host()
-    {
-        #[cfg(feature = "diagnostics")]
-        if crate::capture::listed(frame) {
-            tracing::debug!(frame, resource = ?resource, layouts = ?texture.layouts(), "present: a captured frame's picture");
+        let all = unsafe { std::slice::from_raw_parts(plane_parameters, planes as usize) };
+        // Under HDR10 with two planes (Series S), `frame_end` passes the sRGB HUD
+        // plane first and the HDR10 scene plane (DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 = 12)
+        // second. The HDR10 scene is the base and the HUD blends over it.
+        const HDR10_COLOUR_SPACE: u32 = 12;
+        let base = all
+            .iter()
+            .position(|p| p.colour_space == HDR10_COLOUR_SPACE && p.count > 0 && !p.resources.is_null())
+            .unwrap_or(0);
+        if let Some(plane) = all.get(base)
+            && plane.count > 0
+            && !plane.resources.is_null()
+            // SAFETY: the plane lists `count` resources.
+            && let resource = unsafe { *plane.resources }
+            && let Some((texture, _)) = crate::resource::host_side(resource)
+            && let Some(host) = crate::host::host()
+        {
+            #[cfg(feature = "diagnostics")]
+            if crate::capture::listed(frame) {
+                tracing::debug!(frame, resource = ?resource, layouts = ?texture.layouts(), "present: a captured frame's picture");
+            }
+            // The remaining planes, laid over the base plane in order.
+            let over: Vec<_> = all
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != base)
+                // SAFETY: each plane lists `count` resources.
+                .filter_map(|(_, plane)| unsafe {
+                    (plane.count > 0 && !plane.resources.is_null())
+                        .then(|| crate::resource::host_copy(*plane.resources))
+                        .flatten()
+                })
+                .collect();
+            let reflex = crate::reflex::present_begin();
+            let shown = host.present(&texture, &over, frame);
+            crate::reflex::present_end(reflex);
+            #[cfg(feature = "diagnostics")]
+            blinks(frame, resource, shown);
+            #[cfg(not(feature = "diagnostics"))]
+            let _ = shown;
         }
-        // The planes after the first, each by its first resource.
-        let over: Vec<_> = (1..planes as usize)
-            // SAFETY: the title passes `planes` plane descriptions; each
-            // lists `count` resources.
-            .filter_map(|i| unsafe {
-                let plane = &*plane_parameters.add(i);
-                (plane.count > 0 && !plane.resources.is_null())
-                    .then(|| crate::resource::host_copy(*plane.resources))
-                    .flatten()
-            })
-            .collect();
-        let reflex = crate::reflex::present_begin();
-        let shown = host.present(&texture, &over, frame);
-        crate::reflex::present_end(reflex);
-        #[cfg(feature = "diagnostics")]
-        blinks(frame, resource, shown);
-        #[cfg(not(feature = "diagnostics"))]
-        let _ = shown;
     }
     // Diagnostics: the pass recorder's frame, triggers and saves.
     #[cfg(feature = "diagnostics")]

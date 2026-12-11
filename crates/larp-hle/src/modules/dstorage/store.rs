@@ -65,7 +65,7 @@ const SCRATCH_RETAIN_CAP: usize = 8 << 20;
 /// Payloads up to this size are merged with their record header into one write.
 const WRITE_MERGE_MAX: usize = 16 << 10;
 /// Records read per chunk when loading `index.bin` at startup (~64 KiB).
-const INDEX_CHUNK_RECORDS: usize = 910;
+const INDEX_CHUNK_RECORDS: usize = (64 << 10) / INDEX_RECORD;
 
 const FILE_SHARE_READ: u32 = 1;
 const FILE_SHARE_WRITE: u32 = 2;
@@ -210,24 +210,14 @@ pub(crate) fn open(dir: PathBuf) {
 /// to the stages before the decoder (`super::unpacked_source`) raises
 /// [`FORMAT`].
 fn identity() -> [u8; 32] {
-    let [source, tables] = larp_formats::bcpack::IDENTITY;
-    identity_of(source, tables, larp_formats::bcpack::old_bc7_reading())
-}
-
-fn identity_of(source: &[u8], tables: &[u8], old_bc7: bool) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&FORMAT.to_le_bytes());
-    // [nvfix] The decoder's source as Git keeps it, with `\n` line ends: a checkout with
-    // `\r\n` (VI Launcher's clone, with core.autocrlf) had another identity than the release
-    // program built from one with `\n`, and each switch between them emptied the store (2.5 GB
-    // of textures unpacked again during play). The `\n` form is the one release 1.3 had.
-    let source: Vec<u8> = source.iter().copied().filter(|&b| b != b'\r').collect();
-    for part in [&source[..], tables] {
+    for part in larp_formats::bcpack::IDENTITY {
         hash.update(&(part.len() as u64).to_le_bytes());
         hash.update(part);
     }
     // the A/B switch changes what the decoder writes for BC7
-    hash.update(&[u8::from(old_bc7)]);
+    hash.update(&[u8::from(larp_formats::bcpack::old_bc7_reading())]);
     *hash.finalize().as_bytes()
 }
 
@@ -837,33 +827,6 @@ pub(crate) fn report() {
 mod tests {
     use super::*;
 
-    /// [nvfix] A checkout with `\r\n` line ends and one with `\n` give one identity; the
-    /// tables' bytes and the BC7 switch still count.
-    #[test]
-    fn line_ends_do_not_change_the_identity() {
-        let [source, tables] = larp_formats::bcpack::IDENTITY;
-        let lf: Vec<u8> = source.iter().copied().filter(|&b| b != b'\r').collect();
-        let crlf: Vec<u8> = lf.iter().flat_map(|&b| if b == b'\n' { vec![b'\r', b'\n'] } else { vec![b] }).collect();
-        assert_eq!(identity_of(&lf, tables, false), identity_of(&crlf, tables, false));
-        assert_eq!(identity(), identity_of(&crlf, tables, larp_formats::bcpack::old_bc7_reading()));
-        assert_ne!(identity_of(&lf, tables, false), identity_of(&lf, tables, true));
-        assert_ne!(identity_of(&lf, tables, false), identity_of(&lf, &tables[1..], false));
-    }
-
-    /// [nvfix] Read-only: whether the store on this PC was filled by a program with this
-    /// identity (it is then kept). `cargo test -p larp-hle store_on_this_pc -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn store_on_this_pc_is_kept() {
-        let dir = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join(r"larp\cache\dstorage");
-        for name in ["data.bin", "index.bin"] {
-            let bytes = std::fs::read(dir.join(name)).map(|b| b[..HEADER as usize].to_vec()).unwrap_or_default();
-            let kept = bytes.len() == HEADER as usize && &bytes[..16] == MAGIC && bytes[16..] == identity();
-            println!("{name}: kept={kept}");
-            assert!(kept);
-        }
-    }
-
     struct TempDir(PathBuf);
 
     impl TempDir {
@@ -1115,173 +1078,4 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "benchmark"]
-    fn benchmark_read_and_write_throughput() {
-        use std::time::Instant;
-
-        let dir = TempDir::new("bench");
-        let store = Store::new(&dir.0, 256 << 20);
-        let mut files = load(&store, &dir.0).expect("load store");
-        let file = fake_file("G:\\data\\bench.rpf");
-
-        // 1. Read benchmark: 512 KiB entry, 1,000 hits (512 MiB total).
-        let payload_len = 512 << 10;
-        let payload: Vec<u8> = (0..payload_len).map(|i| ((i * 73 + 11) & 0xff) as u8).collect();
-        let entry = make_entry(&file, 0x1000, payload);
-        let mut write_buf = Vec::new();
-        append_entry(&store, &mut files, &entry, &mut write_buf).expect("seed");
-        let loc = store.index.read().unwrap()[&entry.key];
-        let wanted = Wanted { key: entry.key, file: &file };
-        let iters = 1000usize;
-
-        // Baseline read (old implementation: fresh `vec![0u8; need]` every hit).
-        let reader_file = OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .open(&store.data)
-            .expect("open data");
-        let start = RECORD_HEAD + loc.path_len as usize;
-        let need = loc.record_len() as usize;
-        let t0 = Instant::now();
-        let mut sink = 0u64;
-        for _ in 0..iters {
-            let mut record = vec![0u8; need];
-            read_all_at(&reader_file, &mut record, loc.offset).unwrap();
-            assert_eq!(zlib_rs::crc32::crc32(0, &record[start..]), loc.crc);
-            sink = sink.wrapping_add(u64::from(record[start]));
-        }
-        let old_read = t0.elapsed();
-
-        // Optimized read (reused thread-local scratch buffer).
-        let _ = wanted.get_from(&store).expect("warmup");
-        let t1 = Instant::now();
-        for _ in 0..iters {
-            let s = wanted.get_from(&store).expect("hit");
-            sink = sink.wrapping_add(u64::from(s.bytes()[0]));
-        }
-        let new_read = t1.elapsed();
-
-        // 1b. Concurrent read benchmark: 8 worker threads x 250 hits x 512 KiB (1000 MiB total).
-        let threads = 8usize;
-        let per_thread = 250usize;
-        let t_mt_old = Instant::now();
-        std::thread::scope(|s| {
-            for _ in 0..threads {
-                s.spawn(|| {
-                    let f = OpenOptions::new()
-                        .read(true)
-                        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                        .open(&store.data)
-                        .expect("open data");
-                    let mut local = 0u64;
-                    for _ in 0..per_thread {
-                        let mut record = vec![0u8; need];
-                        read_all_at(&f, &mut record, loc.offset).unwrap();
-                        assert_eq!(zlib_rs::crc32::crc32(0, &record[start..]), loc.crc);
-                        local = local.wrapping_add(u64::from(record[start]));
-                    }
-                    std::hint::black_box(local);
-                });
-            }
-        });
-        let old_mt_read = t_mt_old.elapsed();
-
-        let t_mt_new = Instant::now();
-        std::thread::scope(|s| {
-            for _ in 0..threads {
-                s.spawn(|| {
-                    let w = Wanted { key: entry.key, file: &file };
-                    let mut local = 0u64;
-                    for _ in 0..per_thread {
-                        let st = w.get_from(&store).expect("hit");
-                        local = local.wrapping_add(u64::from(st.bytes()[0]));
-                    }
-                    std::hint::black_box(local);
-                });
-            }
-        });
-        let new_mt_read = t_mt_new.elapsed();
-
-        // 2. Fair write benchmark (including index insert in both): 500 x 64 KiB + 1000 x 4 KiB.
-        let run_write_bench = |label: &str, count: usize, bytes_len: usize| {
-            let chunk = vec![0x42u8; bytes_len];
-            let dir_old = TempDir::new(&format!("bench-old-{label}"));
-            let store_old = Store::new(&dir_old.0, 256 << 20);
-            let mut files_old = load(&store_old, &dir_old.0).expect("load old");
-            let mut old_index: HashMap<u64, Loc> = HashMap::new();
-            let t2 = Instant::now();
-            for i in 0..count {
-                let key = fake_key(&file, (i as u64 + 1) * 0x10000, chunk.len() as u32);
-                let h = fnv(&key.0);
-                let loc = Loc {
-                    offset: files_old.data_end,
-                    path_len: file.path.len() as u32,
-                    len: chunk.len() as u32,
-                    crc: zlib_rs::crc32::crc32(0, &chunk),
-                };
-                let mut head = Vec::with_capacity(RECORD_HEAD + file.path.len());
-                head.extend_from_slice(&RECORD_MAGIC.to_le_bytes());
-                head.extend_from_slice(&loc.path_len.to_le_bytes());
-                head.extend_from_slice(&key.0);
-                head.extend_from_slice(file.path.as_bytes());
-                let mut rec = Vec::with_capacity(INDEX_RECORD);
-                rec.extend_from_slice(&key.0);
-                rec.extend_from_slice(&loc.offset.to_le_bytes());
-                for w in [loc.path_len, loc.len, loc.crc] {
-                    rec.extend_from_slice(&w.to_le_bytes());
-                }
-                rec.extend_from_slice(&zlib_rs::crc32::crc32(0, &rec).to_le_bytes());
-                write_all_at(&files_old.data, &head, loc.offset).unwrap();
-                write_all_at(&files_old.data, &chunk, loc.offset + head.len() as u64).unwrap();
-                write_all_at(&files_old.index, &rec, files_old.index_end).unwrap();
-                files_old.data_end += loc.record_len();
-                files_old.index_end += INDEX_RECORD as u64;
-                old_index.insert(h, loc);
-            }
-            let old_write = t2.elapsed();
-
-            let dir_new = TempDir::new(&format!("bench-new-{label}"));
-            let store_new = Store::new(&dir_new.0, 256 << 20);
-            let mut files_new = load(&store_new, &dir_new.0).expect("load new");
-            let entries_new: Vec<Entry> = (0..count)
-                .map(|i| make_entry(&file, (i as u64 + 1) * 0x10000, chunk.clone()))
-                .collect();
-            let mut wbuf = Vec::new();
-            let t3 = Instant::now();
-            for e in &entries_new {
-                append_entry(&store_new, &mut files_new, e, &mut wbuf).unwrap();
-            }
-            let new_write = t3.elapsed();
-            let mb = (count * bytes_len) as f64 / (1024.0 * 1024.0);
-            eprintln!(
-                "write {label} ({mb:.1} MiB): old={:.2} ms ({:.0} MiB/s) -> new={:.2} ms ({:.0} MiB/s), speedup={:.2}x",
-                old_write.as_secs_f64() * 1e3,
-                mb / old_write.as_secs_f64(),
-                new_write.as_secs_f64() * 1e3,
-                mb / new_write.as_secs_f64(),
-                old_write.as_secs_f64() / new_write.as_secs_f64(),
-            );
-        };
-
-        let read_mb = (iters * payload_len) as f64 / (1024.0 * 1024.0);
-        let mt_read_mb = (threads * per_thread * payload_len) as f64 / (1024.0 * 1024.0);
-        eprintln!(
-            "sink={sink}\n\
-             read 1T ({read_mb:.0} MiB): old={:.2} ms ({:.0} MiB/s) -> new={:.2} ms ({:.0} MiB/s), speedup={:.2}x\n\
-             read 8T ({mt_read_mb:.0} MiB): old={:.2} ms ({:.0} MiB/s) -> new={:.2} ms ({:.0} MiB/s), speedup={:.2}x",
-            old_read.as_secs_f64() * 1e3,
-            read_mb / old_read.as_secs_f64(),
-            new_read.as_secs_f64() * 1e3,
-            read_mb / new_read.as_secs_f64(),
-            old_read.as_secs_f64() / new_read.as_secs_f64(),
-            old_mt_read.as_secs_f64() * 1e3,
-            mt_read_mb / old_mt_read.as_secs_f64(),
-            new_mt_read.as_secs_f64() * 1e3,
-            mt_read_mb / new_mt_read.as_secs_f64(),
-            old_mt_read.as_secs_f64() / new_mt_read.as_secs_f64(),
-        );
-        run_write_bench("4K", 1000, 4 << 10);
-        run_write_bench("64K", 500, 64 << 10);
-    }
 }
