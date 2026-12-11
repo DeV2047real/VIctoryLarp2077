@@ -2804,3 +2804,29 @@ pub fn pause_menu(blake3_hex: &str, base: usize) {
         press_a: base + p.press_a,
     });
 }
+
+// [nvfix] Every file the title opens by name, once each, to logs\files.log (`larp_hle::filelog`).
+static FILE_DEVICE: AtomicUsize = AtomicUsize::new(0);
+
+extern "system" fn file_device_detour(path: *const std::ffi::c_char, read_only: u32) -> *mut c_void {
+    // SAFETY: the title's path.
+    unsafe { larp_hle::filelog::opened(path) };
+    // SAFETY: the original, same signature.
+    unsafe {
+        std::mem::transmute::<usize, extern "system" fn(*const std::ffi::c_char, u32) -> *mut c_void>(
+            FILE_DEVICE.load(Ordering::Acquire),
+        )(path, read_only)
+    }
+}
+
+/// [nvfix] Logs the files the title opens by name (`larp_hle::filelog`). Call before the title runs.
+pub fn file_log(blake3_hex: &str, base: usize) {
+    let Some(f) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.file_device) else {
+        return;
+    };
+    // SAFETY: this build's entry, checked by the detour; the title has not started.
+    match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, file_device_detour as *const () as usize, &FILE_DEVICE) } {
+        Ok(()) => tracing::info!("hook: the files the title opens go to logs\\files.log"),
+        Err(e) => tracing::warn!("hook: the title's file lookup at title+{:#x} not placed: {e}", f.rva),
+    }
+}

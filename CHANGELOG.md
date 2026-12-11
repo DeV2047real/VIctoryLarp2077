@@ -6,6 +6,10 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **logs\\files.log**: every file the game opens by name, once each, with the time and whether
+  the game was paused or on a menu then (the game's `fiDevice::GetDevice`, address from VISE 0.3.2).
+  For finding the pause menu's layout, whose archives' tables of contents are encrypted on disk.
+
 * **Options and Exit Game in the game's pause menu**: two rows after Settings. Options opens the
   Larp settings menu over the paused game; closing it goes back to the pause menu. Exit Game opens it
   at its Exit game row: one more A / Enter closes the game (the shader cache kept), B goes back.

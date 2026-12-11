@@ -1377,6 +1377,10 @@ pub struct Hooks {
     pub fence_wait: Option<FenceWait>,
     /// [nvfix] Rows of our own in the title's pause menu (`larp_hle::pausemenu`).
     pub pause_menu: Option<PauseMenu>,
+    /// [nvfix] `rage::fiDevice::GetDevice`'s body (path, read only) -> the device: every file the
+    /// title opens by name passes it (`larp_hle::filelog`; VISE 0.3.2's
+    /// `docs/re-deep/rage9-fidevice-vfs-1.0.2.1.md`, MIT).
+    pub file_device: Option<Function>,
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -1388,6 +1392,12 @@ const HOOKS: &[Hooks] = &[Hooks {
             rip_relative: &[],
         },
         default_compare: 0x10_A330,
+    }),
+    // push rsi, rdi, rbx; sub rsp, 30h; mov ebx, edx; mov rsi, rcx.
+    file_device: Some(Function {
+        rva: 0x96_8490,
+        entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x89, 0xD3, 0x48, 0x89, 0xCE],
+        rip_relative: &[],
     }),
     pause_menu: Some(PauseMenu {
         parse: Function {
