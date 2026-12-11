@@ -1,5 +1,6 @@
 //! [nvfix] Rows of our own in the title's pause menu: Options (the settings menu, over the
-//! paused title) and Exit Game (the settings menu at its Exit game row, asking once more).
+//! paused title) and Exit Game (the game closed at once, its shader cache written first, as
+//! the settings menu's Exit game does).
 //! The rows are put in the pause menu's layout before the title reads it
 //! (`crate::pauselayout`); here they get their text and their A press. The addresses are
 //! `larp_game::hooks::PauseMenu` (from VISE 0.3.2, MIT), the detours `apps/larp` `hooks.rs`
@@ -9,8 +10,8 @@
 //!   `pauselayout`'s keys) are answered here ([`text`]).
 //! - A focus gained by a widget ([`message`]) whose text below is labelled with one of ours says
 //!   that row is picked; a focus lost by it, that none is.
-//! - The A press while one of ours is picked ([`routing`]) opens the settings menu and is not
-//!   given to the title (our rows have no flow link of their own to follow).
+//! - The A press while one of ours is picked ([`routing`]) opens the settings menu or closes
+//!   the game, and is not given to the title (our rows have no flow link of their own).
 //!
 //! Title memory that might not be there is read through the kernel ([`read`]): a wrong guess
 //! about a widget is a failed read, not a fault.
@@ -238,9 +239,17 @@ pub unsafe fn routing(event: usize) -> bool {
     if row == 0 || ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) != row {
         return false;
     }
-    let exit = row == 2;
-    tracing::info!(exit, "pause menu: {} pressed", if exit { "Exit Game" } else { "Options" });
-    crate::settings::open_from_pause(exit);
+    if row == 2 {
+        tracing::info!("pause menu: Exit Game pressed; closing the game");
+        static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !CLOSING.swap(true, Ordering::AcqRel) {
+            // Off the input thread: the shader cache is written, then the process ends.
+            std::thread::spawn(crate::modules::lifecycle::exit_game);
+        }
+    } else {
+        tracing::info!("pause menu: Options pressed");
+        crate::settings::open_from_pause(false);
+    }
     true
 }
 
