@@ -7,8 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# VIctoryLarp2077: the program is victorylarp2077.exe (the package stays `larp`: `cargo build -p larp`).
 [[bin]]
-name = "vodka"
+name = "victorylarp2077"
+path = "src/main.rs"
+
+# The same program as victory.exe: launchers that build runners from source (Americas Launcher's
+# custom runners) look for target\release\victory.exe and start it with `play` (see src/play.rs).
+[[bin]]
+name = "victory"
 path = "src/main.rs"
 
 [dependencies]
@@ -29,6 +36,7 @@ walkdir.workspace = true
 larp-tracy.workspace = true
 larp-ultrawide.workspace = true
 tracing.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Memory", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus", "Win32_System_Console"] }
 
 [features]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,

@@ -1230,6 +1230,146 @@ pub struct Hooks {
     /// The aim and speed vignette's two blocks (`apps/larp` `hooks.rs` `aim_vignette`).
     pub aim_vignette: Option<AimVignette>,
     pub population: Option<Population>,
+    /// [larp-amd] The audio mix's lock with no output stream, and the spatial audio fallback.
+    pub audio_mix_unlock: Option<AudioMixUnlock>,
+    pub spatial_audio_init: Option<SpatialAudioInit>,
+    /// [nvfix] Rows of our own in the title's pause menu (`larp_hle::pausemenu`).
+    pub pause_menu: Option<PauseMenu>,
+    /// [nvfix] `rage::fiDevice::GetDevice`'s body (path, read only) -> the device: every file the
+    /// title opens by name passes it (`larp_hle::filelog`; VISE 0.3.2's
+    /// `docs/re-deep/rage9-fidevice-vfs-1.0.2.1.md`, MIT).
+    pub file_device: Option<Function>,
+}
+
+/// The audio mixer's lock leak, and the title's mode without an audio
+/// output (`apps/larp` `hooks.rs` `audio_mix_unlock`).
+///
+/// `aud_mix_output_streams_q(manager, params)` (title+0x526_7720) takes
+/// the stream manager's lock (`manager+0`, a recursive lock of the title's)
+/// and, when the manager has no output stream (`manager+0x52C` is 0),
+/// returns at once without giving it back. It is the engine's vtable
+/// +0x80 (`aud_engine_mix_q`, title+0x526_7350), which every engine update
+/// (`aud_engine_update_q`, title+0x6D_8DA0, run on a job worker) calls
+/// last; the output setup also calls it to prefill, once the streams
+/// exist. The manager has no stream when the title's setup of the default
+/// playback device failed (`aud_engine_init_devices_q`, title+0x43A_EA20:
+/// the endpoint enumeration, then `ISpatialAudioClient` and its render
+/// stream, all the host's own COM): the engine then runs in its mode
+/// without an output (`aud_engine_set_no_output_q(engine, on)`,
+/// title+0x5A6_5430, `engine+0x3CDF9`). Its first update leaves the lock
+/// held by the job worker, the audio thread (title+0x1E9_5040) waits for it
+/// forever on its next pass, nothing empties the effect command buffers the
+/// game thread fills each tick, and the title breaks in
+/// `aud_cmdbuf_write_q` (title+0x4DC_BC9D) once one is full, about 15 s in
+/// (frame 82). On the console the setup does not fail, so the path is not
+/// taken. The early return is pointed at the function's own unlocking
+/// exit, which ends the same way otherwise: the title then runs, without
+/// sound, and the layer says so when it enters that mode. Whether sound
+/// comes back is up to the title: its recovery thread (title+0x1DA_8740)
+/// sets the outputs up again on a device change and leaves the mode when
+/// the setup had failed at init; entered from the audio loop (no render
+/// endpoint), nothing seen leaves it until the title restarts. The mode is
+/// also the engine's vtable +0x10, so a virtual call elsewhere would reach
+/// the hook too; none was found.
+///
+/// Seen on one PC on its first runs, with the default playback device's
+/// spatial sound never set; after it was set once (Windows Sonic for
+/// Headphones, then Off again) the setup succeeded every time. On 1.0.2.1,
+/// `aud_engine_init_devices_q` (`title+0x43A_EA20`) delegates device setup to
+/// `SpatialAudioInit::init` (`title+0x1E7_F580`), which runs the COM chain
+/// `IMMDevice::Activate(IID_ISpatialAudioClient)` ->
+/// `GetSupportedAudioObjectFormatEnumerator` -> `GetCount` ->
+/// `IsAudioObjectFormatSupported` -> `ActivateSpatialAudioStream`. Virtual
+/// audio routers such as SteelSeries GG Sonar (#2451) or misconfigured
+/// default endpoints (#3044) fail in this chain and return 0.
+/// [`SpatialAudioInit`] (`larp_hle::spatial_fallback`) diagnoses the failing
+/// COM call and recovers via stereo retry or active physical endpoint
+/// fallback; `AudioMixUnlock` remains the last-resort deadlock guard if zero
+/// endpoints on the system support spatial audio.
+#[derive(Debug, Clone, Copy)]
+pub struct AudioMixUnlock {
+    /// Offset in the image of the early return's `je rel32` (after the
+    /// lock and `cmp dword [rdi+52Ch], 0`), with its bytes.
+    pub rva: usize,
+    pub bytes: [u8; 6],
+    /// Offset in the image of the function's unlocking exit (`mov rcx,
+    /// rdi`, the epilogue, `vzeroupper` and a jump to the unlock; `rdi`
+    /// holds the manager from before the lock on), with all its bytes. The
+    /// early return's epilogue is the same but for the unlock, so the frame
+    /// is as the exit expects it.
+    pub tail: usize,
+    pub tail_bytes: [u8; 30],
+    /// `aud_engine_set_no_output_q(engine, on)`: `on` (dl) 1 when the
+    /// title gives up on an output, 0 when it has one again; hooked to say
+    /// so, every register kept.
+    pub no_output: Function,
+}
+
+impl AudioMixUnlock {
+    /// The `je rel32` that goes to [`Self::tail`] in place of
+    /// [`Self::bytes`]; `None` if the distance does not fit.
+    pub fn patched(&self) -> Option<[u8; 6]> {
+        let rel = i32::try_from(self.tail as i64 - (self.rva as i64 + 6)).ok()?;
+        let mut code = [0x0F, 0x84, 0, 0, 0, 0];
+        code[2..].copy_from_slice(&rel.to_le_bytes());
+        Some(code)
+    }
+}
+
+/// The title's spatial audio endpoint initializer (`title+0x1E7_F580` on
+/// 1.0.2.1), called from `aud_engine_init_devices_q` (`title+0x43A_EA20`)
+/// with the selected `IMMDevice*`.
+///
+/// Inside `0x1E7_F580`, the title runs:
+/// 1. `IMMDevice::Activate(IID_ISpatialAudioClient)`
+/// 2. `ISpatialAudioClient::GetSupportedAudioObjectFormatEnumerator`
+/// 3. `IAudioFormatEnumerator::GetCount`
+/// 4. `ISpatialAudioClient::IsAudioObjectFormatSupported`
+/// 5. `ISpatialAudioClient::ActivateSpatialAudioStream`
+///
+/// When `*force_stereo` (`title+0x9AE_A534`, `u8`, read at `0x1E7_F739` and
+/// `0x1E7_F760`) is non-zero, the initializer forces stereo format selection.
+/// Detoured by `larp_hle::spatial_fallback` to diagnose COM failures and fall
+/// back to a working spatial endpoint while [`AudioMixUnlock`] remains the
+/// last-resort deadlock guard if no endpoint supports spatial audio.
+#[derive(Debug, Clone, Copy)]
+pub struct SpatialAudioInit {
+    /// `aud_spatial_init_q(this, device, headphones, device_changed, config) -> u32`
+    /// (`rcx`, `rdx`, `r8d`, `r9d`, `[rsp+0x28]`; returns 1 on success, 0 on failure).
+    pub init: Function,
+    /// Offset in the image of the title's `u8` force-stereo flag.
+    pub force_stereo_rva: usize,
+}
+
+/// [nvfix] The title's pause menu, after VISE 0.3.2 (`core/src/game_ui.cpp`, pause rows; MIT):
+/// the list's layout source is parsed into widgets, our rows are copies of its Settings row
+/// put after it before the parse, relabelled with text of ours once the widgets are attached,
+/// and their A press is taken from the title (`larp_hle::pausemenu`). Addresses for 1.0.2.1;
+/// VISE had them byte-checked, not run.
+#[derive(Debug, Clone, Copy)]
+pub struct PauseMenu {
+    /// Parses one element of a layout source (parser, element, destination).
+    pub parse: Function,
+    /// Copies a source element (element) -> the copy; and puts an element after another
+    /// (element, after). Called, not hooked: the rva and the first bytes, checked first.
+    pub copy_element: (usize, &'static [u8]),
+    pub insert_after: (usize, &'static [u8]),
+    /// Attaches a widget tree (node, root, first).
+    pub attach: Function,
+    /// Sends a message to a widget (widget, message).
+    pub send: Function,
+    /// Routes an input event (router, event) -> handled.
+    pub route: Function,
+    /// Looks a text label up by its hash (table, hash, exact, table found) -> the entry.
+    pub text_lookup: Function,
+    /// Vtables (rvas) of a pause row, the text widgets, the focus messages and the A press.
+    pub row_vtable: usize,
+    pub text_vtables: [usize; 2],
+    pub focus_gained: usize,
+    pub focus_lost: usize,
+    pub press_a: usize,
+    /// Each vtable (rva) and the rva its first entry must hold: checked before any hook goes in.
+    pub vtables_point_at: [(usize, usize); 6],
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -2084,6 +2224,77 @@ const HOOKS: &[Hooks] = &[Hooks {
             entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x16, 0x55, 0x05],
             rip_relative: &[4],
         },
+    }),
+    audio_mix_unlock: Some(AudioMixUnlock {
+        // je title+0x526_7CFB (the epilogue and ret that skip the unlock).
+        rva: 0x526_7747,
+        bytes: [0x0F, 0x84, 0xAE, 0x05, 0x00, 0x00],
+        // mov rcx, rdi; add rsp, 468h; pop rbx, rbp, rdi, rsi, r12, r13,
+        // r14, r15; vzeroupper; jmp title+0x4D9_DAB0 (the unlock).
+        tail: 0x526_7C7F,
+        tail_bytes: [
+            0x48, 0x89, 0xF9, 0x48, 0x81, 0xC4, 0x68, 0x04, 0x00, 0x00, 0x5B, 0x5D, 0x5F, 0x5E, 0x41, 0x5C, 0x41, 0x5D,
+            0x41, 0x5E, 0x41, 0x5F, 0xC5, 0xF8, 0x77, 0xE9, 0x13, 0x5E, 0xB3, 0xFF,
+        ],
+        // push rsi, rdi, rbx; sub rsp, 20h.
+        no_output: Function { rva: 0x5A6_5430, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+    }),
+    spatial_audio_init: Some(SpatialAudioInit {
+        // push rbp; push r15; push r14; push r13; push r12; push rsi; push rdi; push rbx.
+        init: Function {
+            rva: 0x1E7_F580,
+            entry: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
+            rip_relative: &[],
+        },
+        force_stereo_rva: 0x9AE_A534,
+    }),
+    // push rsi, rdi, rbx; sub rsp, 30h; mov ebx, edx; mov rsi, rcx.
+    file_device: Some(Function {
+        rva: 0x96_8490,
+        entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x89, 0xD3, 0x48, 0x89, 0xCE],
+        rip_relative: &[],
+    }),
+    pause_menu: Some(PauseMenu {
+        parse: Function {
+            rva: 0x406_2610,
+            entry: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xA8, 0x00, 0x00, 0x00],
+            rip_relative: &[],
+        },
+        copy_element: (0x407_86E0, &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCF, 0xB9, 0x68, 0x00, 0x00, 0x00]),
+        insert_after: (0x4FB_59E0, &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x39, 0xCA, 0x74, 0x38, 0x48, 0x89, 0xD6, 0x48, 0x89, 0xCF]),
+        attach: Function {
+            rva: 0x57E_5AB0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x50, 0x80, 0xB9, 0x7E, 0x01, 0x00, 0x00, 0x00],
+            rip_relative: &[],
+        },
+        send: Function {
+            rva: 0x59_1110,
+            entry: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x01, 0x48, 0x89, 0xD6, 0x48, 0x89, 0xCF],
+            rip_relative: &[],
+        },
+        route: Function {
+            rva: 0x22B_EE30,
+            entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x89, 0xCF, 0x48, 0x89, 0xD6, 0x8B, 0x49, 0x1C],
+            rip_relative: &[],
+        },
+        text_lookup: Function {
+            rva: 0x375_80D0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x78],
+            rip_relative: &[],
+        },
+        row_vtable: 0x631_0470,
+        text_vtables: [0x61A_2C90, 0x61A_38E0],
+        focus_gained: 0x631_7300,
+        focus_lost: 0x631_7340,
+        press_a: 0x631_8160,
+        vtables_point_at: [
+            (0x631_0470, 0x22C_C910),
+            (0x631_7300, 0x2A8_5380),
+            (0x631_7340, 0x2A8_53D0),
+            (0x631_8160, 0x2A5_06A0),
+            (0x61A_2C90, 0x22B_8540),
+            (0x61A_38E0, 0x22B_9440),
+        ],
     }),
 }];
 

@@ -3,6 +3,7 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
+mod advisor;
 mod agility;
 mod census;
 mod copyback;
@@ -11,12 +12,16 @@ mod hooks;
 mod inspect;
 mod mips;
 mod mods;
+mod nvprofile;
 mod pieces;
+mod play;
 mod run;
+mod splash;
 mod shader;
 mod subrender;
 mod translate;
 mod weather;
+mod ziplogs;
 
 use std::path::PathBuf;
 
@@ -48,6 +53,9 @@ static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
     about = "VODKA — Run an Xbox Series title natively on Windows"
 )]
 struct Cli {
+    /// Display language (e.g. en, de, fr, pl, tr, zh-CN, zh-TW, auto).
+    #[arg(long, global = true, value_name = "TAG")]
+    lang: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -163,6 +171,9 @@ enum Command {
     /// (`larp-gpu` `nvprofile.rs`). Exit code 0 set, 1 failed, 2 needs
     /// administrator rights, 3 nothing to do here.
     Nvprofile,
+    /// Bundle the latest logs and settings into a `.zip` with the Windows
+    /// username stripped out for safe bug reports.
+    ZipLogs,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -178,12 +189,43 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    // [nvfix] The splash process the run starts beside the title (see splash.rs).
+    {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        if args.first().is_some_and(|a| a == splash::ARG) {
+            std::process::exit(splash::run(&args[1..]));
+        }
+    }
+    // [nvfix] The package's program started by launch.ps1 for a build folder's `victory.exe`:
+    // hands its run back and ends (see play.rs).
+    if let Some(code) = play::hand_back() {
+        std::process::exit(code);
+    }
+    // `play` (or a bare start of `victory.exe`): the game through the package's launch.ps1, before
+    // anything else is set up (see play.rs). `run --execute` from a build folder: launch.ps1 sets
+    // the run up and the game runs here.
+    let mut argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    match play::requested() {
+        Some(play::Request::Play(args)) => std::process::exit(play::run(&args)),
+        Some(play::Request::Here(args)) => match play::prepare_here(&args) {
+            Ok(run) => {
+                larp_core::launch::set_args(run[1..].to_vec());
+                argv = run;
+            }
+            Err(e) => {
+                eprintln!("Error: {e:#}");
+                std::process::exit(1);
+            }
+        },
+        None => {}
+    }
     larp_core::logging::init();
     // Logs the whole marker so link-time optimisation cannot drop its text.
     tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(&argv);
+    larp_core::i18n::initialize(cli.lang.as_deref());
     match cli.command {
         Command::Inspect {
             file,
@@ -233,12 +275,19 @@ fn main() -> Result<()> {
             // Mods load before the title is mapped and started, as LarpCity's do.
             if execute {
                 mods::start_ultrawide(exe.parent());
+                // [nvfix] Windows draws this process's windows at the screen's own pixels: a mod's
+                // overlay (Meritline's) is not stretched, and blurred, by the display's scale.
+                dpi_aware();
+                advisor::check();
+                splash::show(exe.parent().unwrap_or(std::path::Path::new(".")));
+                mods::load_mfg();
                 mods::load_mods();
             }
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }
         Command::Config => show_config(),
         Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
+        Command::ZipLogs => ziplogs::run(),
     }
 }
 
@@ -268,4 +317,44 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let game = larp_core::Config::load()?.game_dir;
     anyhow::ensure!(game.is_some(), "no paths given and LARP_GAME_DIR is not set");
     Ok(game.into_iter().collect())
+}
+
+/// Parses the diagnostic null-slot override. Trim shell-added whitespace, as other LARP switches do.
+fn view_limit_from_env(value: Option<&str>) -> Option<u32> {
+    value.and_then(|value| value.trim().parse().ok())
+}
+
+#[cfg(test)]
+mod view_limit_tests {
+    use super::view_limit_from_env;
+
+    #[test]
+    fn view_limit_accepts_shell_whitespace() {
+        assert_eq!(view_limit_from_env(Some(" 1024 ")), Some(1024));
+        assert_eq!(view_limit_from_env(Some("1024 ")), Some(1024));
+        assert_eq!(view_limit_from_env(Some("\t1024\n")), Some(1024));
+    }
+
+    #[test]
+    fn view_limit_ignores_missing_or_invalid_values() {
+        for value in [None, Some(""), Some("   "), Some("abc"), Some("4294967296")] {
+            assert_eq!(view_limit_from_env(value), None, "{value:?}");
+        }
+    }
+}
+
+/// [nvfix] Per-monitor DPI awareness for the whole process (`LARP_DPI_AWARE=0` leaves Windows'
+/// default): the windows a mod makes on its own threads are drawn at the screen's pixels, not
+/// stretched by the display's scale. The title's window already was (`larp_gpu::host`).
+fn dpi_aware() {
+    if std::env::var("LARP_DPI_AWARE").is_ok_and(|v| v.trim() == "0") {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+        // SAFETY: a process-wide setting made before any window of ours.
+        let ok = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) } != 0;
+        tracing::info!(ok, "DPI: per-monitor aware (mods' windows at the screen's pixels)");
+    }
 }

@@ -24,7 +24,10 @@ pub fn run(
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let prepared = larp_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
-    match larp_game::identify(&hash) {
+    // [nvfix] The window's icon: the player's own xbs_logo_480.ico beside the title, if it is there.
+    larp_hle::set_window_icon(exe.with_file_name("xbs_logo_480.ico"));
+    let build = larp_game::identify(&hash);
+    match build {
         Some(build) => println!("build          {} ({hash})", build.label),
         None => println!("build          unknown ({hash})"),
     }
@@ -258,6 +261,10 @@ pub fn run(
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
+    crate::hooks::pause_menu(&hash, image.base());
+    crate::hooks::file_log(&hash, image.base());
+    crate::hooks::audio_mix_unlock(&hash, image.base());
+    crate::hooks::spatial_audio_init(&hash, image.base());
     crate::hooks::capacities(&hash, image.base());
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;

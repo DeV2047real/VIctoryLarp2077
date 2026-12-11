@@ -1198,6 +1198,24 @@ pub(crate) fn reset_defaults() -> Result<PathBuf, String> {
     save_atomic(&path, &text).map(|()| path).map_err(|e| e.to_string())
 }
 
+/// [nvfix] Asks the title's window to set its cursor again (a pad was taken up: it hides), when
+/// it is the foreground window of this process; its WM_SETCURSOR runs on its own thread.
+pub(crate) fn refresh_cursor() {
+    // SAFETY: plain window queries and a post; a window gone makes them fail, nothing else.
+    unsafe {
+        let hwnd = wm::GetForegroundWindow();
+        if hwnd.is_null() {
+            return;
+        }
+        let mut pid = 0u32;
+        wm::GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == std::process::id() {
+            let lparam = (wm::HTCLIENT as isize) | ((wm::WM_MOUSEMOVE as isize) << 16);
+            wm::PostMessageW(hwnd, wm::WM_SETCURSOR, hwnd as usize, lparam);
+        }
+    }
+}
+
 /// The cursor is hidden: mouse and keyboard on, F10 closed, not unlocked via F6,
 /// and the cursor held at the window's centre for the look.
 pub(crate) fn hides_cursor() -> bool {

@@ -2788,3 +2788,215 @@ mod backbuffer_budget_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::fence_reached;
+
+    #[test]
+    fn fence_wait_uses_the_titles_wrapping_comparison() {
+        assert!(fence_reached(42, 42));
+        assert!(!fence_reached(41, 42));
+        assert!(fence_reached(1, u64::MAX - 1));
+        assert!(!fence_reached(0x0080_0000_0000_0000, 0));
+    }
+}
+
+/// Whether the title is in its mode without an audio output, as the last
+/// [`audio_output_mode`] saw it.
+static AUDIO_NO_OUTPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Entered at `aud_engine_set_no_output_q(engine, on)`: says when the title
+/// gives up on an audio output, and when it has one again after that.
+unsafe extern "C" fn audio_output_mode(regs: *mut larp_loader::callhook::Regs) {
+    // SAFETY: the thunk passes its saved registers.
+    let on = unsafe { (*regs).rdx } & 0xFF != 0;
+    let was = AUDIO_NO_OUTPUT.swap(on, Ordering::Relaxed);
+    if on && !was {
+        tracing::warn!(
+            "audio: the title found no audio output it could use and runs without sound (it may stay silent until the playback device changes or the game restarts)"
+        );
+    } else if !on && was {
+        tracing::info!("audio: the title has an output again");
+    }
+}
+
+/// Points the early return of the title's audio mix, taken when it has no
+/// output stream, at the function's own exit that gives the stream
+/// manager's lock back, and says when the title runs without an output
+/// (`larp_game::hooks::AudioMixUnlock`), if it is a build we have them
+/// for. Without the first, once the title's setup of the playback device
+/// has failed the audio thread waits for the lock forever and the title
+/// breaks when an effect command buffer is full. Call before the title
+/// runs.
+pub fn audio_mix_unlock(blake3_hex: &str, base: usize) {
+    let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.audio_mix_unlock.as_ref()) else {
+        tracing::warn!(
+            "hook: none for this build (audio mix lock): without a playback device the title's audio stalls and it breaks"
+        );
+        return;
+    };
+    let f = &p.no_output;
+    // SAFETY: the table is for this exact image (its hash), mapped at
+    // `base`, and no title code runs yet; `hook_entry` checks the prologue,
+    // which is whole instructions without a relative operand.
+    if let Err(e) = unsafe { larp_loader::callhook::hook_entry(base + f.rva, f.entry, audio_output_mode) } {
+        tracing::warn!("hook: audio output mode not watched: {e}");
+    }
+    // SAFETY: the table is for this exact image (its hash), mapped at
+    // `base`; a read of its code.
+    let tail = unsafe { std::slice::from_raw_parts((base + p.tail) as *const u8, p.tail_bytes.len()) };
+    if tail != p.tail_bytes {
+        tracing::warn!(
+            "hook: audio mix lock not patched: the unlocking exit at title+{:#x} is {tail:02x?}, expected {:02x?}",
+            p.tail,
+            p.tail_bytes
+        );
+        return;
+    }
+    let Some(new) = p.patched() else {
+        tracing::warn!("hook: audio mix lock not patched: the unlocking exit is out of a jump's reach");
+        return;
+    };
+    // SAFETY: as above, and no title code runs yet; a `je rel32` becomes
+    // one of the same length to another exit of the same function.
+    match unsafe { larp_loader::patch(base + p.rva, &p.bytes, &new) } {
+        Ok(()) => tracing::debug!("hook: the audio mix gives the stream lock back when it has no output stream"),
+        Err(e) => tracing::warn!("hook: audio mix lock at title+{:#x} not patched: {e}", p.rva),
+    }
+}
+
+/// Detours the title's spatial audio endpoint initializer
+/// (`larp_game::hooks::SpatialAudioInit`) to diagnose COM failures on the
+/// default endpoint and fall back to a working spatial render endpoint.
+/// Call before the title runs.
+pub fn spatial_audio_init(blake3_hex: &str, base: usize) {
+    let Some(spec) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.spatial_audio_init.as_ref()) else {
+        tracing::debug!("hook: none for this build (spatial audio fallback)");
+        return;
+    };
+    // SAFETY: `spec` is looked up by this image's BLAKE3 hash and no title
+    // thread runs yet.
+    match unsafe { larp_hle::spatial_fallback::install(base, spec) } {
+        Ok(()) => tracing::debug!(
+            "hook: spatial audio initializer at title+{:#x} hooked for COM diagnostics and endpoint fallback",
+            spec.init.rva
+        ),
+        Err(e) => tracing::warn!(
+            "hook: spatial audio initializer at title+{:#x} not hooked: {e}",
+            spec.init.rva
+        ),
+    }
+}
+
+// [nvfix] The title's pause menu: rows of ours (Options, Exit Game), put in its layout
+// (`larp_hle::pauselayout`, at the file lookup below), their text, focus and press
+// (`larp_hle::pausemenu`; addresses `larp_game::hooks::PauseMenu`, after VISE 0.3.2).
+static PAUSE_SEND: AtomicUsize = AtomicUsize::new(0);
+static PAUSE_ROUTE: AtomicUsize = AtomicUsize::new(0);
+static TEXT_LOOKUP: AtomicUsize = AtomicUsize::new(0);
+
+/// What the title's text lookup reports as the table an entry of ours came from (VISE's).
+const ANY_TEXT_TABLE: u64 = 0xFFFF_FFFE_A5B6_7FD4;
+
+extern "system" fn pause_send_detour(widget: usize, message: usize) {
+    // SAFETY: the title's message.
+    unsafe { larp_hle::pausemenu::message(widget, message) };
+    // SAFETY: the original, same signature.
+    unsafe { std::mem::transmute::<usize, extern "system" fn(usize, usize)>(PAUSE_SEND.load(Ordering::Acquire))(widget, message) };
+}
+
+extern "system" fn pause_route_detour(router: usize, event: usize) -> i32 {
+    // SAFETY: the title's event.
+    if unsafe { larp_hle::pausemenu::routing(event) } {
+        return 1;
+    }
+    // SAFETY: the original, same signature.
+    unsafe { std::mem::transmute::<usize, extern "system" fn(usize, usize) -> i32>(PAUSE_ROUTE.load(Ordering::Acquire))(router, event) }
+}
+
+extern "system" fn text_lookup_detour(table: *mut u64, hash: u32, exact: u8, found: *mut u64) -> *const c_void {
+    if let Some(entry) = larp_hle::pausemenu::text(hash) {
+        // SAFETY: the caller's out slots, where given.
+        unsafe {
+            if !table.is_null() {
+                table.write_unaligned(ANY_TEXT_TABLE);
+            }
+            if !found.is_null() {
+                found.write_unaligned(ANY_TEXT_TABLE);
+            }
+        }
+        return entry;
+    }
+    // SAFETY: the original, same signature.
+    unsafe {
+        std::mem::transmute::<usize, extern "system" fn(*mut u64, u32, u8, *mut u64) -> *const c_void>(
+            TEXT_LOOKUP.load(Ordering::Acquire),
+        )(table, hash, exact, found)
+    }
+}
+
+/// [nvfix] Places the pause menu's rows of ours for the build we have them for, after checking
+/// every vtable and function they use. Call before the title runs.
+pub fn pause_menu(blake3_hex: &str, base: usize) {
+    let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.pause_menu) else {
+        tracing::debug!("hook: no pause menu rows for this build");
+        return;
+    };
+    // SAFETY: rvas inside this build's image.
+    let vtables_hold = p.vtables_point_at.iter().all(|&(vt, f)| unsafe { ((base + vt) as *const usize).read_unaligned() } == base + f);
+    if !vtables_hold {
+        tracing::warn!("hook: the pause menu is not as expected; no rows of ours in it");
+        return;
+    }
+    let hooks: [(larp_game::hooks::Function, usize, &AtomicUsize, &str); 3] = [
+        (p.text_lookup, text_lookup_detour as *const () as usize, &TEXT_LOOKUP, "text lookup"),
+        (p.send, pause_send_detour as *const () as usize, &PAUSE_SEND, "widget messages"),
+        (p.route, pause_route_detour as *const () as usize, &PAUSE_ROUTE, "input routing"),
+    ];
+    for (f, hook, original, what) in hooks {
+        // SAFETY: this build's entry, checked by the detour; the title has not started.
+        if let Err(e) = unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+            tracing::warn!("hook: the pause menu's {what} at title+{:#x} not placed: {e}; no rows of ours", f.rva);
+            return;
+        }
+    }
+    larp_hle::pausemenu::install(larp_hle::pausemenu::Addresses {
+        text_vtables: p.text_vtables.map(|v| base + v),
+        focus_gained: base + p.focus_gained,
+        focus_lost: base + p.focus_lost,
+        press_a: base + p.press_a,
+    });
+}
+
+// [nvfix] The title's file lookup: the pause menu's layout swapped for ours (`larp_hle::pauselayout`),
+// and every file it opens by name, once each, to logs\files.log (`larp_hle::filelog`).
+static FILE_DEVICE: AtomicUsize = AtomicUsize::new(0);
+
+extern "system" fn file_device_detour(path: *const std::ffi::c_char, read_only: u32) -> *mut c_void {
+    // SAFETY: the title's path, before its device is looked up (and its file opened by it).
+    unsafe {
+        if larp_hle::pausemenu::on() {
+            larp_hle::pauselayout::swap(path);
+        }
+        larp_hle::filelog::opened(path);
+    }
+    // SAFETY: the original, same signature.
+    unsafe {
+        std::mem::transmute::<usize, extern "system" fn(*const std::ffi::c_char, u32) -> *mut c_void>(
+            FILE_DEVICE.load(Ordering::Acquire),
+        )(path, read_only)
+    }
+}
+
+/// [nvfix] Logs the files the title opens by name (`larp_hle::filelog`). Call before the title runs.
+pub fn file_log(blake3_hex: &str, base: usize) {
+    let Some(f) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.file_device) else {
+        return;
+    };
+    // SAFETY: this build's entry, checked by the detour; the title has not started.
+    match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, file_device_detour as *const () as usize, &FILE_DEVICE) } {
+        Ok(()) => tracing::info!("hook: the files the title opens go to logs\\files.log"),
+        Err(e) => tracing::warn!("hook: the title's file lookup at title+{:#x} not placed: {e}", f.rva),
+    }
+}

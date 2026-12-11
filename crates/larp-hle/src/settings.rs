@@ -23,7 +23,9 @@
 //! the menu (`larp_game::settings::Setting::at_launch`).
 
 mod file;
+mod look;
 mod menu;
+mod share;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -33,8 +35,8 @@ use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input,
-    input_with_keys,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad, input,
+    is_open, open_from_pause, pause_press,
 };
 
 /// An option's value: one of its choices, or `None`, the title's own (the
@@ -80,6 +82,30 @@ impl Opt {
                 When::Start("none of DLSS, FSR and XeSS is there, or no hook of the title's frame reset")
             }
             w => w,
+        }
+    }
+
+    /// Display text for the F10 overlay menu (localised, unlike [`Self::text`]).
+    fn display_text(&self, pick: Pick) -> String {
+        match pick {
+            Some(i) => display_choice(self.def.target, self.def.choices[i].text),
+            None if let Some(ours) = self.def.target.layer_default() => {
+                let default_word = larp_core::i18n::text("menu.value.default");
+                let ours_label = match self.def.target {
+                    Target::Upscaler | Target::FrameGenerator => {
+                        larp_core::i18n::text("menu.default.dlss_or_fsr").to_owned()
+                    }
+                    _ => display_choice(self.def.target, ours),
+                };
+                format!("{default_word} ({ours_label})")
+            }
+            None => {
+                let title_word = larp_core::i18n::text("menu.value.title");
+                match self.title {
+                    Some(v) => format!("{title_word} ({})", self.number(v)),
+                    None => title_word.to_owned(),
+                }
+            }
         }
     }
 
@@ -234,6 +260,16 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         },
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
+        Target::Language => {
+            let trimmed = text.trim();
+            if trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("system") {
+                Some(-1.0)
+            } else {
+                larp_core::i18n::language_tag(trimmed)
+                    .and_then(|tag| s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(tag)))
+                    .map(|c| c.value)
+            }
+        }
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -282,8 +318,43 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
+        Target::Language => {
+            const LANG_TAGS: [&str; 7] = ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW"];
+            let tag = match value {
+                Some(v) if v >= 0.0 => LANG_TAGS.get(v as usize).copied(),
+                _ => None,
+            };
+            larp_core::i18n::set_language(tag);
+        }
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
+}
+
+fn display_choice(target: Target, text: &str) -> String {
+    if target == Target::Language {
+        return larp_core::i18n::language_name(text).unwrap_or(text).to_owned();
+    }
+    let key = match text {
+        "off" => Some("menu.choice.off"),
+        "on" => Some("menu.choice.on"),
+        "low" => Some("menu.choice.low"),
+        "medium" => Some("menu.choice.medium"),
+        "high" => Some("menu.choice.high"),
+        "ultra" => Some("menu.choice.ultra"),
+        "native" => Some("menu.choice.native"),
+        "ultra quality" => Some("menu.choice.ultra_quality"),
+        "quality" => Some("menu.choice.quality"),
+        "balanced" => Some("menu.choice.balanced"),
+        "performance" => Some("menu.choice.performance"),
+        "ultra performance" => Some("menu.choice.ultra_performance"),
+        "boost" => Some("menu.choice.boost"),
+        "full" => Some("menu.choice.full"),
+        "1 level down" => Some("menu.choice.1_level_down"),
+        "2 levels down" => Some("menu.choice.2_levels_down"),
+        "auto" => Some("menu.choice.auto"),
+        _ => None,
+    };
+    key.map_or_else(|| text.to_owned(), |k| larp_core::i18n::text(k).to_owned())
 }
 
 /// How one of the layer's own options stands, where it can say: a line
@@ -302,6 +373,7 @@ fn ours_status(target: Target) -> String {
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::FirstPerson
+        | Target::Language
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::Field { .. }
@@ -314,6 +386,24 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
     let new = path.with_extension("ini.new");
     std::fs::write(&new, text)?;
     std::fs::rename(&new, path)
+}
+
+/// [nvfix] The menu's own file beside the settings file (`menu::value`), as LarpCity names it.
+fn menu_path(settings: &Path) -> PathBuf {
+    settings.with_file_name("menu_style.ini")
+}
+
+/// [nvfix] The menu's own file as key and value.
+fn menu_values(settings: &Path) -> std::collections::BTreeMap<String, String> {
+    let text = std::fs::read(menu_path(settings)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    text.trim_start_matches('\u{FEFF}')
+        .lines()
+        .filter_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            Some((k.trim().to_owned(), v.trim().to_owned()))
+        })
+        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+        .collect()
 }
 
 /// Reads the settings file at `path`, writing it with its defaults first
@@ -399,7 +489,9 @@ pub fn load(path: PathBuf) {
     }
     for o in &mut opts {
         o.running = o.wanted;
-        ours(o.def.target, o.written());
+        if o.def.target != Target::Language || o.written().is_some() {
+            ours(o.def.target, o.written());
+        }
     }
     let set: Vec<String> = opts
         .iter()
@@ -633,7 +725,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Hdr
             | Target::DrawScale
             | Target::CrowdDensity
-            | Target::TrafficDensity => None,
+            | Target::TrafficDensity
+            | Target::Language => None,
         }
     }
 }
@@ -668,7 +761,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Hdr
             | Target::DrawScale
             | Target::CrowdDensity
-            | Target::TrafficDensity => {}
+            | Target::TrafficDensity
+            | Target::Language => {}
         }
     }
 }
@@ -1193,26 +1287,18 @@ mod tests {
         });
         ours(def.target, Some(0.0));
 
-        let press = |action| {
-            assert!(input(action, true));
-            input(0, false);
-        };
-        press(TOGGLE);
-        press(CONFIRM);
-        press(RIGHT);
-        press(CONFIRM);
+        // [nvfix] Changed as the menu changes it (the menu's look decides the presses).
+        let change = |to| menu::change(state().as_mut().unwrap(), 0, to);
+        change(on);
         assert!(larp_gpu::rr::asked());
         assert_eq!(state().as_ref().unwrap().opts[0].running, on);
         assert!(std::fs::read_to_string(&path).unwrap().contains("ray_reconstruction = on"));
 
-        press(CONFIRM);
-        press(LEFT);
-        press(CONFIRM);
+        change(off);
         assert!(!larp_gpu::rr::asked());
         assert_eq!(state().as_ref().unwrap().opts[0].running, off);
         assert!(std::fs::read_to_string(&path).unwrap().contains("ray_reconstruction = off"));
 
-        press(TOGGLE);
         *state() = None;
         larp_gpu::rr::ask(None);
         std::fs::remove_file(path).unwrap();

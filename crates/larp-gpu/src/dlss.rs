@@ -318,7 +318,11 @@ pub fn answers() -> bool {
 /// `height`: each side the scale taken of the output's, to the nearest
 /// line of the title's grid ([`GRID`]) that is not past the output's.
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
-    let scale = f64::from(f32::from_bits(taken() as u32));
+    sized(f64::from(f32::from_bits(taken() as u32)), width, height)
+}
+
+/// [`render_size`] for a given scale.
+fn sized(scale: f64, width: i32, height: i32) -> (i32, i32) {
     let side = |output: i32| {
         let lines = (f64::from(output) * scale / f64::from(GRID) + 0.5).floor() as i32;
         lines.min(output / GRID).max(1) * GRID
@@ -739,7 +743,8 @@ pub fn prepare() -> Result<String, String> {
         )
     };
     // The model's folder, searched after the program's own.
-    let model = std::env::var("LARP_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
+    // [nvfix] Else the package's `bin\dlss`, beside the program (no `launch.ps1` set it).
+    let model = larp_core::launch::library_dir("LARP_DLSS_PATH", "dlss");
     // Kept for the run: NGX may look in the folder after init returns.
     let paths: &'static [*const u16] = Box::leak(
         model.as_deref().map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).into_iter().collect(),

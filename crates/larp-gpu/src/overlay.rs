@@ -104,7 +104,25 @@ const PLACES: [Place; 3] = [Place::Middle, Place::Corner, Place::Top];
 /// more at each show, over all places).
 struct Slot {
     shown: AtomicBool,
-    panel: Mutex<Option<(u64, Panel)>>,
+    panel: Mutex<Option<(u64, Content)>>,
+}
+
+/// [nvfix] A picture its owner paints for an output of `width` x `height`: its size and its
+/// pixels (RGBA in display values, rows top to bottom; the alpha is how much of the picture
+/// covers the frame), or none if it cannot be painted. From LarpCity's overlay (GPL-3.0-or-later).
+pub type Painter = std::sync::Arc<dyn Fn(u32, u32) -> Option<(u32, u32, Vec<[u8; 4]>)> + Send + Sync>;
+
+/// [nvfix] What a place shows: a panel of text, or a picture painted by its owner.
+#[derive(Clone)]
+enum Content {
+    Panel(Panel),
+    Painted(Painter),
+}
+
+impl From<Panel> for Content {
+    fn from(panel: Panel) -> Content {
+        Content::Panel(panel)
+    }
 }
 
 static SLOTS: [Slot; 3] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 3];
@@ -115,10 +133,10 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 static CHANGING: Mutex<()> = Mutex::new(());
 static NUMBER: AtomicU64 = AtomicU64::new(0);
 
-fn put(place: Place, panel: Panel) {
+fn put(place: Place, panel: impl Into<Content>) {
     let slot = &SLOTS[place as usize];
     let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
-    *slot.panel.lock().unwrap_or_else(|e| e.into_inner()) = Some((number, panel));
+    *slot.panel.lock().unwrap_or_else(|e| e.into_inner()) = Some((number, panel.into()));
     mark_shown(place);
 }
 
@@ -139,6 +157,13 @@ fn take_away(place: Place) {
 /// one shown there.
 pub fn show(panel: Panel) {
     put(Place::Middle, panel);
+}
+
+/// [nvfix] Shows the picture `painter` paints in the middle from the next present on, in
+/// place of what is shown there: painted for the output's size when it changes, and laid over
+/// the panel's background by its alpha, then copied as a panel is.
+pub fn show_painted(painter: Painter) {
+    put(Place::Middle, Content::Painted(painter));
 }
 
 /// Shows no panel in the middle from the next present on.
@@ -729,17 +754,47 @@ pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch:
 /// was drawn with (`look_of` gives it, or none if the panel does not fit),
 /// unless it is the one numbered `drawn`. Drawn outside the place's lock,
 /// which [`show`] takes.
-fn picture(place: Place, drawn: u64, look_of: impl FnOnce(&Panel) -> Option<Look>) -> Option<(u64, Picture, Look)> {
-    let (number, panel) = {
+fn picture(
+    place: Place,
+    drawn: u64,
+    (width, height): (u32, u32),
+    look_of: impl FnOnce(&Panel) -> Option<Look>,
+) -> Option<(u64, Picture, Option<Look>)> {
+    let (number, content) = {
         let panel = SLOTS[place as usize].panel.lock().unwrap_or_else(|e| e.into_inner());
-        let (number, panel) = panel.as_ref()?;
+        let (number, content) = panel.as_ref()?;
         if *number == drawn {
             return None;
         }
-        (*number, panel.clone())
+        (*number, content.clone())
     };
-    let look = look_of(&panel)?;
-    Some((number, raster(&panel, look), look))
+    match content {
+        Content::Panel(panel) => {
+            let look = look_of(&panel)?;
+            Some((number, raster(&panel, look), Some(look)))
+        }
+        Content::Painted(painter) => {
+            let (w, h, rgba) = painter(width, height)?;
+            Some((number, painted_picture(w.min(width), h.min(height), &rgba)?, None))
+        }
+    }
+}
+
+/// [nvfix] A painted picture of `width` x `height` RGBA pixels laid over the panel's background
+/// by its alpha.
+fn painted_picture(width: u32, height: u32, rgba: &[[u8; 4]]) -> Option<Picture> {
+    if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) {
+        return None;
+    }
+    let under = palette().bg;
+    let pixels = rgba
+        .iter()
+        .map(|&[r, g, b, a]| {
+            let over = |c: u8, u: u8| ((u32::from(c) * u32::from(a) + u32::from(u) * (255 - u32::from(a))) / 255) as u8;
+            [over(r, under[0]), over(g, under[1]), over(b, under[2])]
+        })
+        .collect();
+    Some(Picture { width, height, pixels })
 }
 
 pub(crate) use copy::record;
@@ -890,8 +945,11 @@ mod copy {
             }
             Place::Corner | Place::Top => corner_look(panel, width, height),
         };
-        if let Some((number, picture, look)) = picture(place, d.number, look_of) {
-            let inset = if place == Place::Middle { 0 } else { look.px(CORNER_INSET) };
+        if let Some((number, picture, look)) = picture(place, d.number, (width, height), look_of) {
+            let inset = match look {
+                Some(look) if place != Place::Middle => look.px(CORNER_INSET),
+                _ => 0,
+            };
             d.panel = Some(prepare(host, &picture, format, texel, inset)?);
             d.number = number;
         }

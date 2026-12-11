@@ -14316,6 +14316,12 @@ impl Meter {
             // SAFETY: a window handle and a buffer of that length.
             let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
             buffer.truncate(n.max(0) as usize);
+            // [nvfix] The program's name, not the title's own ("Americas", its code name).
+            if String::from_utf16_lossy(&buffer).trim().eq_ignore_ascii_case("americas") {
+                buffer = WINDOW_NAME.encode_utf16().collect();
+                // The title's own window: the player's icon on it too.
+                own_title_icon(hwnd);
+            }
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
@@ -14363,6 +14369,7 @@ impl Host {
         frame: u64,
     ) -> Option<bool> {
         let _zone = larp_tracy::zone!("present: copy and Present");
+        PRESENTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let texture = &shown.texture;
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
@@ -14468,7 +14475,8 @@ impl Host {
         }
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
-        let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
+        // [nvfix] A screenshot asked for is of this frame: read back at once too.
+        let read_now = crate::capture::shot_begins(frame) || crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         let xefg = crate::xefg::presents();
         if !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now) {
@@ -15399,6 +15407,14 @@ pub fn window_input(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lp
     WINDOW_INPUT.get().and_then(|f| f(hwnd, message, wparam, lparam))
 }
 
+/// [nvfix] The pictures presented to it so far.
+static PRESENTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [nvfix] How many pictures have been presented to the title's window.
+pub fn frames_presented() -> u64 {
+    PRESENTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A window of the given client size, owned by its own message thread.
 fn window(width: u32, height: u32) -> windows::core::Result<HWND> {
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -16016,8 +16032,85 @@ fn fit_borderless(hwnd: HWND) -> Option<Fit> {
     }
 }
 
+/// [nvfix] The name the title's window shows (before the frame rate's numbers).
+const WINDOW_NAME: &str = "VIctoryLarp2077";
+
+/// [nvfix] The player's icon on a window the title made ([`window_icons`]), as its class's icons:
+/// no message is sent to the window. Done once the title draws (with the caption's first text,
+/// which also names the window [`WINDOW_NAME`]): earlier, while the swap chain was being made, the
+/// title stopped answering and its watchdog ended it.
+fn own_title_icon(hwnd: HWND) {
+    // On a thread of its own: changing a class's icon waits for the window's thread (it redraws
+    // the frame), and the window's thread may be waiting for the thread that presents, which
+    // calls this. Called there, the two waited for each other until the title's watchdog ended it.
+    let at = hwnd.0 as usize;
+    let _ = std::thread::Builder::new().name("larp-window-icon".into()).spawn(move || {
+        let hwnd = HWND(at as *mut _);
+        let (big, small) = window_icons();
+        // SAFETY: a window of this process; its class's icons are swapped for ours, which stay
+        // loaded for the run.
+        unsafe {
+            if let Some(big) = big {
+                SetClassLongPtrW(hwnd, GCLP_HICON, big.0 as isize);
+            }
+            if let Some(small) = small {
+                SetClassLongPtrW(hwnd, GCLP_HICONSM, small.0 as isize);
+            }
+        }
+    });
+}
+
+/// [nvfix] The `.ico` file the window and its taskbar button show, if there is one: the player's own
+/// (`xbs_logo_480.ico` beside the title's executable, set by `larp run`; `LARP_WINDOW_ICON` names
+/// another). Nothing of the title's is in this repository; without the file Windows' default stays.
+static WINDOW_ICON: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// [nvfix] Asks for the icon at `path` on the window made later (see [`WINDOW_ICON`]). The first
+/// call wins; `LARP_WINDOW_ICON` wins over it.
+pub fn set_window_icon(path: std::path::PathBuf) {
+    let path = std::env::var_os("LARP_WINDOW_ICON").filter(|p| !p.is_empty()).map_or(path, std::path::PathBuf::from);
+    let _ = WINDOW_ICON.set(path);
+}
+
+/// [nvfix] The large and small icons of [`WINDOW_ICON`], in the sizes Windows asks for here; `None`
+/// where the file is missing or not an icon.
+fn window_icons() -> (Option<HICON>, Option<HICON>) {
+    use std::os::windows::ffi::OsStrExt;
+    let Some(path) = WINDOW_ICON.get().filter(|p| p.is_file()) else {
+        match WINDOW_ICON.get() {
+            Some(path) => tracing::info!(path = %path.display(), "window icon: no such file, the program's own icon stays"),
+            None => tracing::info!("window icon: none asked for, the program's own icon stays"),
+        }
+        return (None, None);
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let load = |metric_x, metric_y| {
+        // SAFETY: a terminated path; a shared-nothing icon loaded from the file.
+        unsafe {
+            LoadImageW(
+                None,
+                PCWSTR(wide.as_ptr()),
+                IMAGE_ICON,
+                GetSystemMetrics(metric_x),
+                GetSystemMetrics(metric_y),
+                LR_LOADFROMFILE,
+            )
+        }
+        .ok()
+        .map(|h| HICON(h.0))
+    };
+    let large = load(SM_CXICON, SM_CYICON);
+    let small = load(SM_CXSMICON, SM_CYSMICON);
+    match large {
+        Some(_) => tracing::info!(path = %path.display(), "window icon: taken from the file"),
+        None => tracing::warn!(path = %path.display(), "window icon: the file is not an icon Windows reads"),
+    }
+    (large, small)
+}
+
 fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
     const CLASS: PCWSTR = w!("larp");
+    let (icon, small_icon) = window_icons();
     // SAFETY: registers our class once and creates a window of it.
     unsafe {
         let instance = GetModuleHandleW(None)?;
@@ -16027,6 +16120,8 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             hInstance: instance.into(),
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hIcon: icon.unwrap_or_default(),
+            hIconSm: small_icon.unwrap_or_default(),
             ..Default::default()
         };
         RegisterClassExW(&class);

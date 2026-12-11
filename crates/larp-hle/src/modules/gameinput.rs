@@ -33,6 +33,7 @@ use crate::{HleExport, HleModule};
 
 pub(crate) mod menumouse;
 pub mod mnk;
+mod modlist;
 pub mod playstation;
 mod haptics;
 mod ps5_trigger;
@@ -76,6 +77,35 @@ const LEFT_SHOULDER: u32 = 0x400;
 const RIGHT_SHOULDER: u32 = 0x800;
 const LEFT_STICK: u32 = 0x1000;
 const RIGHT_STICK: u32 = 0x2000;
+/// [nvfix] The PS button: the host's only (it opens the settings menu, as F10 does), never
+/// given to the title, whose pad has no such button ([`menu_input`] takes it off).
+const GUIDE: u32 = 0x8000_0000;
+/// [nvfix] A PlayStation pad's Create button: the host's only, never given to the title (its map
+/// is the touchpad's press, View). Tapped, it switches the first-person view; held with Options, or
+/// with both bumpers, it is View in the menu's chords ([`menu_input`]).
+const CREATE: u32 = 0x4000_0000;
+
+/// [nvfix] Whether a pad was used after the mouse and keyboard: the cursor is hidden over the
+/// window then (`lifecycle`'s WM_SETCURSOR), not left as Windows' starting one.
+static PAD_IN_USE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [nvfix] See [`PAD_IN_USE`].
+pub fn pad_in_use() -> bool {
+    PAD_IN_USE.load(Ordering::Relaxed)
+}
+
+/// [nvfix] The mouse moved or a key was pressed: the cursor shows again.
+pub fn mouse_or_keys_used() {
+    PAD_IN_USE.store(false, Ordering::Relaxed);
+}
+
+/// [nvfix] A pad's button was pressed: the cursor goes (asked of the window at once).
+fn pad_used() {
+    if !PAD_IN_USE.swap(true, Ordering::Relaxed) {
+        mnk::refresh_cursor();
+    }
+}
+
 
 /// Host pad slots: what the host's source lists, joined into [`PAD`].
 const PADS: usize = 4;
@@ -419,13 +449,174 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
+/// [nvfix] Whether Create was tapped: true at the poll it is let go, unless one of the menu's chords
+/// joined it while it was held (`chord`). Taken at the release, so that Create + Options opens the
+/// menu without switching the view first.
+fn create_tap(held: bool, chord: bool) -> bool {
+    static DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static CHORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // [nvfix] Held this long alone, Create takes a screenshot instead (as on the console).
+    const HOLD_FOR_SHOT: std::time::Duration = std::time::Duration::from_millis(700);
+    static SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut since = SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    if held {
+        if !DOWN.swap(true, Ordering::Relaxed) {
+            CHORDED.store(false, Ordering::Relaxed);
+            *since = Some(std::time::Instant::now());
+        }
+        if chord {
+            CHORDED.store(true, Ordering::Relaxed);
+        }
+        if !CHORDED.load(Ordering::Relaxed) && since.is_some_and(|t| t.elapsed() >= HOLD_FOR_SHOT) {
+            // Taken: the release does not switch the view.
+            CHORDED.store(true, Ordering::Relaxed);
+            larp_gpu::capture::screenshot();
+        }
+        false
+    } else {
+        DOWN.swap(false, Ordering::Relaxed) && !CHORDED.load(Ordering::Relaxed)
+    }
+}
+
+/// [nvfix] Whether the PS (guide) button was tapped: true at the poll it is let go, unless it was
+/// held for [`GUIDE_HOLD`] first. Held that long, it is the Xbox Guide button for the mods that
+/// read XInput ([`xinput_buttons`]: an achievements list opens on it) until it is let go.
+fn guide_tap(held: bool) -> bool {
+    use std::sync::atomic::AtomicBool;
+    static DOWN: AtomicBool = AtomicBool::new(false);
+    static SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut since = SINCE.lock().unwrap_or_else(PoisonError::into_inner);
+    if held {
+        if !DOWN.swap(true, Ordering::Relaxed) {
+            *since = Some(Instant::now());
+        }
+        if since.is_some_and(|t| t.elapsed() >= GUIDE_HOLD) {
+            GUIDE_LONG.store(true, Ordering::Relaxed);
+        }
+        false
+    } else {
+        let tapped = DOWN.swap(false, Ordering::Relaxed) && !GUIDE_LONG.load(Ordering::Relaxed);
+        GUIDE_LONG.store(false, Ordering::Relaxed);
+        *since = None;
+        tapped
+    }
+}
+
+/// [nvfix] How long the PS button is held before it is the Guide button (not the menu's).
+const GUIDE_HOLD: Duration = Duration::from_millis(500);
+/// [nvfix] The PS button has been held for [`GUIDE_HOLD`] and is not let go yet.
+static GUIDE_LONG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// [nvfix] The first host pad's buttons at the last poll, as XInput's `wButtons`, with 1 << 16
+/// set when a pad is there (0: none).
+static XINPUT_BUTTONS: AtomicU32 = AtomicU32::new(0);
+
+/// [nvfix] The first host pad, as an XInput pad's buttons (`XINPUT_GAMEPAD`'s `wButtons`), for the
+/// mods that read XInput while the pad is one XInput does not see (a DualSense): the Guide bit is
+/// the PS button held for half a second. `None` with no pad.
+pub fn xinput_buttons() -> Option<u16> {
+    let v = XINPUT_BUTTONS.load(Ordering::Relaxed);
+    (v & 1 << 16 != 0).then_some(v as u16)
+}
+
+/// [nvfix] When (ms since [`EPOCH`], +1; 0 for none) the mods were last asked to close their overlays: a
+/// press of B closes one a mod has open (Meritline's achievements), and is nothing to one that has none.
+static CLOSE_UNTIL: AtomicU64 = AtomicU64::new(0);
+static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
+/// [nvfix] The close is presses of B, each this long with as long between: a mod that misses
+/// one (polling slowly, or taking B only as a new press) has the next.
+const CLOSE_PRESS: Duration = Duration::from_millis(150);
+/// [nvfix] How long presses go on while the mod's log still says its list is open.
+const CLOSE_FOR: Duration = Duration::from_millis(2400);
+
+/// [nvfix] Closes the overlays mods have open (by presses of B in their XInput, never given to
+/// the title): the settings menu (F10), the performance panel (F9), the title's pause menu
+/// (Options) or its map (the touchpad, View) is opening. With the mod's log (`modlist`) the
+/// presses go on until it says its list closed, and none are sent to a closed one; without it,
+/// two presses.
+pub fn close_mod_overlays() {
+    if modlist::state() == modlist::State::Closed {
+        return;
+    }
+    // +1: 0 is "none asked".
+    CLOSE_UNTIL.store(EPOCH.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
+}
+
+/// [nvfix] Whether the mods' XInput shows B held now ([`close_mod_overlays`]): every other
+/// [`CLOSE_PRESS`] span from the request, until the list closed ([`CLOSE_FOR`] at most), or
+/// the first two presses where the mod's state is not known.
+pub fn xinput_close_press() -> bool {
+    let from = CLOSE_UNTIL.load(Ordering::Relaxed);
+    if from == 0 {
+        return false;
+    }
+    let since = (EPOCH.elapsed().as_millis() as u64 + 1).saturating_sub(from);
+    let span = CLOSE_PRESS.as_millis() as u64;
+    let longest = match modlist::state() {
+        modlist::State::Closed => 0,
+        modlist::State::Open => CLOSE_FOR.as_millis() as u64,
+        modlist::State::Unknown => 3 * span,
+    };
+    if since >= longest {
+        CLOSE_UNTIL.store(0, Ordering::Relaxed);
+        return false;
+    }
+    (since / span) % 2 == 0
+}
+
+/// [nvfix] Whether the PS button has been held long enough to be Guide ([`GUIDE_HOLD`]).
+pub fn guide_held_long() -> bool {
+    GUIDE_LONG.load(Ordering::Relaxed)
+}
+
+/// [nvfix] Our pad's buttons as XInput's (`wButtons`); Guide from [`GUIDE_LONG`].
+fn as_xinput(buttons: u32, guide_long: bool) -> u16 {
+    const MAP: [(u32, u16); 14] = [
+        (UP, 0x0001),
+        (DOWN, 0x0002),
+        (LEFT, 0x0004),
+        (RIGHT, 0x0008),
+        (MENU, 0x0010),
+        (VIEW, 0x0020),
+        (LEFT_STICK, 0x0040),
+        (RIGHT_STICK, 0x0080),
+        (LEFT_SHOULDER, 0x0100),
+        (RIGHT_SHOULDER, 0x0200),
+        (A, 0x1000),
+        (B, 0x2000),
+        (X, 0x4000),
+        (Y, 0x8000),
+    ];
+    let mut w = MAP.iter().filter(|(ours, _)| buttons & ours != 0).fold(0, |w, (_, x)| w | x);
+    if guide_long {
+        w |= 0x0400;
+    }
+    w
+}
+
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads (joined) and keyboard. While the menu takes the
 /// input the title gets a pad at rest and no keys.
-fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
+fn menu_input(mut pad: PadState, mut keys: Vec<KeyState>, any_pad: bool) -> (PadState, Vec<KeyState>) {
     use crate::settings as menu;
-    // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down.
-    const KEYS: [(u8, u32); 11] = [
+    // [nvfix] The PS button opens and closes the menu, as F10 does; the title never sees it.
+    // A PlayStation pad's Create is the host's too (`CREATE`): the chords below take it as View,
+    // and tapped alone it switches the first-person view (F7). Both are taken off here, before the
+    // title, whose map is the touchpad's press (View).
+    let guide = pad.buttons & GUIDE != 0;
+    let create = pad.buttons & CREATE != 0;
+    let mut seen = pad.buttons & !(GUIDE | CREATE);
+    let mut create_chord = false;
+    if create {
+        seen |= VIEW;
+        // Options or both bumpers with it make it one of the menu's chords, not a tap.
+        const BUMPERS: u32 = LEFT_SHOULDER | RIGHT_SHOULDER;
+        create_chord = pad.buttons & MENU != 0 || pad.buttons & BUMPERS == BUMPERS;
+    }
+    let first = pad.buttons;
+    pad.buttons &= !(GUIDE | CREATE);
+    // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down; [nvfix] Q and E
+    // (the new look's tabs), Space and F (back to the default: the row, the tab).
+    const KEYS: [(u8, u32); 15] = [
         (0x79, menu::TOGGLE),
         (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),
@@ -437,8 +628,12 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
         (0x09, menu::NEXT_PAGE),
         (0x21, menu::PREV_PAGE),
         (0x22, menu::NEXT_PAGE),
+        (0x51, menu::PREV_PAGE),
+        (0x45, menu::NEXT_PAGE),
+        (0x20, menu::RESET),
+        (0x46, menu::RESET_ALL),
     ];
-    const BUTTONS: [(u32, u32); 8] = [
+    const BUTTONS: [(u32, u32); 10] = [
         (UP, menu::UP),
         (DOWN, menu::DOWN),
         (LEFT, menu::LEFT),
@@ -447,11 +642,40 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
         (B, menu::BACK),
         (LEFT_SHOULDER, menu::PREV_PAGE),
         (RIGHT_SHOULDER, menu::NEXT_PAGE),
+        (X, menu::RESET),
+        (Y, menu::RESET_ALL),
     ];
     let mut held = KEYS
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
+    // [nvfix] Tapped, the PS button opens and closes the menu (at its release); held, it is the
+    // Guide button of the mods that read XInput.
+    if guide_tap(guide) {
+        held |= menu::TOGGLE;
+    }
+    let guide_long = GUIDE_LONG.load(Ordering::Relaxed);
+    // [nvfix] Options (the title's pause menu) or the touchpad's press (View: its map) pressed,
+    // not in a chord with Create: it opens over a mod's overlay, which closes.
+    {
+        static PRESSED: AtomicU32 = AtomicU32::new(0);
+        let now = if first & CREATE == 0 { first & (MENU | VIEW) } else { 0 };
+        let before = PRESSED.swap(now, Ordering::Relaxed);
+        if now & !before != 0 {
+            close_mod_overlays();
+        }
+    }
+    XINPUT_BUTTONS.store(if any_pad { 1 << 16 | u32::from(as_xinput(first, guide_long)) } else { 0 }, Ordering::Relaxed);
+    if create_tap(create, create_chord) {
+        held |= menu::FIRST_PERSON;
+    }
+    // Controller toggle for the F10 settings menu: View + Menu (Back+Start / Create+Options) or
+    // LB + RB + View.
+    const CHORD_VIEW_MENU: u32 = VIEW | MENU;
+    const CHORD_BUMPERS_VIEW: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
+    if (seen & CHORD_VIEW_MENU) == CHORD_VIEW_MENU || (seen & CHORD_BUMPERS_VIEW) == CHORD_BUMPERS_VIEW {
+        held |= menu::TOGGLE;
+    }
     held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
     // The left stick as a d-pad.
     for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
@@ -459,12 +683,51 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
             held |= action;
         }
     }
-    let anything = !keys.is_empty() || pad.pressed();
-    let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
-    let taken = menu::input_with_keys(held, anything, &raw_vks);
+    // [nvfix] PrtScn takes a screenshot (`larp_gpu::capture::screenshot`), at the press.
+    {
+        static PRINT_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        const VK_SNAPSHOT: u8 = 0x2C;
+        let print = keys.iter().any(|k| k.virtual_key == VK_SNAPSHOT);
+        if !PRINT_HELD.swap(print, Ordering::Relaxed) && print {
+            larp_gpu::capture::screenshot();
+        }
+    }
+    let pad_pressed = pad.pressed() || guide || create;
+    let anything = !keys.is_empty() || pad_pressed;
+    if pad_pressed && keys.is_empty() {
+        pad_used();
+    } else if !keys.is_empty() {
+        mouse_or_keys_used();
+    }
+    if anything {
+        // [nvfix] The new look shows the pad's buttons or the keys, by what was used last.
+        let playstation = last_input() == Some(LastInput::PlayStationPad);
+        menu::from_pad(pad_pressed && keys.is_empty(), playstation);
+    }
+    let taken = menu::input(held, anything);
+    // [nvfix] The settings menu opening closes a mod's overlay.
+    {
+        static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let open = menu::is_open();
+        if !OPEN.swap(open, Ordering::Relaxed) && open {
+            close_mod_overlays();
+        }
+    }
     keys.retain(|key| key.virtual_key != 0x76);
     mnk::MENU_OPEN.store(taken, Ordering::Relaxed);
-    if taken { (PadState::default(), Vec::new()) } else { (pad, keys) }
+    if taken {
+        // [nvfix] The new look just opened in play: the title sees its pause button (Options, or
+        // Esc with no pad), so its pause menu is up when ours closes.
+        if menu::pause_press() {
+            if any_pad {
+                return (PadState { buttons: MENU, ..PadState::default() }, Vec::new());
+            }
+            return (PadState::default(), vec![KeyState { scan_code: 0x01, virtual_key: 0x1B, ..Default::default() }]);
+        }
+        (PadState::default(), Vec::new())
+    } else {
+        (pad, keys)
+    }
 }
 
 /// While the layer makes the title's pipelines the title gets a pad at
@@ -829,7 +1092,11 @@ impl Hub {
         if let Some(ps) = hid_ps_pad {
             host_pad = with_keys(host_pad, &ps);
         }
-        let (pad, keys) = held_at_menu(menu_input(host_pad, perf_key(keys)));
+        // `LARP_TRAINER=1`: publish host pad buttons to Z-ROX's shared page and hold menu buttons while open.
+        let held_by_trainer = menu_share::exchange(host_pad.buttons & !(GUIDE | CREATE));
+        host_pad.buttons &= !held_by_trainer;
+        let any_pad = pads.iter().any(Option::is_some) || hid_ps_pad.is_some();
+        let (pad, keys) = held_at_menu(menu_input(host_pad, perf_key(keys), any_pad));
         let events = self.state().poll(&self.devices, pad, keys);
         stats::polled();
         self.deliver(events);
@@ -1791,5 +2058,165 @@ mod extended_scan_tests {
         ] {
             assert_eq!(extended_scan_code(vk, raw), raw, "vk {vk:#x}");
         }
+    }
+}
+
+/// `LARP_TRAINER=1` (off by default): a page shared with a mod menu running inside the title
+/// (the Z-ROX trainer). We publish the host pads' buttons there, and while the menu says it is
+/// open, the buttons that drive it (D-pad, A, B, LB, RB) are held back from the title, so they
+/// move the menu and not the game. The menu writes a heartbeat; one that stops (the menu gone)
+/// ends the hold within a second. Without the switch no page is mapped and nothing changes.
+///
+/// Ported from Darner / Zettrox's `cgbj-controller-hold.patch` (Z-ROX), GPL-3.0.
+mod menu_share {
+    use super::{A, B, DOWN, LEFT, LEFT_SHOULDER, RIGHT, RIGHT_SHOULDER, UP};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// "ZROX" in the address, 64 KiB aligned; the menu looks for the page here.
+    pub const ADDRESS: usize = 0x5A52_4F58_0000;
+    const MAGIC: u32 = 0x5A52_4F58;
+    const MENU_BUTTONS: u32 = UP | DOWN | LEFT | RIGHT | A | B | LEFT_SHOULDER | RIGHT_SHOULDER;
+
+    #[repr(C)]
+    struct Page {
+        magic: AtomicU32,
+        version: AtomicU32,
+        buttons: AtomicU32,
+        menu_open: AtomicU32,
+        heartbeat: AtomicU32,
+    }
+
+    static PAGE: LazyLock<Option<&'static Page>> =
+        LazyLock::new(|| if super::super::trainer() { map() } else { None });
+    static BEAT: Mutex<(u32, Option<Instant>)> = Mutex::new((0, None));
+
+    #[cfg(windows)]
+    fn map() -> Option<&'static Page> {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        // SAFETY: a fresh committed page at a fixed address, or null if it is taken.
+        let at = unsafe { VirtualAlloc(ADDRESS as *const _, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        if at as usize != ADDRESS {
+            tracing::info!("trainer menu page not mapped (address taken)");
+            return None;
+        }
+        // SAFETY: committed, zeroed, ours for the process' life; only atomics live there.
+        let page = unsafe { &*(at as *const Page) };
+        page.version.store(1, Ordering::Relaxed);
+        page.magic.store(MAGIC, Ordering::Release);
+        tracing::info!("trainer menu page mapped (LARP_TRAINER=1)");
+        Some(page)
+    }
+
+    #[cfg(not(windows))]
+    fn map() -> Option<&'static Page> {
+        None
+    }
+
+    /// Publishes the host pads' `buttons`; returns the buttons to hold back from the title.
+    pub fn exchange(buttons: u32) -> u32 {
+        let Some(page) = *PAGE else { return 0 };
+        page.buttons.store(buttons, Ordering::Release);
+        if page.menu_open.load(Ordering::Acquire) != 1 {
+            return 0;
+        }
+        let beat = page.heartbeat.load(Ordering::Acquire);
+        let mut last = BEAT.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if last.0 != beat || last.1.is_none() {
+            *last = (beat, Some(now));
+        }
+        if last.1.is_some_and(|t| now.duration_since(t) > Duration::from_secs(1)) {
+            return 0;
+        }
+        MENU_BUTTONS
+    }
+}
+
+#[cfg(test)]
+mod create_tests {
+    use super::create_tap;
+
+    /// One test, in order: [`create_tap`] keeps its state in statics.
+    #[test]
+    fn create_alone_taps_at_release_and_a_chord_does_not() {
+        // A tap: nothing while held, the switch when let go, nothing after.
+        assert!(!create_tap(true, false));
+        assert!(!create_tap(true, false));
+        assert!(create_tap(false, false));
+        assert!(!create_tap(false, false));
+        // Create + Options: the menu's chord, no switch when let go, even if Options goes first.
+        assert!(!create_tap(true, false));
+        assert!(!create_tap(true, true));
+        assert!(!create_tap(true, false));
+        assert!(!create_tap(false, false));
+        // The next tap switches again.
+        assert!(!create_tap(true, false));
+        assert!(create_tap(false, false));
+    }
+}
+
+#[cfg(test)]
+mod guide_tests {
+    use super::*;
+
+    /// [nvfix] Our buttons as XInput's; Guide only after the hold.
+    #[test]
+    fn pad_buttons_are_xinputs() {
+        assert_eq!(as_xinput(A | B | UP | LEFT_SHOULDER | MENU | VIEW, false), 0x1000 | 0x2000 | 0x0001 | 0x0100 | 0x0010 | 0x0020);
+        assert_eq!(as_xinput(0, true), 0x0400);
+        assert_eq!(as_xinput(GUIDE | CREATE, false), 0, "the host's own buttons are not XInput's");
+    }
+
+    /// One test, in order: [`guide_tap`] keeps its state in statics. A tap is the menu's (at the
+    /// release); held for half a second, the button is Guide until let go, and no tap.
+    #[test]
+    fn a_tap_is_the_menus_and_a_hold_is_guide() {
+        assert!(!guide_tap(true));
+        assert!(!GUIDE_LONG.load(Ordering::Relaxed));
+        assert!(guide_tap(false), "a quick tap opens the menu at its release");
+        assert!(!guide_tap(false));
+        assert!(!guide_tap(true));
+        std::thread::sleep(GUIDE_HOLD + Duration::from_millis(50));
+        assert!(!guide_tap(true));
+        assert!(GUIDE_LONG.load(Ordering::Relaxed), "held: Guide");
+        assert!(!guide_tap(false), "a hold does not open the menu");
+        assert!(!GUIDE_LONG.load(Ordering::Relaxed));
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+
+    /// [nvfix] Asked to close the mods' overlays, their XInput shows B for a moment, then not.
+    #[test]
+    fn closing_presses_b_until_the_mod_says_closed() {
+        let step = CLOSE_PRESS + Duration::from_millis(40);
+        // Unknown (no mod log): two presses, then nothing.
+        modlist::set_for_test(modlist::State::Unknown);
+        close_mod_overlays();
+        assert!(xinput_close_press(), "pressed");
+        std::thread::sleep(step);
+        assert!(!xinput_close_press(), "let go between");
+        std::thread::sleep(CLOSE_PRESS);
+        assert!(xinput_close_press(), "pressed again");
+        std::thread::sleep(CLOSE_PRESS);
+        assert!(!xinput_close_press(), "let go");
+        // Open: pressed again and again until the log says closed.
+        modlist::set_for_test(modlist::State::Open);
+        close_mod_overlays();
+        for n in 0..3 {
+            assert!(xinput_close_press(), "press {n}");
+            std::thread::sleep(step);
+            assert!(!xinput_close_press(), "let go {n}");
+            std::thread::sleep(CLOSE_PRESS - Duration::from_millis(40) + Duration::from_millis(10));
+        }
+        modlist::set_for_test(modlist::State::Closed);
+        assert!(!xinput_close_press(), "closed: no more presses");
+        // Closed: nothing is sent.
+        close_mod_overlays();
+        assert!(!xinput_close_press(), "nothing to close");
     }
 }

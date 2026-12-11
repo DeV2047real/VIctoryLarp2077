@@ -20,18 +20,50 @@ use std::process::Command;
 const PROGRAM: &str = "victorylarp2077.exe";
 const TITLE: &str = "game_scarlett_master.exe";
 
-/// The arguments after `play` when this start asks for it: `play ...`, or nothing at all when the
-/// program is named `victory.exe` (a double click).
+/// What a start through the package asks for.
+pub enum Request {
+    /// `play ...`, or a bare start of `victory.exe` (a double click): the package's `launch.ps1`
+    /// starts the game in `bin\victorylarp2077.exe` and this waits for it.
+    Play(Vec<OsString>),
+    /// [nvfix] `run <title> --execute` from a build folder (VI Launcher, Americas Launcher):
+    /// `launch.ps1` sets the run up and hands its arguments and environment back
+    /// ([`prepare_here`]), and the game runs in this program, so the launcher that started it
+    /// sees the game's window as its program's (VI Launcher's splash fades on that).
+    Here(Vec<OsString>),
+}
+
+/// The environment variable that has the package's program hand its run back to the program
+/// that started `launch.ps1` (a file to write it to), instead of starting the game. Not
+/// `LARP_`: `launch.ps1` clears those.
+const HANDOFF: &str = "VLARP_HANDOFF";
+
+/// Whether a start asks only for help or a version (a launcher reading `play --help` or
+/// `run --help`): never a start of the game.
+fn asks_for_help(args: &[OsString]) -> bool {
+    args.iter()
+        .take_while(|a| *a != "--")
+        .any(|a| ["--help", "-h", "--version", "-V", "help"].iter().any(|h| a == h))
+}
+
+/// What this start asks of the package, if anything: see [`Request`].
 ///
-/// Also `run <title> --execute` from a program that is not in a package (a build's
-/// `target\release`, as Americas Launcher starts it): without the package's files beside it the
-/// title cannot start, so it goes through the package as `play` does, `--console series-s` kept.
-pub fn requested() -> Option<Vec<OsString>> {
+/// `run <title> --execute` from a program that is not in a package (a build's `target\release`):
+/// without the package's files beside it the title cannot start, so the package sets it up, as
+/// `play` does, `--console series-s` kept.
+pub fn requested() -> Option<Request> {
     let mut args = std::env::args_os().skip(1);
     match args.next() {
-        Some(first) if first == "play" => Some(args.collect()),
+        Some(first) if first == "play" => {
+            let rest: Vec<OsString> = args.collect();
+            // [nvfix] VI Launcher asks `play --help` before the first Play of a session: that
+            // started the whole game, which it waited out before its own start (a second game).
+            (!asks_for_help(&rest)).then_some(Request::Play(rest))
+        }
         Some(first) if first == "run" => {
             let rest: Vec<OsString> = args.collect();
+            if asks_for_help(&rest) {
+                return None;
+            }
             let before_title_args = rest.iter().take_while(|a| *a != "--");
             let execute = before_title_args.clone().any(|a| a == "--execute");
             if !execute || in_package() {
@@ -51,23 +83,31 @@ pub fn requested() -> Option<Vec<OsString>> {
                     play.push(a.clone());
                 }
             }
-            Some(play)
+            Some(Request::Here(play))
         }
-        None if own_stem().is_some_and(|s| s.eq_ignore_ascii_case("victory")) => Some(Vec::new()),
+        None if own_stem().is_some_and(|s| s.eq_ignore_ascii_case("victory")) => Some(Request::Play(Vec::new())),
         _ => None,
     }
 }
 
-/// Whether this program runs from a package (its replacement shaders beside it, or named by
-/// `LARP_SHADER_REPLACE`): then `run` is left as it is.
+/// Whether this run was set up already, so `run` is left as it is: the package's `launch.ps1`
+/// started it (it always sets `LARP_CACHE_DIR`), it runs the game here after one
+/// (`LARP_PROGRAM_DIR`), a launcher named the replacement shaders (`LARP_SHADER_REPLACE`), or it
+/// is the package's own program (`%LOCALAPPDATA%\larp\bin`).
+///
+/// [nvfix] A copy of the package elsewhere is not enough: VI Launcher, given the release link,
+/// unpacks the zip into its own folder and starts that `bin\victorylarp2077.exe` with `run`.
+/// Taken as set up, that run had no `launch.ps1`: no `options.ini` (XeSS frame generation and
+/// the rest), no DLSS or FSR folders, so no upscaler and no frame generation at all.
 fn in_package() -> bool {
-    if std::env::var_os("LARP_SHADER_REPLACE").is_some_and(|v| !v.is_empty()) {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if set(larp_core::launch::PROGRAM_DIR) || set("LARP_SHADER_REPLACE") || set("LARP_CACHE_DIR") {
         return true;
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("shader-replace").is_dir()))
-        .unwrap_or(false)
+    let (Ok(me), Ok(home)) = (std::env::current_exe(), home()) else {
+        return false;
+    };
+    me.parent().is_some_and(|dir| same_file(dir, &home.join("bin")))
 }
 
 fn own_stem() -> Option<String> {
@@ -87,6 +127,189 @@ pub fn run(args: &[OsString]) -> i32 {
 }
 
 fn start(args: &[OsString]) -> anyhow::Result<i32> {
+    use anyhow::Context;
+
+    let (_, mut ps) = package_launch(args)?;
+    // Stopping this program (a launcher's Stop button) also ends the game it started.
+    #[cfg(windows)]
+    kill_children_with_me();
+
+    let status = ps.status().context("starting powershell.exe for bin\\launch.ps1")?;
+    Ok(status.code().unwrap_or(1))
+}
+
+/// [nvfix] [`Request::Here`]: runs the package's `launch.ps1` (`options.ini`, the game's folder,
+/// XeSS, `system.log`), whose start of `bin\victorylarp2077.exe` writes its arguments, folder and
+/// environment to a file and ends ([`hand_back`]). This process takes them, writes the game's
+/// output to the package's `logs\play.log` as `launch.ps1` does, and returns the command line to
+/// run the game with here.
+pub fn prepare_here(args: &[OsString]) -> anyhow::Result<Vec<OsString>> {
+    use anyhow::{Context, bail};
+
+    let (home, mut ps) = package_launch(args)?;
+    let file = std::env::temp_dir().join(format!("victorylarp-handoff-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    ps.env(HANDOFF, &file);
+    let status = ps.status().context("starting powershell.exe for bin\\launch.ps1")?;
+    let text = std::fs::read_to_string(&file);
+    let _ = std::fs::remove_file(&file);
+    let Ok(text) = text else {
+        bail!("bin\\launch.ps1 ended ({status}) without starting the game: its output above says why");
+    };
+    let run = Handoff::parse(&text).context("the run bin\\launch.ps1 handed back")?;
+
+    // The run's environment, as launch.ps1 made it (its LARP_ switches, and only those).
+    let stale: Vec<OsString> = std::env::vars_os()
+        .map(|(k, _)| k)
+        .filter(|k| k.to_string_lossy().to_ascii_uppercase().starts_with("LARP_"))
+        .collect();
+    // SAFETY: no other thread runs yet: this is the start of main, before logging or the title.
+    unsafe {
+        for k in stale {
+            std::env::remove_var(k);
+        }
+        for (k, v) in &run.env {
+            if !k.is_empty() && !k.contains('=') && k != HANDOFF {
+                std::env::set_var(k, v);
+            }
+        }
+        std::env::remove_var(HANDOFF);
+        // The package's files (SDL3, replacement shaders, mods, bindings) are in its bin\.
+        std::env::set_var(larp_core::launch::PROGRAM_DIR, home.join("bin"));
+    }
+    if let Some(dir) = &run.dir {
+        std::env::set_current_dir(dir).with_context(|| format!("going to {}", dir.display()))?;
+    }
+    let logs = home.join("logs");
+    std::fs::create_dir_all(&logs).with_context(|| format!("making {}", logs.display()))?;
+    #[cfg(windows)]
+    output_to(&logs.join("play.log"))?;
+    println!("victory: the game runs in this program (started by a launcher from a build folder)");
+
+    let me = std::env::current_exe().context("this program's own path")?;
+    Ok(std::iter::once(me.into_os_string())
+        .chain(run.args.into_iter().map(OsString::from))
+        .collect())
+}
+
+/// What the package's program was started with ([`HANDOFF`]): one line each, a tag, a tab and
+/// the value, with `\` and line breaks escaped.
+#[derive(Debug, Default, PartialEq)]
+struct Handoff {
+    dir: Option<PathBuf>,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+impl Handoff {
+    fn of_this_process() -> Self {
+        Self {
+            dir: std::env::current_dir().ok(),
+            args: std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect(),
+            env: std::env::vars_os()
+                .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+                .filter(|(k, _)| k != HANDOFF)
+                .collect(),
+        }
+    }
+
+    fn text(&self) -> String {
+        fn esc(s: &str) -> String {
+            s.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r")
+        }
+        let mut out = String::new();
+        if let Some(dir) = &self.dir {
+            out += &format!("dir\t{}\n", esc(&dir.to_string_lossy()));
+        }
+        for a in &self.args {
+            out += &format!("arg\t{}\n", esc(a));
+        }
+        for (k, v) in &self.env {
+            out += &format!("env\t{}\t{}\n", esc(k), esc(v));
+        }
+        out += "end\t\n";
+        out
+    }
+
+    fn parse(text: &str) -> anyhow::Result<Self> {
+        fn unesc(s: &str) -> String {
+            let mut out = String::with_capacity(s.len());
+            let mut chars = s.chars();
+            while let Some(c) = chars.next() {
+                if c != '\\' {
+                    out.push(c);
+                    continue;
+                }
+                match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some(other) => out.push(other),
+                    None => out.push('\\'),
+                }
+            }
+            out
+        }
+        let mut run = Self::default();
+        let mut ended = false;
+        for line in text.lines() {
+            let (tag, rest) = line.split_once('\t').unwrap_or((line, ""));
+            match tag {
+                "dir" => run.dir = Some(PathBuf::from(unesc(rest))),
+                "arg" => run.args.push(unesc(rest)),
+                "env" => {
+                    let (k, v) = rest.split_once('\t').unwrap_or((rest, ""));
+                    run.env.push((unesc(k), unesc(v)));
+                }
+                "end" => ended = true,
+                _ => {}
+            }
+        }
+        if !ended {
+            anyhow::bail!("it was cut short");
+        }
+        if run.args.first().map(String::as_str) != Some("run") {
+            anyhow::bail!("it is not a run of the game: {:?}", run.args);
+        }
+        Ok(run)
+    }
+}
+
+/// [nvfix] The package's program, started by `launch.ps1` for [`prepare_here`]: writes the run it
+/// was given to the file [`HANDOFF`] names and ends, without starting the game. `None` when this
+/// start is not one.
+pub fn hand_back() -> Option<i32> {
+    let file = std::env::var_os(HANDOFF).filter(|f| !f.is_empty())?;
+    Some(match std::fs::write(&file, Handoff::of_this_process().text()) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("Error: writing {}: {e}", PathBuf::from(&file).display());
+            1
+        }
+    })
+}
+
+/// [nvfix] This process's output and errors (its own and the title's) into the package's
+/// `logs\play.log`, in the order written (`launch.ps1` adds the errors after the output).
+#[cfg(windows)]
+fn output_to(log: &Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+
+    let file = std::fs::File::create(log).with_context(|| format!("making {}", log.display()))?;
+    let _ = std::fs::remove_file(log.with_extension("log.err"));
+    let handle = file.into_raw_handle();
+    // SAFETY: a handle of a file this process owns from here on (never closed: the run's output).
+    unsafe {
+        SetStdHandle(STD_OUTPUT_HANDLE, handle);
+        SetStdHandle(STD_ERROR_HANDLE, handle);
+    }
+    Ok(())
+}
+
+/// The package's folder and the PowerShell start of its `launch.ps1`, after putting this build
+/// into the package and noting the game's folder.
+fn package_launch(args: &[OsString]) -> anyhow::Result<(PathBuf, Command)> {
     use anyhow::{Context, bail};
 
     let home = home()?;
@@ -150,17 +373,12 @@ fn start(args: &[OsString]) -> anyhow::Result<i32> {
         ps.arg("-Intro");
     }
     ps.current_dir(&home);
-
-    // Stopping this program (a launcher's Stop button) also ends the game it started.
-    #[cfg(windows)]
-    kill_children_with_me();
-
-    let status = ps.status().context("starting powershell.exe for bin\\launch.ps1")?;
-    Ok(status.code().unwrap_or(1))
+    Ok((home, ps))
 }
 
-/// Where the newest release is read from (Forgejo's API): `LARP_RELEASES_URL` names another.
-const RELEASES: &str = "https://git.gtahub.st/api/v1/repos/DeV2047/VIctoryLarp2077/releases/latest";
+/// Where the newest release is read from, in order, `;` between them (GitHub's API, then the
+/// gtahub mirror's Forgejo API, which answer alike): `LARP_RELEASES_URL` names others.
+const RELEASES: &str = "https://api.github.com/repos/DeV2047real/VIctoryLarp2077/releases/latest;https://git.gtahub.st/api/v1/repos/DeV2047/VIctoryLarp2077/releases/latest";
 
 /// Downloads the newest release's `VIctoryLarp2077*.zip`, checks it against the SHA-256 its
 /// release notes give ("SHA-256 of the zip: `...`"), and unpacks it into `home`. Files already in
@@ -173,10 +391,16 @@ $api = $env:VLARP_SETUP_RELEASES
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $ProgressPreference = 'SilentlyContinue'
 Write-Host "First start: VIctoryLarp2077 is set up in $dest from the newest release ($api)."
-try { $rel = Invoke-RestMethod -Uri $api -UseBasicParsing -TimeoutSec 60 }
-catch { throw "no release could be read from $api ($($_.Exception.Message)). Has a release been published?" }
-$asset = @($rel.assets | Where-Object { $_.name -like 'VIctoryLarp2077*.zip' })[0]
-if (-not $asset) { throw "release $($rel.tag_name) has no VIctoryLarp2077*.zip attached" }
+$rel = $null; $asset = $null; $why = @()
+foreach ($url in ($api -split ';' | Where-Object { $_ })) {
+    try {
+        $r = Invoke-RestMethod -Uri $url -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'VIctoryLarp2077-setup' }
+        $a = @($r.assets | Where-Object { $_.name -like 'VIctoryLarp2077*.zip' })[0]
+        if ($a) { $rel = $r; $asset = $a; Write-Host "Release $($r.tag_name) from $url"; break }
+        $why += "$url : release $($r.tag_name) has no VIctoryLarp2077*.zip attached"
+    } catch { $why += "$url : $($_.Exception.Message)" }
+}
+if (-not $asset) { throw "no release with a VIctoryLarp2077*.zip could be read ($($why -join '; ')). Has a release been published?" }
 $tmp = Join-Path $env:TEMP "victorylarp-setup-$(Get-Random)"
 New-Item -ItemType Directory -Force $tmp | Out-Null
 try {
@@ -298,5 +522,42 @@ fn kill_children_with_me() {
         if set != 0 {
             AssignProcessToJobObject(job, GetCurrentProcess());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_handed_back_run_reads_back_the_same() {
+        let run = Handoff {
+            dir: Some(PathBuf::from(r"C:\Users\Some One\AppData\Local\larp")),
+            args: vec!["run".into(), r"C:\Games\A Game\game.exe".into(), "--execute".into(), "--".into(), "-skipToIIS".into()],
+            env: vec![
+                ("LARP_FSR_PATH".into(), r"C:\x\bin\fsr".into()),
+                ("ODD".into(), "a\nb\nc\r\td".into()),
+                ("EMPTY".into(), String::new()),
+            ],
+        };
+        assert_eq!(Handoff::parse(&run.text()).unwrap(), run);
+    }
+
+    #[test]
+    fn a_cut_short_or_foreign_run_is_refused() {
+        let run = Handoff { args: vec!["run".into()], ..Default::default() };
+        let text = run.text();
+        assert!(Handoff::parse(text.trim_end_matches("end\t\n")).is_err());
+        let other = Handoff { args: vec!["translate".into()], ..Default::default() };
+        assert!(Handoff::parse(&other.text()).is_err());
+    }
+
+    #[test]
+    fn help_is_never_a_start() {
+        let os = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(asks_for_help(&os(&["--help"])));
+        assert!(asks_for_help(&os(&["game.exe", "--execute", "-h"])));
+        assert!(!asks_for_help(&os(&["game.exe", "--execute", "--", "--help"])));
+        assert!(!asks_for_help(&os(&["game.exe", "--execute"])));
     }
 }

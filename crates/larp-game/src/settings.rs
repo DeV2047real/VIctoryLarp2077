@@ -25,6 +25,8 @@ pub enum Kind {
 /// What an option sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
+    /// [larp-amd] The menu's language (`larp_core::i18n`).
+    Language,
     /// A field of the title's settings block, at this offset.
     Field { at: usize, kind: Kind },
     /// The render size while an upscaler of ours answers the title's, as
@@ -95,6 +97,7 @@ impl Target {
             Target::ScreenEffect(_) => Some("on"),
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
+            Target::Language => Some("English"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
         }
     }
@@ -118,7 +121,8 @@ impl Target {
             | Target::DisplayMode
             | Target::Hdr
             | Target::CrowdDensity
-            | Target::TrafficDensity => false,
+            | Target::TrafficDensity
+            | Target::Language => false,
         }
     }
 }
@@ -342,6 +346,24 @@ const fn untested(
 /// fields (the layer's swap chain is not an HDR one).
 pub const SETTINGS: &[Setting] = &[
     Setting {
+        key: "language",
+        page: Page::Picture,
+        label: "Language",
+        about: "Display language for the menu, performance overlay and advisor. Takes effect immediately.",
+        target: Target::Language,
+        choices: &[
+            c("en", 0.0),
+            c("de", 1.0),
+            c("fr", 2.0),
+            c("pl", 3.0),
+            c("tr", 4.0),
+            c("zh-CN", 5.0),
+            c("zh-TW", 6.0),
+        ],
+        when: When::Now,
+        env: Some("LARP_LANGUAGE"),
+    },
+    Setting {
         key: "resolution",
         page: Page::Picture,
         label: "Resolution",
@@ -498,7 +520,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "reflex",
         page: Page::Picture,
         label: "NVIDIA Reflex",
-        about: "The driver starts each frame's game tick as late as the card can take the frame, so what the pad does shows sooner. Boost also holds the card at its highest clock. NVIDIA cards.",
+        about: "The driver starts each frame's game tick as late as the card can take the frame, so what the pad does shows sooner. Boost also holds the card at its highest clock, but made some props flicker black indoors on an RTX 3090: On is the safer pick. NVIDIA cards.",
         target: Target::Reflex,
         choices: &[c("off", 0.0), c("on", 1.0), c("boost", 2.0)],
         when: When::Now,
@@ -528,7 +550,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "first_person",
         page: Page::Picture,
         label: "First-person view",
-        about: "Switches to the character's view on foot and while driving. F7 also toggles it. Game build 1.0.2.1 only.",
+        about: "The view from the character's eyes, on foot and driving (the title has it, no control of its reaches it). F7, or a tap of Create on a PlayStation pad, switches it too. Game build 1.0.2.1 only.",
         target: Target::FirstPerson,
         choices: SWITCH,
         when: When::Now,

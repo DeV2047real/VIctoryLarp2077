@@ -11,21 +11,27 @@
 //! Resolution order for every import: an implementation in [`modules`],
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
+pub mod filelog;
 pub mod firstperson;
 mod host;
 pub mod modules;
 pub mod mouselook;
 pub mod native_actions;
+pub mod pauselayout;
+pub mod pausemenu;
 pub mod population;
 mod registry;
 pub mod rainrange;
+pub mod rbf;
 pub mod runtime;
 pub mod settings;
+pub mod spatial_fallback;
 pub mod vehicle;
 
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
 pub use larp_gpu::bvh;
+pub use larp_gpu::{frames_presented, set_window_icon};
 pub use larp_gpu::cardmem;
 pub use larp_gpu::cardzones;
 pub use larp_gpu::dlss;

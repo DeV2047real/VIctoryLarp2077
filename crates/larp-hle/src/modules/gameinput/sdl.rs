@@ -35,7 +35,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    A, B, DOWN, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PADS, Packets, PadState, RIGHT,
+    A, B, CREATE, DOWN, GUIDE, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PADS, Packets, PadState, RIGHT,
     RIGHT_SHOULDER, RIGHT_STICK, Rumbler, Source, UP, VIEW, X, Y, host, lock,
 };
 
@@ -58,10 +58,10 @@ const TRIGGER_DOWN: i16 = 16384;
 const SDL_INIT_GAMEPAD: u32 = 0x2000;
 
 /// `SDL_GamepadButton` by position (south: Xbox A, PlayStation cross), and
-/// our bit for it. Touchpad click (20) maps to `VIEW` alongside Back (4),
-/// matching native PlayStation HID (`super::playstation`). Not given to the
-/// title: guide, paddles, misc.
-const BUTTONS: [(c_int, u32); 15] = [
+/// our bit for it. Not given to the title: paddles, misc. [nvfix] The guide (PS) button is the
+/// host's (`GUIDE`: it opens the settings menu, taken off before the title), and the touchpad
+/// press is View (the map). A PlayStation pad's Create (back) is the host's too (`Raw::read`).
+const BUTTONS: [(c_int, u32); 16] = [
     (0, A), // south
     (1, B), // east
     (2, X), // west
@@ -76,6 +76,7 @@ const BUTTONS: [(c_int, u32); 15] = [
     (12, DOWN),
     (13, LEFT),
     (14, RIGHT),
+    (5, GUIDE), // guide: PS
     (20, VIEW), // touchpad click
 ];
 /// `SDL_GamepadAxis`: left x and y, right x and y, left and right trigger.
@@ -156,6 +157,7 @@ api! {
     close_gamepad: c"SDL_CloseGamepad" => unsafe extern "C" fn(Gamepad),
     gamepad_connected: c"SDL_GamepadConnected" => unsafe extern "C" fn(Gamepad) -> bool,
     get_gamepad_name: c"SDL_GetGamepadName" => unsafe extern "C" fn(Gamepad) -> *const c_char,
+    get_gamepad_type: c"SDL_GetGamepadType" => unsafe extern "C" fn(Gamepad) -> c_int,
     get_gamepad_button: c"SDL_GetGamepadButton" => unsafe extern "C" fn(Gamepad, c_int) -> bool,
     get_gamepad_axis: c"SDL_GetGamepadAxis" => unsafe extern "C" fn(Gamepad, c_int) -> i16,
     rumble_gamepad: c"SDL_RumbleGamepad" => unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
@@ -167,11 +169,8 @@ impl Api {
     fn load() -> Result<(Api, PathBuf), String> {
         let folder = match std::env::var_os("LARP_SDL_PATH").filter(|p| !p.is_empty()) {
             Some(folder) => PathBuf::from(folder),
-            None => std::env::current_exe()
-                .map_err(|e| format!("no SDL3.dll: the executable's folder is not known ({e})"))?
-                .parent()
-                .map(PathBuf::from)
-                .unwrap_or_default(),
+            None => larp_core::launch::program_dir()
+                .ok_or_else(|| "no SDL3.dll: the executable's folder is not known".to_owned())?,
         };
         let path = folder.join("SDL3.dll");
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -385,13 +384,23 @@ fn buttons_from(mut pressed: impl FnMut(c_int) -> bool) -> u32 {
 
 impl Raw {
     fn read(api: &Api, gamepad: Gamepad) -> Raw {
+        // [nvfix] On a PlayStation pad (`SDL_GamepadType` PS3, PS4, PS5) SDL's back button is
+        // Create: the host's (`CREATE`, a tap switches the first-person view). The touchpad's press
+        // stays View, the title's map. Other pads keep back as View.
+        const BACK: c_int = 4;
+        // SAFETY: an open gamepad.
+        let playstation = matches!(unsafe { (api.get_gamepad_type)(gamepad) }, 4..=6);
         // SAFETY: an open gamepad and SDL's button and axis numbers.
-        unsafe {
+        let raw = unsafe {
             Raw {
-                buttons: buttons_from(|button| (api.get_gamepad_button)(gamepad, button)),
+                buttons: BUTTONS
+                    .iter()
+                    .filter(|&&(button, _)| (api.get_gamepad_button)(gamepad, button))
+                    .fold(0, |all, &(button, bit)| all | if playstation && button == BACK { CREATE } else { bit }),
                 axes: std::array::from_fn(|axis| (api.get_gamepad_axis)(gamepad, axis as c_int)),
             }
-        }
+        };
+        raw
     }
 
     /// Raw values, no dead zone, as XInput's (`host::convert`): sticks -1
@@ -659,7 +668,8 @@ mod tests {
     #[test]
     fn unmapped_sdl_buttons_do_not_leak_bits() {
         // Guide (5), Misc1 (15), Paddles (16..=19), Misc2+ (21..=25).
-        assert_eq!(buttons_from(|b| matches!(b, 5 | 15..=19 | 21..=25)), 0);
+        assert_eq!(buttons_from(|b| matches!(b, 15..=19 | 21..=25)), 0);
+        assert_eq!(buttons_from(|b| b == 5), GUIDE);
         assert_eq!(buttons_from(|b| b == 0 || b == 6 || b == 20), A | MENU | VIEW);
     }
 }

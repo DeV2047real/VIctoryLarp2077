@@ -248,8 +248,34 @@ pub(crate) fn frame_drew(frame: u64, drawn: u64) {
     }
 }
 
+/// [nvfix] A screenshot was asked for (PrtScn, or Create held on a PlayStation pad).
+static SHOT_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// [nvfix] The frame the screenshot is taken of, `u64::MAX` for none: fixed by [`shot_begins`]
+/// before the frame's present picks its way (a frame read back is sent and waited for at once).
+static SHOT_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// [nvfix] Asks for a screenshot of the next frame presented: saved as a PNG in the user's
+/// Pictures folder (`VIctoryLarp2077`) and put on the clipboard. The game's own picture with
+/// its HUD; the F10 menu and the runner's panels are drawn after it and are not in it.
+pub fn screenshot() {
+    SHOT_ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// [nvfix] At the start of frame `n`'s present: whether it is the screenshot's frame (one asked
+/// for is taken up by this frame).
+pub(crate) fn shot_begins(n: u64) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if SHOT_ASKED.swap(false, Relaxed) {
+        SHOT_FRAME.store(n, Relaxed);
+    }
+    SHOT_FRAME.load(Relaxed) == n
+}
+
 /// Whether frame `n` is saved.
 pub(crate) fn wanted(n: u64) -> bool {
+    if SHOT_FRAME.load(std::sync::atomic::Ordering::Relaxed) == n {
+        return true;
+    }
     // Before the world, with `LARP_CAPTURE_WORLD`: every 16th frame too
     // (small pictures of menus, loading screens and title cards).
     let before_world = world_on() && n.is_multiple_of(16) && WORLD.load(std::sync::atomic::Ordering::Relaxed) == u64::MAX;
@@ -430,11 +456,19 @@ pub(crate) fn save_read_back(
     footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
 ) {
     let f = footprint.Footprint;
-    let bgra = match f.Format {
-        DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => false,
-        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => true,
+    let shot = SHOT_FRAME
+        .compare_exchange(frame, u64::MAX, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed)
+        .is_ok();
+    let kind = match f.Format {
+        DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => Pixels::Rgba8,
+        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => Pixels::Bgra8,
+        DXGI_FORMAT_R10G10B10A2_UNORM => Pixels::Rgb10,
         other => {
-            tracing::warn!(format = other.0, "capture: picture not saved; not 8-bit colour");
+            tracing::warn!(format = other.0, "capture: picture not saved; not 8- or 10-bit colour");
+            if shot {
+                crate::overlay::show_at_top(shot_panel("Screenshot not taken: this output's colour format is not supported"));
+                hide_shot_panel_later();
+            }
             return;
         }
     };
@@ -447,8 +481,197 @@ pub(crate) fn save_read_back(
         }
         let len = f.RowPitch as usize * f.Height as usize;
         let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
-        save(frame, f.Width, f.Height, f.RowPitch as usize, bgra, rows);
+        if shot {
+            save_shot(f.Width, f.Height, f.RowPitch as usize, kind, rows);
+        }
+        if kind != Pixels::Rgb10 && folder().is_some() {
+            save(frame, f.Width, f.Height, f.RowPitch as usize, kind == Pixels::Bgra8, rows);
+        }
         buffer.Unmap(0, None);
+    }
+}
+
+/// [nvfix] The read-back frame's pixels.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pixels {
+    Rgba8,
+    Bgra8,
+    /// 10-bit RGB, 2-bit alpha (an HDR output's; written as it is, not tone mapped).
+    Rgb10,
+}
+
+/// [nvfix] The screenshot's rows as 8-bit RGB, top first, without padding.
+fn rgb8(width: u32, height: u32, pitch: usize, kind: Pixels, rows: &[u8]) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let mut out = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        let row = &rows[y * pitch..][..w * 4];
+        for p in row.chunks_exact(4) {
+            match kind {
+                Pixels::Rgba8 => out.extend_from_slice(&p[..3]),
+                Pixels::Bgra8 => out.extend([p[2], p[1], p[0]]),
+                Pixels::Rgb10 => {
+                    let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+                    out.extend([(v >> 2) as u8, (v >> 12) as u8, (v >> 22) as u8]);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// [nvfix] A PNG of 8-bit RGB pixels, top row first.
+fn png_of(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(rgb.len() + h as usize);
+    for row in rgb.chunks_exact(w as usize * 3) {
+        raw.push(0);
+        raw.extend_from_slice(row);
+    }
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::new();
+    header.extend(w.to_be_bytes());
+    header.extend(h.to_be_bytes());
+    header.extend([8, 2, 0, 0, 0]); // 8-bit RGB
+    chunk(&mut png, b"IHDR", &header);
+    let mut compressed = vec![0u8; zlib_rs::compress_bound(raw.len())];
+    let (idat, _) = zlib_rs::compress_slice(&mut compressed, &raw, zlib_rs::DeflateConfig::new(6));
+    chunk(&mut png, b"IDAT", idat);
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+/// [nvfix] Saves the screenshot whole (a thread of its own compresses and writes it), puts it on
+/// the clipboard, and says where at the top of the screen for a few seconds.
+fn save_shot(width: u32, height: u32, pitch: usize, kind: Pixels, rows: &[u8]) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let rgb = rgb8(width, height, pitch, kind, rows);
+    let work = move || {
+        let folder = pictures_folder().join("Screenshots").join("VIctoryLarp2077");
+        let path = folder.join(format!("VIctoryLarp2077 {}.png", local_stamp()));
+        let saved = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&path, png_of(width, height, &rgb)));
+        let clipped = to_clipboard(width, height, &rgb);
+        let note = match &saved {
+            Ok(()) => {
+                tracing::info!(path = %path.display(), clipboard = clipped, "screenshot saved");
+                if clipped {
+                    format!("Screenshot saved and copied: {}", path.display())
+                } else {
+                    format!("Screenshot saved: {}", path.display())
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, path = %path.display(), "screenshot not saved");
+                if clipped { format!("Screenshot copied, not saved ({e})") } else { format!("Screenshot not saved ({e})") }
+            }
+        };
+        crate::overlay::show_at_top(shot_panel(&note));
+        hide_shot_panel_later();
+    };
+    if let Err(e) = std::thread::Builder::new().name("screenshot".into()).spawn(work) {
+        tracing::warn!(error = %e, "screenshot not saved; no thread for it");
+    }
+}
+
+/// [nvfix] The one-line panel that says what became of a screenshot.
+fn shot_panel(note: &str) -> crate::overlay::Panel {
+    use crate::overlay::{Band, Panel, Row, Span, Tone};
+    let columns = (larp_core::i18n::display_width(note) as u16).clamp(20, 110);
+    Panel { columns, rows: vec![Row { band: Band::Plain, spans: vec![Span { column: 0, text: note.into(), tone: Tone::Text }] }] }
+}
+
+/// [nvfix] Takes the screenshot's panel away after a few seconds, unless a later one replaced it.
+fn hide_shot_panel_later() {
+    static SHOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mine = SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let _ = std::thread::Builder::new().name("screenshot note".into()).spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        if SHOWN.load(std::sync::atomic::Ordering::Relaxed) == mine {
+            crate::overlay::hide_top();
+        }
+    });
+}
+
+/// [nvfix] The user's Pictures folder (where Windows has it, OneDrive's included), else
+/// `%USERPROFILE%\Pictures`.
+fn pictures_folder() -> PathBuf {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Pictures, SHGetKnownFolderPath};
+    let mut wide: windows_sys::core::PWSTR = std::ptr::null_mut();
+    // SAFETY: a known folder's id; the string returned is freed here.
+    unsafe {
+        if SHGetKnownFolderPath(&FOLDERID_Pictures, 0, std::ptr::null_mut(), &mut wide) == 0 && !wide.is_null() {
+            let len = (0..).take_while(|&i| *wide.add(i) != 0).count();
+            let path = String::from_utf16_lossy(std::slice::from_raw_parts(wide, len));
+            CoTaskMemFree(wide.cast());
+            return PathBuf::from(path);
+        }
+        if !wide.is_null() {
+            CoTaskMemFree(wide.cast());
+        }
+    }
+    std::env::var_os("USERPROFILE").map_or_else(|| PathBuf::from("."), |home| PathBuf::from(home).join("Pictures"))
+}
+
+/// [nvfix] The local date and time as `2026-12-08 15-04-05` (a file name's).
+fn local_stamp() -> String {
+    // SAFETY: a plain query into a local.
+    let mut t = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    format!("{:04}-{:02}-{:02} {:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+/// [nvfix] Puts 8-bit RGB pixels on the clipboard as a bitmap (`CF_DIB`), to paste anywhere.
+fn to_clipboard(width: u32, height: u32, rgb: &[u8]) -> bool {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    const CF_DIB: u32 = 8;
+    const HEADER: usize = 40;
+    let (w, h) = (width as usize, height as usize);
+    let stride = (w * 3).div_ceil(4) * 4;
+    let size = HEADER + stride * h;
+    // SAFETY: memory of `size` bytes, written within it; handed to the clipboard, which owns it
+    // once taken (freed here otherwise).
+    unsafe {
+        let mem = GlobalAlloc(GMEM_MOVEABLE, size);
+        if mem.is_null() {
+            return false;
+        }
+        let p = GlobalLock(mem).cast::<u8>();
+        if p.is_null() {
+            GlobalFree(mem);
+            return false;
+        }
+        let out = std::slice::from_raw_parts_mut(p, size);
+        out.fill(0);
+        // BITMAPINFOHEADER: 24-bit, bottom row first.
+        out[0..4].copy_from_slice(&(HEADER as u32).to_le_bytes());
+        out[4..8].copy_from_slice(&(width as i32).to_le_bytes());
+        out[8..12].copy_from_slice(&(height as i32).to_le_bytes());
+        out[12..14].copy_from_slice(&1u16.to_le_bytes());
+        out[14..16].copy_from_slice(&24u16.to_le_bytes());
+        out[20..24].copy_from_slice(&((stride * h) as u32).to_le_bytes());
+        for y in 0..h {
+            let src = &rgb[(h - 1 - y) * w * 3..][..w * 3];
+            let dst = &mut out[HEADER + y * stride..][..w * 3];
+            for (d, s) in dst.chunks_exact_mut(3).zip(src.chunks_exact(3)) {
+                d.copy_from_slice(&[s[2], s[1], s[0]]);
+            }
+        }
+        GlobalUnlock(mem);
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            GlobalFree(mem);
+            return false;
+        }
+        EmptyClipboard();
+        let taken = !SetClipboardData(CF_DIB, mem).is_null();
+        CloseClipboard();
+        if !taken {
+            GlobalFree(mem);
+        }
+        taken
     }
 }
 
@@ -1619,4 +1842,21 @@ static LEVELS: std::sync::Mutex<std::collections::VecDeque<u8>> =
 pub(crate) fn recent_levels() -> Vec<u8> {
     let levels = LEVELS.lock().unwrap_or_else(|e| e.into_inner());
     levels.iter().copied().collect()
+}
+
+#[cfg(test)]
+mod shot_tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_pixels_become_8_bit_rgb_rows() {
+        // One row of two pixels, 4 bytes of padding after them.
+        let bgra = [1, 2, 3, 255, 4, 5, 6, 255, 0, 0, 0, 0];
+        assert_eq!(rgb8(2, 1, 12, Pixels::Bgra8, &bgra), [3, 2, 1, 6, 5, 4]);
+        // 10-bit white is 8-bit white.
+        let white = 0x3FFF_FFFFu32.to_le_bytes();
+        assert_eq!(rgb8(1, 1, 4, Pixels::Rgb10, &white), [255, 255, 255]);
+        let png = png_of(2, 1, &[3, 2, 1, 6, 5, 4]);
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
 }

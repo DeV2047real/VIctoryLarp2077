@@ -1,175 +1,167 @@
-# VODKA
+# VIctoryLarp2077
 
-**[💬 Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[☕ Support on Ko-fi](https://ko-fi.com/skuza)**
+larp is a compatibility layer that runs Xbox Series titles natively on Windows, from files you supply.
+**VIctoryLarp2077** is a fork of [larp-amd](https://github.com/iceboerg00/larp-amd) 4.6, which keeps
+larp-amd's steady frame pacing and adds the lighting fixes NVIDIA cards need. It also ports the stability
+fixes of larp v1.2.5 and v1.2.6-rc.1, and has a DualSense-friendly settings menu in Darner's style.
+Since the VODKA rebase its engine is [VODKA](https://github.com/skuza-oss/vodka) 0.5.5's (pipeline warm-up,
+deferred command lists, HDR, ray reconstruction, crowd and traffic density, built-in ultrawide), with this
+fork's menu, pause-menu rows, PlayStation buttons and launcher support on top.
 
-VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup.
+This repository contains no game files, code or assets. You supply your own. VIctoryLarp2077 is not
+affiliated with or endorsed by any game developer or publisher.
 
-**This repository and its release ZIP contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the Xbox Series title. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
-
-## Community & support
-
-- Chat, help and news: [VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)
-- Support development: [Ko-fi](https://ko-fi.com/skuza)
-- Mirror (code and releases, used by the launcher when GitHub is down): [git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka)
-
-## Requirements
-
-- **An NVIDIA GeForce RTX card.** VODKA is built and tested on NVIDIA only. AMD and Intel cards are not supported: AMD cards often crash in the driver's shader compiler. On AMD, use [LarpCity's AMD build](https://github.com/larpcity/larp/releases).
-- Windows 10 or 11 x64 and an x86-64-v3 CPU with AVX2.
-- A Direct3D 12 GPU and driver with Shader Model 6.6, Resource Binding Tier 3 for direct descriptor indexing, and support for 32-lane waves. Hardware ray tracing requires DXR. The benchmark below used an RTX 3070 and the Series S preset. Other GPUs, drivers, and the Series X preset may behave differently. [Direct3D 12 descriptor indexing requirements](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html#device-capability).
-- Microsoft Direct3D 12 Agility SDK 1.620.2 beside the executable. The downloader also offers DLSS, FidelityFX, Streamline, and SDL3 for the features you use.
+**⬇ Download the latest release** from this repository's Releases page: one zip, ready to run.
 
 ## Quick start
 
-Download `vodka-win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\vodka-win64.zip`, then extract the ZIP to a writable folder outside your game directory.
+1. Unpack the zip into a new, empty folder. Updating? Use a new folder too and copy your old `data\`
+   folder into it (your saves and settings).
+2. Open `launcher.cmd`.
+3. On the **Start** tab: **Browse...** to the folder with your files, then press **Use the recommended
+   settings for this PC**.
+4. Press **Start game**.
 
-### GUI launcher
+The first start builds the shaders for your card once. That takes 10–30 minutes, and the panel at the top
+counts it; nothing is frozen. Later starts take seconds.
 
-Keep `vodka-launcher.exe` beside `vodka.exe` and open it. Point it to your game folder, install the verified runtimes (including NVIDIA Streamline and built-in **MFG-Unlocker** for RTX 20/30/40 DLSS Frame Generation), customize your theme in **Settings → Game & Paths** (synced live to the in-game `F9` performance HUD, `F10` menu, and Compiling Pipelines banner via `LARP_OVERLAY_THEME`), remap controls in **Settings → Keybinds**, adjust your quick graphics settings on the Play screen, and hit **Play**. Settings auto-save directly to `settings.ini` and the launcher config, and the launcher automatically checks GitHub Releases for SHA-256-verified updates. The launcher uses Microsoft Edge WebView2.
+**While running:** F10 or the **PS button** opens the settings menu, F9 shows the frame rate and memory use.
+Alt+Enter switches between a window and borderless fullscreen, and the choice is kept for the next start.
 
-### Command line
+| Your card | Console the launcher picks |
+|---|---|
+| 12 GB or more | Xbox Series X: the full picture |
+| 8–10 GB | Xbox Series S: lower detail, textures one level down |
 
-Open PowerShell in the extracted folder. This example downloads the Direct3D runtime, DLSS, Streamline, MFG-Unlocker (for RTX 20/30/40 DLSS Frame Generation), FidelityFX, and SDL3. Use `-Components D3D12` for the Direct3D runtime alone. The downloader verifies pinned SHA-256 digests and saves upstream license terms beside them.
+Laptops and PCs with a CPU's built-in graphics: in Windows Settings → System → Display → Graphics, set
+`bin\victorylarp2077.exe` to High performance.
 
-```powershell
-.\scripts\get-runtimes.ps1 -Components D3D12,DLSS,Streamline,MFG,FSR,SDL3
-$env:LARP_DLSS_PATH = Join-Path $PWD.Path 'dlss'
-$env:LARP_STREAMLINE_DIR = Join-Path $PWD.Path 'streamline'
-$env:LARP_MFG_UNLOCKER = Join-Path $PWD.Path 'mfg\MFGUnlocker.dll'
-$env:LARP_FSR_PATH = Join-Path $PWD.Path 'fsr'
-$env:LARP_RESOLUTION = '1920x1080'
-$env:LARP_FRAME_RATE = '60'
-.\vodka.exe run 'F:\Games\Xbox Series Title\game_scarlett_master.exe' --execute --console series-s
+## VI Launcher or Americas Launcher
+
+1. Add `https://github.com/DeV2047real/VIctoryLarp2077` as a build (VI Launcher: Add a build) or as a Custom
+   Runner (Americas Launcher: then **Update Source**, **Build** and **Launch Game**). The mirror
+   `https://git.gtahub.st/DeV2047/VIctoryLarp2077` works the same.
+2. The first start downloads the newest release's zip from GitHub (about 120 MB; the mirror if GitHub cannot be reached),
+   checks it against the SHA-256 in its release notes and unpacks it into `%LOCALAPPDATA%\larp`. Your saves,
+   settings and shader cache live there too (`data\`, `cache\`), not in the launcher's Pipeline Cache folder.
+   Coming from another larp folder? Copy its `data\` and `cache\` into `%LOCALAPPDATA%\larp` first.
+
+The build also makes `victory.exe`, which the launcher starts with `play`. It puts the fresh build into
+`%LOCALAPPDATA%\larp\bin` and starts the game through that folder's `launch.ps1`, so `options.ini` and the
+F10 menu work as always. The launcher's Series S choice is used; its other options are ignored (set them
+in `options.ini`, `launcher.cmd` or F10). `LARP_HOME` names another package folder.
+
+## What is different from larp-amd
+
+| | |
+|---|---|
+| **NVIDIA lighting** | No more blocky "mosaic" in the sun's shadows, dark faces or jumping window reflections on later starts: the samplers are made in a fixed order and the pipeline cache is named by them. |
+| **Settings menu** | Darner's look (dark purple panel, pink-to-cyan accent, smooth text with shadows) that scales with your screen. Long values no longer run into the next column. |
+| **DualSense** | PS button opens and closes the menu (as F10). The touchpad press opens the map. A tap of Create switches the first-person view (as F7). Create + Options still opens the menu. |
+| **Exit game** | Last line of the F10 Display tab: press A/Enter twice to close the game. The shaders are kept. |
+| **Window icon** | The game window and its taskbar button show `xbs_logo_480.ico` from your game folder, if you put one there (`LARP_WINDOW_ICON` names another). A build on your PC also builds it in as the program's own icon (`LARP_ICON` names another, `LARP_NO_ICON=1` skips it). |
+| **Start splash** | Off unless `LARP_SPLASH=1`: the game's own `xbs_splash.png` from your game folder covers the screen while the game starts, then fades out. |
+| **Mods and the PS button** | Hold PS for half a second: mods that read XInput (Meritline's achievements) see the Xbox Guide button. A tap still opens F10, and F10, F9 or Options close the achievements list. Mod overlays are drawn sharp at any display scale. |
+| **No screen sleep** | The display and PC stay on while the game runs, as with a video player (pad input alone did not count as activity). |
+| **Fullscreen remembered** | Alt+Enter is saved to the Borderless fullscreen setting, so the game opens the way you left it. |
+| **Stability** | 24 fixes from larp v1.2.5 / v1.2.6-rc.1 (GPU queue fences, readbacks, sparse memory, barriers, audio, loader). |
+
+## The launcher
+
+| Tab | What is there |
+|---|---|
+| Start | Folder with your files, recommended settings for your PC, console, language |
+| Graphics | Resolution (ultrawide included), display, frame-rate cap, upscaler, frame generation, low latency, detail |
+| Controls | Mouse and keyboard, button prompts (key caps, PlayStation, Xbox), your keys |
+| Problems | One fix per symptom, expert settings apart, one button back to the defaults |
+
+Every setting says what it does under it. Options that do nothing on your card are hidden.
+
+**Frame generation:** off by default. "Use the recommended settings" picks DLSS 2x on RTX 40/50, Intel
+XeSS 2x on other cards with 12 GB or more (RTX 20/30 have no DLSS frame generation), and none below that.
+XeSS's first start downloads Intel's XeSS SDK once (77 MB) into `bin\xess`.
+
+## The settings menu (F10 / PS)
+
+| Pad | Keyboard | What it does |
+|---|---|---|
+| PS (or Create + Options) | F10 | Open / close |
+| D-pad, left stick | Arrows | Move |
+| L1 / R1 | Page Up / Page Down, Tab, Q / E | Tab |
+| Square (X on Xbox) | Space | New look: this row back to its default |
+| Triangle (Y on Xbox) | F | New look: every row of the tab back to its default (asks first) |
+| Hold Create (PlayStation) | PrtScn | Screenshot (any time, menu open or not) |
+| Cross | Enter | Change |
+| Circle | Esc | Back / close |
+
+The settings are on tabs, as Americas Launcher lays out the CNF runner's: Display, Controls, Upscaling,
+Frames, then the untested ones: Quality, Shadows, Textures, Water (and volumetrics).
+
+**Menu style, export and import** (Display tab, Menu): *Menu style* switches between the classic text panel
+and the new full-screen look ported from LarpCity v1.3.0 (see-through background and text size set beside it).
+*Export settings* writes every F10 setting to `larp-settings-export.ini` beside `settings.ini` and shows it in
+Explorer; *Import settings* reads such a file, from this build or from LarpCity (its texture options are read
+by this build's names; its own extras are skipped). Folders, paths and memory budgets are never in it.
+
+**Screenshots:** PrtScn, or holding Create on a DualSense, saves the game's picture at full size to
+Pictures\Screenshots\VIctoryLarp2077 and copies it to the clipboard; a note at the top says where. The F10 menu and the
+runner's own panels are not in it. Windows' own PrtScn (Snipping Tool) may still open as well.
+The new look is the default (solid background; Display > Menu changes the style and see-through). Its buttons
+follow the pad last used: PlayStation shapes and L1 / R1 for a DualSense or DualShock 4, Xbox letters for others,
+keys for the keyboard; Controls > Button prompts fixes them to PlayStation or Xbox instead.
+
+**Tip:** where a row shows `title (...)` or `default (...)`, picking the value itself (for example `high`
+instead of `default (high)`) makes sure it is applied.
+
+## Something goes wrong?
+
+| Symptom | What to do |
+|---|---|
+| Blocky shadows or skin on an NVIDIA card | Keep `game_taa = auto` in `options.ini` (the default here). |
+| PS button opens Steam instead of the menu | Steam takes the PS button first: turn off PlayStation controller support for this game in Steam, or use Create + Options. |
+| Crash right after the shaders, or later: exit -2005270523 (the graphics card lost) | Keep Problems → GPU crash data on: larp learns from the crash and the next start avoids it. On NVIDIA, also Problems → NVIDIA shader heap → Raise to 2048 MB (one Windows prompt, once), or start the game once as Administrator (it sets it itself). Still happening? Send the logs. |
+| Props or pictures flicker black indoors (NVIDIA) | Graphics → Low latency → NVIDIA Reflex, not Reflex + Boost (F10: NVIDIA Reflex → on) |
+| Short stutters while driving | Problems → Pipeline wait → 8 ms |
+| FSR frame generation stutters | Problems → Frame generation pacing → AMD swap chain (larp paces it by default) |
+| Low fps with XeSS frame generation on an 8–10 GB card | Graphics → Frame generation → Off |
+| "memory allocation of ... bytes failed" | Set Windows' page file to "System managed" (larp needs about 11 GB) |
+| RX 5000, Vega or GTX 10 cards | Not supported: mesh shaders are needed (RX 6000 / RTX 2000 or newer) |
+
+**Reporting a bug:** in the launcher press "Zip logs for a report" (your Windows user name is taken out)
+and attach the zip to an issue, with your card, driver version, CPU, RAM and the console you play as.
+
+⚠️ **Never run commands or scripts posted in issue comments**, especially lines with `iex`, `irm` or
+`powershell`. Real fixes come in a release.
+
+## Building from source
+
+Windows 10/11 x64, Rust (`rust-toolchain.toml` picks the version), Visual Studio 2022 C++ build tools and
+the Windows SDK (`dxc.exe`).
+
+```
+cargo build --release -p larp
 ```
 
-Run `.\vodka.exe config` to see the active data and cache paths. On Windows they default to `%LOCALAPPDATA%\larp\data` and `%LOCALAPPDATA%\larp\cache`. Set `LARP_DATA_DIR` and `LARP_CACHE_DIR` to use other locations outside the source checkout.
+Copy `target\release\victorylarp2077.exe` into the `bin\` folder of a release package. Every `LARP_*` switch is listed
+in `docs/environment-variables.md`.
 
-### Native DLSS Frame Generation on RTX 20/30/40/50 (Built-in MFG-Unlocker)
+## Credits and license
 
-On NVIDIA RTX GPUs (including RTX 20/30/40 series), the launcher integrates [Universal MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) directly alongside NVIDIA Streamline so you get **native DLSS Frame Generation (2×–4×) + NVIDIA Reflex** with much higher visual quality than FSR Frame Generation:
+- [larp](https://github.com/larpcity/larp) and the [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)
+  fork, with their contributors; the fixes ported from larp v1.2.4, v1.2.5 and v1.2.6-rc.1 keep their
+  authors in the history. The F10 menu's new look, export and import are ported from LarpCity v1.3.0; the
+  save recovery, DLL-loading and memory-mapping fixes from Valhalla Build 1.0 (bulacha2); the descriptor-table
+  and vertex-range fixes from LarpCity v1.3.0.
+- [larp-amd](https://github.com/iceboerg00/larp-amd) by iceboerg00 and contributors, the base of this fork.
+- VIctory by Marvisak and contributors, the base of larp.
+- [Darner](https://github.com/tyr0nsur/Darner) (the settings menu's theme, DualSense, button prompts, mouse camera) and MrEikka/jaxe
+  (RX 6000 fixes).
+- [VODKA](https://github.com/skuza-oss/vodka) 0.5.5 (GPL-3.0-or-later) by skuza-oss and contributors: the
+  engine this fork now builds on (its renderer, pipeline warm-up, fence wait, side-by-side archive reads,
+  input, display modes and settings).
+- [MiniXS](https://github.com/Androtim/MiniXS) 2.1.1 by Androtim and contributors: the side-by-side archive reads
+  (from upstream larp #3951) and the title fence wait by address, in this fork before the VODKA rebase.
+- [VISE](https://github.com/letilav0/VISE) 0.3.2 (MIT) by letilav0, 5TXdYWK and contributors: the pause menu's
+  layout, widget and text-label addresses behind the Options and Exit Game rows.
 
-```ini
-upscaler = dlss
-upscaler_mode = quality
-frame_generator = dlss
-frame_generation = 2x
-reflex = on
-```
-
-`upscaler_mode` takes `native` (DLAA: full resolution, Series X only), `ultra quality`, `quality`, `balanced`, `performance` or `ultra performance`.
-
-FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
-
-### PC Setup
-
-The launcher's **PC Setup** page (opened once on first start) checks the usual causes of crashes and low frame rates: pagefile, NVIDIA shader cache profile, which GPU runs `vodka.exe` on PCs with two GPUs, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM and disk space, plus settings for your card's VRAM. **Apply all recommended** fixes them in one go (pagefile and GPU scheduling ask for administrator approval and a restart). Coming from LarpCity? The same page finds your LarpCity saves and imports them, backing up VODKA's own saves first.
-
-### Mods
-
-`.dll` and `.asi` mods in a `mods` folder beside `vodka.exe` load before the game starts (ported from LarpCity). `.asi` files beside ViceHook (`vicehook.dll`) are left to it. `LARP_MODS_DIR` adds another folder, `LARP_NO_MODS=1` turns loading off. Mods run with full access to your PC: only use ones you trust.
-
-### Ultrawide (built-in VI-Ultrawide)
-
-Turn on **Ultrawide** in the launcher's Graphics page (or set `LARP_ULTRAWIDE=1`) to play at your monitor's own resolution: 21:9, 32:9 or any other shape, with the HUD and menus laid out for it and the loading art fitted. It is [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) by **outcome**, built into `vodka.exe` (no `dxgi.dll` needed). Its options (a fixed `res_x`/`res_y` instead of the monitor's, `fov_scale`, `hud_scale`, `disable_upscaling`, ...) are in `ultrawide\uw-options.ini` beside `vodka.exe`, created on the first start with it on. Off by default; 16:9 players need nothing.
-
-**16:10 monitors:** pick a 16:10 size in the launcher's Resolution list (3840x2400, 2560x1600, 1920x1200, 1680x1050 or 1280x800), or set `LARP_RESOLUTION` to one. The title's own mode list is 16:9 only, so these sizes start VI-Ultrawide's resolution, aspect and UI patches at the size you picked, with or without the Ultrawide toggle. `uw-options.ini` is not used with a 16:10 Resolution; VODKA sizes the back buffers and memory pools for the 16:10 output itself. Going back to a 16:9 size or Auto later is fine: a 16:10 size the game saved is put back to the 16:9 size inside it when the patches are not on.
-
-### Native PC Keyboard & Mouse Controls
-
-VODKA ships with native 1:1 raw mouse aiming, context-aware per-seat driving/boat/aircraft controls, surgical native RAGE actions (`H` headlights, `G` quick throw/detonate, `X` swap camera shoulder, `Ctrl` underwater dive, `RMB` drive-by aim without braking, scroll-wheel weapon switching, 0 ms minigame right-stick detection), PC keyboard key-cap / PlayStation button prompts, and a live in-game **`F10 → Controls`** editor (ported from `CNF-Mouse-Keyboard`, `Night6767/NativeKeyboardandMouse`, `Darner`, and `larpcity/larp`, GPL-3.0-or-later).
-
-> **In-game preset:** Set GTA VI's in-game controller scheme (**Pause → Settings → Controls**) to **`Classic`** (the game's stock default on fresh saves) so `Shift` = Sprint, `Ctrl` = Crouch, `Space` = Jump/Handbrake, `R` = Reload, `Q` = Cover, and PC key-cap prompts match out of the box.
-
-- **Live hotkeys:** `F5` Force On-Foot toggle · `F6` cursor lock/unlock · `F7` First-Person View · `F8` cycle vehicle camera auto-center (`auto` 1.5 s / `off` / `on`) · `[` / `]` live AimSensitivity · `F9` performance HUD · `F10` settings & live Controls · `Alt+Enter` borderless fullscreen toggle.
-
-### Post-Processing & Screen Effects
-
-In **Settings → Graphics → Post-Processing & Screen Effects** (also in `settings.ini` and the in-game `F10` menu), you can toggle:
-
-- **Motion Blur** (`motion_blur`) — camera and object motion blur.
-- **Depth of Field** (`depth_of_field` / `LARP_DEPTH_OF_FIELD=0`) — *experimental*; disables depth-of-field blur so everything stays in focus.
-- **Vignette** (`vignette` / `LARP_VIGNETTE=0`) — *experimental*; disables final-pass corner darkening (re-translates only the ~13 composite shaders on next launch).
-- **Aim & Speed Vignette** (`aim_vignette` / `LARP_AIM_VIGNETTE=0`) — *experimental, build 1.0.2.1*; disables the extra dark vignette and exposure shift while aiming or driving fast.
-- **Dark Screen Edges** (`dark_edges` / `LARP_DARK_EDGES=0`) — *experimental, partial*; disables the dark top/bottom/side screen gradients in both the composite and local-exposure grid.
-- **Heat Haze** (`heat_haze` / `LARP_HEAT_HAZE=0`) — *experimental*; takes the built-in zero-heat-haze skip path in `PS_EarlyComposite_HeatHaze_*` and `CS_*ApplyDiffusionInScattering_HeatHaze`, removing heat shimmer distortion while keeping sky and atmospheric scattering intact.
-
-All five shader/hook toggles default to **On** (leaving the title's look and full shader cache untouched until toggled off).
-
-## Performance
-
-Measured on an **RTX 3070 8 GB** + **Ryzen 5 7600 (6C/12T)**, Xbox Series S preset, **1920×1080**, **DLSS Quality (Preset K)**, **Hardware Ray Tracing ON**, **Native / Frame Generation OFF**, 8 subrender workers, warm caches:
-
-### VODKA v0.4.0 vs LarpCity `v1.2.6-rc.2` (Back-to-Back Warm Runs, `-NoCardTimes`)
-
-| Benchmark | **VODKA v0.4.0** | LarpCity `v1.2.6-rc.2` (`06c7b857`) | Gain |
-| --- | ---: | ---: | ---: |
-| **City — Median (120 s open world)** | **`30.4 fps`** (`33.0 ms`) | `25.4 fps` (`39.4 ms`) | **+19.7%** (`+5.0 fps` / `-6.4 ms`) |
-| **City — Matched Draws (`8.4k–9.1k`)** | **`29.8 fps`** | `26.0 fps` | **+14.6%** (`+3.8 fps`) |
-| **City — 1% Low (p99 frametime)** | **`23.4 fps`** (`42.8 ms`) | `20.4 fps` (`49.1 ms`) | **+14.7%** (`+3.0 fps`) |
-| **City — CPU Frame Prep** | **`3.9 ms`** | `6.3 ms` | **-38.1%** (`-2.4 ms`) |
-| **Prologue — Median (best of 2 `rc.2`)** | **`47.0 fps`** | `43.2 fps` | **+8.8%** (`+3.8 fps`) |
-| **Prologue — 1% Low (p99 frametime)** | **`36.2 fps`** | `33.0 fps` | **+9.7%** (`+3.2 fps`) |
-| **Prologue — Peak VRAM** | **`6,122 MB`** | `6,414 MB` | **-292 MB** |
-
-### Deterministic Prologue Cutscene (Historical Progression, `-NoCardTimes`)
-
-| Metric / Draw Band | Original `cnf` v2 (`ce75e9b`) | **VODKA v0.2.2** | **VODKA v0.3.0 (Fat LTO + PGO)** | Gain vs `cnf` v2 |
-| --- | --- | --- | --- | --- |
-| **Overall Median FPS** | `40.20 fps` (`25.60 ms`) | `49.70 fps` (`20.10 ms`) | **`49.70 fps`** (`20.10 ms`) | **+23.6%** (`-5.50 ms`) |
-| **Overall Mean FPS** | `36.34 fps` | `45.59 fps` | **`47.11 fps`** | **+29.6%** |
-| **500–2000 draws** (interior / close-ups) | `43.80 fps` (`23.90 ms`) | `52.50 fps` (`19.10 ms`) | **`55.20 fps`** (`18.10 ms`) | **+26.0%** (`-5.80 ms`) |
-| **3000–4500 draws** (heavy outdoor / water) | `27.60 fps` (`36.20 ms`) | `35.90 fps` (`27.80 ms`) | **`38.60 fps`** | **+39.9%** |
-| **4500–7000 draws** (peak complexity) | `31.50 fps` (`31.70 ms`) | `35.90 fps` (`27.80 ms`) | **`36.90 fps`** | **+17.1%** |
-| **Time to World Entry** | `60.5 s` | `52.4 s` | **`42.4 s`** | **-29.9%** (`-18.1 s`) |
-| **Peak VRAM** | `7511 MB` | `7428 MB` | **`6415 MB`** | **-1096 MB** |
-
-### Apples-to-Apples Same-Path `v0.2.2` → `v0.3.0` Progression (`LARP_CARD_TIMES=1`, `-Fast`)
-
-| Build (same binary path & warm cache) | Overall Median | Mean | 1% Low | CPU Prep Median | `500–2000` draws | `3000–4500` draws |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **VODKA v0.2.2** baseline | `38.70 fps` (`26.00 ms`) | `39.67 fps` | `25.40 fps` | `6.20 ms` | `49.50 fps` (`22.00 ms`) | `30.20 fps` |
-| **VODKA v0.3.0 (Fat LTO + PGO)** | **`50.00 fps`** (`20.00 ms`) | **`47.14 fps`** | **`33.40 fps`** | **`3.00 ms`** | **`55.70 fps`** (`18.40 ms`) | **`37.60 fps`** |
-| **Net `v0.3.0` Gain vs `v0.2.2`** | **+11.30 FPS (+29.2%)** | **+7.47 FPS** | **+8.00 FPS (+31.5%)** | **-3.20 ms (>2×)** | **+6.20 FPS (-3.60 ms)** | **+7.40 FPS (+24.5%)** |
-
-### Open-World City Stress Test (`v0.3.0`, 15 s warmup + 120 s measurement, `-NoCardTimes`, 7000+ draws)
-
-- **Overall:** **`33.00 fps` median** (`30.30 ms`), **`32.96 fps` mean**, **`48.4 s` world entry**, **`5867 MB` peak VRAM** (with NVIDIA DXCache trimmer reclaiming up to **~3.0 GB** of system RAM working set and `sendprep` gaining up to **1.29 ms/frame** of CPU/GPU overlap).
-- **By draw band:** `3000–4500`: **`37.70 fps`** · `4500–7000`: **`33.10 fps`** · `7000+`: **`32.00 fps`** (`31.30 ms`).
-
-In addition to Sprints 1–8 (which cut D3D12 command-list submissions from **152.5 to 78 lists/frame** and stripped >28,000 static DXIL instructions while keeping bit-exact unfused `SV_Position` invariance), `v0.3.0` adds Fat LTO + Prologue/City PGO (`x86-64-v3`), `RaytraceVBuffer` release-counter removal & `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES` across 81 compute RT shaders, VRAM `LiveSlab` + `PREFER_FAST_TRACE` DXR acceleration, lock-free descriptor & region hot paths, 8 GB VRAM size-segregated heaps + `ownedslab` + `placeline`, split `sendprep` submissions, the complete **Gimzzy v3.0.0** audio-crackling and RAM/VRAM leak fix pack, and `larp-shader` exact mesh output counts & native f16/interp fixes. See the [changelog](CHANGELOG.md) for full details.
-
-### Offline shader prewarming
-
-To pre-translate shaders into the active `LARP_CACHE_DIR\shaders` cache before launching (also integrated into the GUI launcher):
-
-```powershell
-.\vodka.exe prepare-shaders 'F:\Games\Xbox Series Title' --pipelines
-```
-
-## Build from source
-
-Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and Windows SDK, and an x64 DirectX Shader Compiler. This checkout specifies its Rust toolchain in `rust-toolchain.toml`. The packaging script looks for DXC in `DXC`, the Windows Kits, the Vulkan SDK under `C:\VulkanSDK`, and PATH, in that order. Set `DXC` explicitly if you need a specific compiler version.
-
-```powershell
-.\scripts\build-release.ps1
-```
-
-The script builds `vodka.exe` with `-C target-cpu=x86-64-v3`, compiles the replacement shaders through Cargo, and writes `dist\vodka-win64`, its ZIP, and `dist\SHA256SUMS.txt`. Use `-TargetDir` to choose the Cargo output location or `-SkipBuild` to repackage an existing compatible release build. To run a source build, extract the resulting ZIP outside the checkout and follow the quick start.
-
-For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `pnpm install` and `pnpm tauri build`. The packager bundles the launcher as `vodka-launcher.exe` when available.
-
-## License and credits
-
-VODKA is licensed under **GPL-3.0-or-later**. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
-
-- **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).
-- **XCL**, by ivall and contributors, served as a reference for title behavior. The resulting fixes were written in VIctory's code. [XCL](https://github.com/ivall/xcl).
-- **Darner**, by TrustNo1 and contributors, provided mouse and keyboard bindings, 1:1 mouse look, map and menu hooks, and post-processing shader/hook strips (`depth_of_field`, `vignette`, `aim_vignette`, `dark_edges`, originally by way of VIda and ZiZc3's VI-Patch) ported from `v2026.12.04.01`. Darner also provided the benchmark baseline. [Darner](https://git.gtahub.st/TrustNo1/Darner).
-- **larp (CNF build)** and its contributors provided the direct source base for this fork. [CNF-larp-GTA-6](https://github.com/roystonfernz21/CNF-larp-GTA-6).
-- **Community Enhanced larp** (`gamingwithhomie/larp`) and its contributors provided several ported correctness, stability, performance, and screen-effect toggles (save recovery, indirect-record validation, BC7 dictionary decoding, GPU buffer sync/readback, `Wait32BitValueX` mask, Chapter 1 hang fix, upload deduplication, VRAM/RT/query optimizations, and PR #591 screen-effect wiring). [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp).
-- **VI-Ultrawide**, by outcome, provides ultrawide and any-resolution support with a scaled HUD (v0.1.9, built in as `crates/larp-ultrawide`). [outcome/VI-Ultrawide](https://github.com/outcome/VI-Ultrawide).
-- **Universal MFG-Unlocker** (`dashdogy/MFG-Unlocker`), downloaded on demand with pinned SHA-256 verification by the launcher and `scripts/get-runtimes.ps1`, unlocks native Streamline DLSS Frame Generation on RTX 20/30/40 GPUs. [dashdogy/MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker).
-- **OceanDrive**, by SpaYco and contributors (GPL-3.0), provided async depth-tested geometry / depth-only / shadow / quad-mask PSO compilation, slow PSO stall diagnostics, Series S native TAAU upscaler fallback, and automatic NVIDIA shader-heap profile setup. [OceanDrive](https://oceanport.site/SpaYco/OceanDrive).
-- **Upstream `larpcity/larp`** contributors (GPL-3.0-or-later) provided dozens of ported CPU/GPU/DXR/shader/correctness improvements integrated across `v0.3.0`–`v0.4.0` (including `#930`, `#1017`, `#1092`, `#1127`, `#1140`, `#1400`, `#1403`, `#1418`, `#1432`, `#1436`, `#1437`, `#1444`, `#1447`, `#1459`, `#1465`, `#1477`, `#1526`, `#1549`, `#1585`, `#1640`, `#1679`, `#1684`, `#1700`, `#1712`, `#1713`, `#1716`, `#1717`, `#1719`, `#1735`, `#1755`, `#1769`, `#1774`, `#1818`, `#1820`, `#1837`, `#1860`, `#1864`, `#1874`, `#1965`, `#2458`, `#3096`, `#3121`, `#3145`, `#3251`, `#3531`). [larpcity/larp](https://github.com/larpcity/larp).
-- **GIMZZY** (`GimzzyLarpSrcV3.0.0`, GPL-3.0-or-later) provided the audio crackling fix suite (MMCSS `"Pro Audio"` + `THREAD_PRIORITY_TIME_CRITICAL`, x86_64 MXCSR FTZ+DAZ denormal flushing, 60 ms XMA decoded-ahead lead buffer, pooled XMA/Opus buffers, non-blocking refill, 50 ms dry-hold), RAM/VRAM leak & settle-hitch cures (`drivercache` NVIDIA DXCache working-set trimmer, `sweepfree`, `cardwait`, placed-view shape ring & descriptor normalization), GPU overlap/RT improvements (`sendprep`, `placeline`, `cullfirst`, `LARP_RT_FAST_TRACE`), and `larp-shader` passes (`meshexact`, `interphigh`, `f16native`).
-- **DropItLikeItsHot** (`RicerBoy/DropItLikeItsHot`, GPL-3.0-or-later), **MiniXS** (`Androtim/MiniXS`, GPL-3.0-or-later), and **Boxon** (`CaullenOmdahl/Boxon`, GPL-3.0-or-later) provided `LARP_FILLED_LEVELS` (`#764`), the `descriptor::remake` / `with_host_or_pending` fixes (`#469`/`#471`), 64-way address-striped `watch.rs` + 4 KiB dirty tracking + 2 MiB `cold_skip` + hybrid `frame.rs` spin-sleep + dynamic MMCSS `"Games"` worker boost (`MiniXS #482`).
+Licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).

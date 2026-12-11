@@ -189,6 +189,21 @@ extern "system" fn window_proc(
     if larp_gpu::alt_enter(hwnd, message, wparam, lparam) {
         return 0;
     }
+    // [nvfix] Played with a pad: no cursor over the window (not Windows' starting one, which
+    // stayed until a click took the mouse), until the mouse moves again.
+    match message {
+        wm::WM_MOUSEMOVE => super::gameinput::mouse_or_keys_used(),
+        wm::WM_SETCURSOR
+            if (lparam & 0xffff) == wm::HTCLIENT as isize
+                && super::gameinput::pad_in_use()
+                && !crate::settings::is_open() =>
+        {
+            // SAFETY: a plain cursor call on the window's thread.
+            unsafe { wm::SetCursor(std::ptr::null_mut()) };
+            return 1;
+        }
+        _ => {}
+    }
     // Mouse and keyboard (`gameinput::mnk`): buttons, the wheel, the cursor.
     if let Some(handled) = larp_gpu::window_input(hwnd, message, wparam, lparam) {
         return handled;
@@ -295,6 +310,12 @@ pub fn wait_for_previous() {
         WaitForSingleObject(handle, 30_000);
         CloseHandle(handle);
     }
+}
+
+/// [nvfix] The settings menu's and the pause menu's Exit game: ends the game as the console's
+/// close does.
+pub fn exit_game() {
+    end();
 }
 
 fn end() {
