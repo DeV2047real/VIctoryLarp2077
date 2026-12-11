@@ -6,20 +6,20 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
-* **logs\\files.log**: every file the game opens by name, once each, with the time and whether
-  the game was paused or on a menu then (the game's `fiDevice::GetDevice`, address from VISE 0.3.2).
-  For finding the pause menu's layout, whose archives' tables of contents are encrypted on disk.
-  The unnamed in-memory files the game opens while paused or on a menu are also copied to
-  `logs\\files\\` (up to 256 MB a run; the folder is emptied at each start).
-
 * **Options and Exit Game in the game's pause menu**: two rows after Settings. Options opens the
   Larp settings menu over the paused game; closing it goes back to the pause menu. Exit Game opens it
   at its Exit game row: one more A / Enter closes the game (the shader cache kept), B goes back.
-  The rows are copies of the Settings row put into the pause list's layout before the game builds it,
-  relabelled once its widgets exist; their A press is ours. Addresses from VISE 0.3.2 for 1.0.2.1,
-  each checked before a hook goes in (VISE had not run this path); anything unexpected leaves the
-  pause menu as it was. **Off for now**: in play the pause menu was never built from the layout the
-  rows went into (VISE's path does not reach it), so they never showed.
+  The pause menu is a layout file the game unpacks and opens from memory (`SCRN_PauseMenu`, in the
+  game's binary layout format, read and written back byte for byte); when the game opens it, it is
+  given a copy with two more rows, copies of the Settings row with our labels and icons and without
+  its link to the Settings screen. Their text and their A press are ours (addresses from VISE 0.3.2
+  for 1.0.2.1, each checked before a hook goes in). A pause menu not as expected is left as it was.
+  Game build 1.0.2.1 only.
+* **logs\\files.log**: every file the game opens by name, once each, with the time and whether
+  the game was paused or on a menu then (the game's `fiDevice::GetDevice`, address from VISE 0.3.2).
+  The unnamed in-memory files the game opens while paused or on a menu are also copied to
+  `logs\\files\\` (up to 256 MB a run; the folder is emptied at each start). In the build's data
+  folder (`LARP_DATA_DIR`, which VI Launcher sets per build), else `%LOCALAPPDATA%\\larp\\logs`.
 
 * **The settings menu's new look pauses the game**: opened during play (not on a pause menu, the map
   or a loading screen), it holds the game's own pause button for 150 ms (Options on the pad, Esc

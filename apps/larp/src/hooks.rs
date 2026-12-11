@@ -2682,41 +2682,15 @@ mod tests {
     }
 }
 
-// [nvfix] The title's pause menu: rows of ours (Options, Exit Game), after VISE 0.3.2
-// (`larp_hle::pausemenu`, `larp_game::hooks::PauseMenu`).
-static PAUSE_PARSE: AtomicUsize = AtomicUsize::new(0);
-static PAUSE_ATTACH: AtomicUsize = AtomicUsize::new(0);
+// [nvfix] The title's pause menu: rows of ours (Options, Exit Game), put in its layout
+// (`larp_hle::pauselayout`, at the file lookup below), their text, focus and press
+// (`larp_hle::pausemenu`; addresses `larp_game::hooks::PauseMenu`, after VISE 0.3.2).
 static PAUSE_SEND: AtomicUsize = AtomicUsize::new(0);
 static PAUSE_ROUTE: AtomicUsize = AtomicUsize::new(0);
 static TEXT_LOOKUP: AtomicUsize = AtomicUsize::new(0);
 
 /// What the title's text lookup reports as the table an entry of ours came from (VISE's).
 const ANY_TEXT_TABLE: u64 = 0xFFFF_FFFE_A5B6_7FD4;
-
-extern "system" fn pause_parse_detour(parser: usize, element: usize, destination: usize) {
-    thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-    let depth = DEPTH.with(|d| d.get());
-    // SAFETY: the parser's element, on its thread.
-    unsafe { larp_hle::pausemenu::parsing(element, depth) };
-    DEPTH.with(|d| d.set(depth + 1));
-    // SAFETY: the original, same signature.
-    unsafe {
-        std::mem::transmute::<usize, extern "system" fn(usize, usize, usize)>(PAUSE_PARSE.load(Ordering::Acquire))(
-            parser,
-            element,
-            destination,
-        )
-    };
-    DEPTH.with(|d| d.set(depth));
-}
-
-extern "system" fn pause_attach_detour(node: usize, root: usize, first: u8) {
-    larp_hle::pausemenu::attaching(root);
-    // SAFETY: the original, same signature.
-    unsafe {
-        std::mem::transmute::<usize, extern "system" fn(usize, usize, u8)>(PAUSE_ATTACH.load(Ordering::Acquire))(node, root, first)
-    };
-}
 
 extern "system" fn pause_send_detour(widget: usize, message: usize) {
     // SAFETY: the title's message.
@@ -2758,34 +2732,20 @@ extern "system" fn text_lookup_detour(table: *mut u64, hash: u32, exact: u8, fou
 /// [nvfix] Places the pause menu's rows of ours for the build we have them for, after checking
 /// every vtable and function they use. Call before the title runs.
 pub fn pause_menu(blake3_hex: &str, base: usize) {
-    // Off: in play (2026-12-10) the pause menu's six rows were never built from any layout
-    // element of the pause list's shape; the copies went into four other lists (none with the
-    // Settings label in it) and never showed. On again once the pause list's builder is known.
-    const ROWS_FOUND_TO_WORK: bool = false;
-    if !ROWS_FOUND_TO_WORK {
-        tracing::debug!("hook: pause menu rows are off (their layout is not the one the menu is built from)");
-        return;
-    }
     let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.pause_menu) else {
         tracing::debug!("hook: no pause menu rows for this build");
         return;
     };
     // SAFETY: rvas inside this build's image.
     let vtables_hold = p.vtables_point_at.iter().all(|&(vt, f)| unsafe { ((base + vt) as *const usize).read_unaligned() } == base + f);
-    // SAFETY: as above.
-    let code_holds = [p.copy_element, p.insert_after]
-        .iter()
-        .all(|&(rva, bytes)| unsafe { std::slice::from_raw_parts((base + rva) as *const u8, bytes.len()) } == bytes);
-    if !vtables_hold || !code_holds {
-        tracing::warn!(vtables_hold, code_holds, "hook: the pause menu is not as expected; no rows of ours in it");
+    if !vtables_hold {
+        tracing::warn!("hook: the pause menu is not as expected; no rows of ours in it");
         return;
     }
-    let hooks: [(larp_game::hooks::Function, usize, &AtomicUsize, &str); 5] = [
+    let hooks: [(larp_game::hooks::Function, usize, &AtomicUsize, &str); 3] = [
         (p.text_lookup, text_lookup_detour as *const () as usize, &TEXT_LOOKUP, "text lookup"),
         (p.send, pause_send_detour as *const () as usize, &PAUSE_SEND, "widget messages"),
         (p.route, pause_route_detour as *const () as usize, &PAUSE_ROUTE, "input routing"),
-        (p.attach, pause_attach_detour as *const () as usize, &PAUSE_ATTACH, "widget attach"),
-        (p.parse, pause_parse_detour as *const () as usize, &PAUSE_PARSE, "layout parse"),
     ];
     for (f, hook, original, what) in hooks {
         // SAFETY: this build's entry, checked by the detour; the title has not started.
@@ -2795,9 +2755,6 @@ pub fn pause_menu(blake3_hex: &str, base: usize) {
         }
     }
     larp_hle::pausemenu::install(larp_hle::pausemenu::Addresses {
-        copy_element: base + p.copy_element.0,
-        insert_after: base + p.insert_after.0,
-        row_vtable: base + p.row_vtable,
         text_vtables: p.text_vtables.map(|v| base + v),
         focus_gained: base + p.focus_gained,
         focus_lost: base + p.focus_lost,
@@ -2805,12 +2762,18 @@ pub fn pause_menu(blake3_hex: &str, base: usize) {
     });
 }
 
-// [nvfix] Every file the title opens by name, once each, to logs\files.log (`larp_hle::filelog`).
+// [nvfix] The title's file lookup: the pause menu's layout swapped for ours (`larp_hle::pauselayout`),
+// and every file it opens by name, once each, to logs\files.log (`larp_hle::filelog`).
 static FILE_DEVICE: AtomicUsize = AtomicUsize::new(0);
 
 extern "system" fn file_device_detour(path: *const std::ffi::c_char, read_only: u32) -> *mut c_void {
-    // SAFETY: the title's path.
-    unsafe { larp_hle::filelog::opened(path) };
+    // SAFETY: the title's path, before its device is looked up (and its file opened by it).
+    unsafe {
+        if larp_hle::pausemenu::on() {
+            larp_hle::pauselayout::swap(path);
+        }
+        larp_hle::filelog::opened(path);
+    }
     // SAFETY: the original, same signature.
     unsafe {
         std::mem::transmute::<usize, extern "system" fn(*const std::ffi::c_char, u32) -> *mut c_void>(

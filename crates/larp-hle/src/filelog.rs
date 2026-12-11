@@ -1,12 +1,13 @@
-//! [nvfix] The files the title opens by name, once each, to `logs\files.log` in the package
-//! (`%LOCALAPPDATA%\larp`): when (ms from the first), whether the title was paused or on a
-//! menu then (`crate::mousehook`), and the path as the title gave it. For finding the pause
+//! [nvfix] The files the title opens by name, once each, to `logs\files.log` in the build's
+//! data folder (`LARP_DATA_DIR`, which VI Launcher sets per build), or in the package
+//! (`%LOCALAPPDATA%\larp`) without one: when (ms from the first), whether the title was paused
+//! or on a menu then (`crate::mousehook`), and the path as the title gave it. For finding the pause
 //! menu's layout among the title's archives, whose table of contents is encrypted on disk.
 //! The hook: `apps/larp` `hooks.rs` `file_log` (`rage::fiDevice::GetDevice`).
 //!
 //! The title also opens data it has already unpacked as `memory:$<address>,<length>,0:`, with
 //! no name: the pause menu's files come this way. Those opened while paused or on a menu
-//! (not while loading) are copied to `logs\\files\\<ms>_<length>.bin`, up to [`DUMP_LIMIT`]
+//! (not while loading) are copied to `logs\files\<ms>_<length>.bin`, up to [`DUMP_LIMIT`]
 //! bytes in all, and their log line ends with `\tsaved`.
 
 use std::collections::HashSet;
@@ -23,7 +24,11 @@ struct Log {
 }
 
 static LOG: LazyLock<Mutex<Log>> = LazyLock::new(|| {
-    let logs = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("larp").join("logs"));
+    let logs = std::env::var_os("LARP_DATA_DIR")
+        .filter(|d| !d.is_empty())
+        .map(|d| std::path::PathBuf::from(d).join("logs"))
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("larp").join("logs")))
+        .filter(|l| std::fs::create_dir_all(l).is_ok());
     let file = logs.as_ref().and_then(|l| std::fs::File::create(l.join("files.log")).ok());
     let dir = logs.map(|l| l.join("files")).filter(|d| {
         // A fresh folder each run: the old copies go first.
