@@ -6,6 +6,8 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Mods load their own DLLs first**: a mod's imports (the Spotify radio's audio and Media Foundation DLLs) load before the
+  loader lock is taken for the mod itself, so a start no longer stops there with no window. Each mod's load is logged.
 * **Spotify on the radio wheel**: GTA VI Spotify Radio 0.3.2-rc.1 (c4k3ss, MIT) in
   `third_party/vi_radio`, built by `tools/build-spotify-radio.ps1` into `%LOCALAPPDATA%\larp\mods`. Built
   with its self-update switched off at build time (feature `bundled`): it does not contact GitHub or

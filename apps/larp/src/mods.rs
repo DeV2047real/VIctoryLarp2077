@@ -81,6 +81,12 @@ fn load_mod(path: &Path) -> Result<(), u32> {
         fn LdrLockLoaderLock(flags: u32, state: *mut u32, cookie: *mut usize) -> i32;
         fn LdrUnlockLoaderLock(flags: u32, cookie: usize) -> i32;
     }
+    // The mod's own imports load first, without the lock held: a system DLL loaded under a lock
+    // taken by hand (the audio endpoints' mmdevapi, Media Foundation's mfplat, as the Spotify radio
+    // mod imports) can wait on another thread that waits on the loader lock, and the start stops
+    // there. With them in, only the mod itself loads under the lock.
+    tracing::info!(path = %path.display(), "mod: loading");
+    preload_imports(path);
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let mut cookie = 0usize;
     // SAFETY: the loader lock is a recursive lock: LoadLibraryW takes it again on this thread.
@@ -100,6 +106,55 @@ fn load_mod(path: &Path) -> Result<(), u32> {
         unsafe { LdrUnlockLoaderLock(0, cookie) };
     }
     result.map(|_| ())
+}
+
+/// Loads the DLLs the PE file at `path` imports (its import directory, read from the file), each
+/// by name from the system's search, and keeps them loaded. Nothing of the mod runs. Unreadable
+/// files and names that do not load are left to `LoadLibraryW` of the mod, which reports them.
+#[cfg(windows)]
+fn preload_imports(path: &Path) {
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+    let Ok(file) = std::fs::read(path) else { return };
+    for name in import_names(&file) {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: a NUL-terminated UTF-16 name; a system DLL, as the mod would load it.
+        unsafe { LoadLibraryW(wide.as_ptr()) };
+    }
+}
+
+/// The DLL names of a PE32+ file's import directory, in order; empty for anything else.
+fn import_names(file: &[u8]) -> Vec<String> {
+    let u16_at = |at: usize| file.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let u32_at = |at: usize| file.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let mut names = Vec::new();
+    let Some(pe) = u32_at(0x3C) else { return names };
+    if file.get(pe..pe + 4) != Some(b"PE\0\0") {
+        return names;
+    }
+    let (Some(sections), Some(optional_size)) = (u16_at(pe + 6), u16_at(pe + 20)) else { return names };
+    let optional = pe + 24;
+    if u16_at(optional) != Some(0x20B) {
+        return names;
+    }
+    // A virtual address to its offset in the file, by the section headers.
+    let offset = |rva: usize| {
+        (0..sections).find_map(|i| {
+            let header = optional + optional_size + i * 40;
+            let (size, va, raw) = (u32_at(header + 8)?, u32_at(header + 12)?, u32_at(header + 20)?);
+            (rva >= va && rva < va + size).then(|| rva - va + raw)
+        })
+    };
+    let Some(mut desc) = u32_at(optional + 112 + 8).filter(|&rva| rva != 0).and_then(offset) else { return names };
+    while let Some(name_rva) = u32_at(desc + 12).filter(|&rva| rva != 0) {
+        let Some(at) = offset(name_rva) else { break };
+        let end = file[at..].iter().position(|&b| b == 0).map_or(file.len(), |n| at + n);
+        names.push(String::from_utf8_lossy(&file[at..end]).into_owned());
+        desc += 20;
+        if names.len() > 256 {
+            break;
+        }
+    }
+    names
 }
 
 #[cfg(not(windows))]
@@ -509,6 +564,14 @@ pub fn load_mods() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn import_names_reads_this_test_programs_imports() {
+        let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let names = super::import_names(&exe);
+        assert!(names.iter().any(|n| n.eq_ignore_ascii_case("kernel32.dll")), "{names:?}");
+        assert!(super::import_names(b"MZ not a program").is_empty());
+    }
+
     use super::{ModEvent, load_folders};
     use std::path::PathBuf;
 
