@@ -8,7 +8,9 @@
 //! The title also opens data it has already unpacked as `memory:$<address>,<length>,0:`, with
 //! no name: the pause menu's files come this way. Those opened while paused or on a menu
 //! (not while loading) are copied to `logs\files\<ms>_<length>.bin`, up to [`DUMP_LIMIT`]
-//! bytes in all, and their log line ends with `\tsaved`.
+//! bytes in all, and their log line ends with `\tsaved`. The UI's own files (layouts and movies,
+//! [`is_ui`]) are copied whenever they are opened, each content once: the settings screen is
+//! read while the title loads, before any menu.
 
 use std::collections::HashSet;
 use std::ffi::{CStr, c_char};
@@ -21,6 +23,8 @@ struct Log {
     file: Option<std::fs::File>,
     dir: Option<std::path::PathBuf>,
     dumped: usize,
+    /// The contents of the UI files copied (their hash and length).
+    ui: HashSet<(u64, usize)>,
 }
 
 static LOG: LazyLock<Mutex<Log>> = LazyLock::new(|| {
@@ -35,13 +39,25 @@ static LOG: LazyLock<Mutex<Log>> = LazyLock::new(|| {
         let _ = std::fs::remove_dir_all(d);
         std::fs::create_dir_all(d).is_ok()
     });
-    Mutex::new(Log { seen: HashSet::new(), file, dir, dumped: 0 })
+    Mutex::new(Log { seen: HashSet::new(), file, dir, dumped: 0, ui: HashSet::new() })
 });
 
 /// The most bytes copied to `logs\\files` in one run.
 const DUMP_LIMIT: usize = 256 << 20;
 /// The largest single in-memory file copied.
 const DUMP_LARGEST: usize = 32 << 20;
+
+/// Whether a file that begins with `head` is the UI's: a layout (`RBF0`) or a movie (`GFX`).
+fn is_ui(head: &[u8]) -> bool {
+    head.starts_with(b"RBF0") || head.starts_with(b"GFX")
+}
+
+fn hash(data: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    h.write(data);
+    h.finish()
+}
 
 /// The address and length in `memory:$<address hex>,<length>,...`.
 fn memory_file(path: &[u8]) -> Option<(usize, usize)> {
@@ -91,12 +107,15 @@ pub unsafe fn opened(path: *const c_char) {
     log.seen.insert(bytes.to_vec());
     let paused = crate::mousehook::menu_or_paused_cause().unwrap_or("-");
     let mut text = line(ms, paused, bytes);
-    if paused != "no_local_player" && paused != "-"
-        && let Some((at, len)) = memory_file(bytes)
+    let on_menu = paused != "no_local_player" && paused != "-";
+    if let Some((at, len)) = memory_file(bytes)
         && len <= DUMP_LARGEST
         && log.dumped + len <= DUMP_LIMIT
+        && let ui = len >= 4 && copy(at, 4).is_some_and(|head| is_ui(&head))
+        && (on_menu || ui)
         && let Some(dir) = log.dir.clone()
         && let Some(data) = copy(at, len)
+        && (!ui || log.ui.insert((hash(&data), len)))
         && std::fs::write(dir.join(format!("{ms}_{len}.bin")), &data).is_ok()
     {
         log.dumped += len;
@@ -121,6 +140,12 @@ mod tests {
         assert_eq!(memory_file(b"memory:$0000000EBC9EB000,8711,0:"), Some((0xE_BC9E_B000, 8711)));
         assert_eq!(memory_file(b"common:/data/x.meta"), None);
         assert_eq!(memory_file(b"memory:$0,5,0:"), None);
+    }
+
+    #[test]
+    fn the_ui_s_files_are_known_by_their_first_bytes() {
+        assert!(is_ui(b"RBF0") && is_ui(b"GFX\x0b"));
+        assert!(!is_ui(b"PAMH") && !is_ui(b"{\"$0"));
     }
 
     #[test]

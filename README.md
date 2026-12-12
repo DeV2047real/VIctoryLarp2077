@@ -174,6 +174,6 @@ in `docs/environment-variables.md`.
 - [GTA VI Spotify Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio) 0.3.2-rc.1 (MIT) by c4k3ss: the Spotify
   station in `third_party/vi_radio` (its LICENSE is beside it).
 - [VISE](https://github.com/letilav0/VISE) 0.3.2 (MIT) by letilav0, 5TXdYWK and contributors: the pause menu's
-  layout, widget and text-label addresses behind the Options and Exit Game rows.
+  layout, widget and text-label addresses behind the Runner Options and Exit Game rows.
 
 Licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).

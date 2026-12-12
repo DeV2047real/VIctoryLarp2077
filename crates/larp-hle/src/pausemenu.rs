@@ -66,7 +66,7 @@ static FOCUSED: AtomicU8 = AtomicU8::new(0);
 /// The hooks are in: the layout gets our rows from now.
 pub fn install(at: Addresses) {
     let _ = AT.set(at);
-    tracing::info!("pause menu: Options and Exit Game rows on");
+    tracing::info!("pause menu: Runner Options and Exit Game rows on");
 }
 
 /// Whether our rows' text, focus and press are handled (the layout gets them only then).
@@ -117,9 +117,17 @@ extern "system" fn entry_other(_: *const TextEntry, _: i32, _: *mut u8) -> bool 
 }
 
 static ENTRY_VTABLE: OnceLock<[usize; 6]> = OnceLock::new();
-static ENTRIES: OnceLock<[TextEntry; 2]> = OnceLock::new();
+static ENTRIES: OnceLock<[TextEntry; 4]> = OnceLock::new();
 
-fn entries() -> &'static [TextEntry; 2] {
+/// Our texts in the title's screens: their label, and their key in our catalogs.
+const TEXTS: [(u32, &str); 4] = [
+    (OPTIONS, "pause.options"),
+    (EXIT, "pause.exit_game"),
+    (joaat(crate::phonelayout::NAME_KEY), "phone.browser"),
+    (joaat(crate::phonelayout::TEST_KEY), "phone.test_picture"),
+];
+
+fn entries() -> &'static [TextEntry; 4] {
     ENTRIES.get_or_init(|| {
         let other = entry_other as *const () as usize;
         let vtable = ENTRY_VTABLE.get_or_init(|| [other, entry_get as *const () as usize, other, other, other, other]);
@@ -127,20 +135,13 @@ fn entries() -> &'static [TextEntry; 2] {
             let text = std::ffi::CString::new(larp_core::i18n::text(key)).unwrap_or_default();
             Box::leak(text.into_boxed_c_str()).as_ptr().cast::<u8>()
         };
-        [
-            TextEntry { vtable, text: leak("pause.options") },
-            TextEntry { vtable, text: leak("pause.exit_game") },
-        ]
+        TEXTS.map(|(_, key)| TextEntry { vtable, text: leak(key) })
     })
 }
 
 /// The title looks up text label `hash`: ours, or `None` for the title's own.
 pub fn text(hash: u32) -> Option<*const c_void> {
-    let slot = match hash {
-        OPTIONS => 0,
-        EXIT => 1,
-        _ => return None,
-    };
+    let slot = TEXTS.iter().position(|t| t.0 == hash)?;
     if !on() {
         return None;
     }
@@ -247,7 +248,7 @@ pub unsafe fn routing(event: usize) -> bool {
             std::thread::spawn(crate::modules::lifecycle::exit_game);
         }
     } else {
-        tracing::info!("pause menu: Options pressed");
+        tracing::info!("pause menu: Runner Options pressed");
         crate::settings::open_from_pause(false);
     }
     true

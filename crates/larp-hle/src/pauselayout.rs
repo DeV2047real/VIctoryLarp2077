@@ -213,16 +213,16 @@ fn memory_path(path: &[u8]) -> Option<(usize, usize, &[u8])> {
     (at != 0 && len != 0).then_some((at, len, owned))
 }
 
-/// Our copy of the pause screen, kept for the run: the title's bytes it was made from and the
-/// changed bytes (never freed: the title reads it while the menu is open).
+/// Our copy of a screen, kept for the run: the title's bytes it was made from and the changed
+/// bytes (never freed: the title reads it while the screen is open).
 struct Made {
     from: Vec<u8>,
     to: &'static [u8],
 }
 
 static MADE: Mutex<Vec<Made>> = Mutex::new(Vec::new());
-/// The most different pause screens made in a run (one is expected).
-const MADE_LIMIT: usize = 4;
+/// The most different screens made in a run (the pause menu's and the phone's are expected).
+const MADE_LIMIT: usize = 8;
 /// The largest file looked at.
 const LARGEST: usize = 4 << 20;
 
@@ -251,8 +251,8 @@ fn writable(at: usize, len: usize) -> bool {
         && at + len <= info.BaseAddress as usize + info.RegionSize
 }
 
-/// The changed pause screen for the title's `bytes`, made once.
-fn made_for(bytes: Vec<u8>) -> Option<&'static [u8]> {
+/// The changed screen for the title's `bytes`, made once by `change`.
+fn made_for(bytes: Vec<u8>, change: fn(&[u8]) -> Option<Vec<u8>>) -> Option<&'static [u8]> {
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(m) = made.iter().find(|m| m.from == bytes) {
         return Some(m.to);
@@ -260,7 +260,7 @@ fn made_for(bytes: Vec<u8>) -> Option<&'static [u8]> {
     if made.len() >= MADE_LIMIT {
         return None;
     }
-    let to: &'static [u8] = Box::leak(edit(&bytes)?.into_boxed_slice());
+    let to: &'static [u8] = Box::leak(change(&bytes)?.into_boxed_slice());
     made.push(Made { from: bytes, to });
     Some(to)
 }
@@ -273,7 +273,8 @@ fn path_for(to: &[u8], owned: &[u8]) -> Vec<u8> {
     p
 }
 
-/// The title asks for the device of `path`: the pause screen's path is pointed at our copy.
+/// The title asks for the device of `path`: the pause screen's, or the phone's home screen's
+/// (`crate::phonelayout`), is pointed at our copy.
 /// True when it was. Call only while `crate::pausemenu::on()`: our rows do nothing otherwise.
 ///
 /// # Safety
@@ -290,21 +291,26 @@ pub unsafe fn swap(path: *const c_char) -> bool {
         return false;
     }
     let Some(bytes) = copy(at, len) else { return false };
-    if !bytes.windows(SCREEN.len()).any(|w| w == SCREEN) {
+    let has = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
+    let (what, change): (_, fn(&[u8]) -> Option<Vec<u8>>) = if has(SCREEN) {
+        ("pause menu", edit)
+    } else if has(crate::phonelayout::SCREEN) && crate::phonelayout::on() {
+        ("phone", crate::phonelayout::edit)
+    } else {
         return false;
-    }
-    let Some(to) = made_for(bytes) else {
-        tracing::warn!(len, "pause menu: its layout is not as expected; no rows of ours");
+    };
+    let Some(to) = made_for(bytes, change) else {
+        tracing::warn!(len, "{what}: its layout is not as expected; nothing of ours in it");
         return false;
     };
     let new = path_for(to, owned);
     if new.len() != text.len() || !writable(path as usize, new.len()) {
-        tracing::warn!(old = text.len(), new = new.len(), "pause menu: its layout's path cannot take ours; no rows of ours");
+        tracing::warn!(old = text.len(), new = new.len(), "{what}: its layout's path cannot take ours; nothing of ours in it");
         return false;
     }
     // SAFETY: the title's path, writable and as long as ours (its NUL stays).
     unsafe { std::ptr::copy_nonoverlapping(new.as_ptr(), path as *mut u8, new.len()) };
-    tracing::info!(from = len, to = to.len(), "pause menu: its layout given with our rows");
+    tracing::info!(from = len, to = to.len(), "{what}: its layout given with ours in it");
     true
 }
 

@@ -35,6 +35,7 @@ pub mod modules;
 pub mod mousehook;
 pub mod pauselayout;
 pub mod pausemenu;
+pub mod phonelayout;
 mod registry;
 pub mod rainrange;
 pub mod rbf;

@@ -1,11 +1,12 @@
 //! [nvfix] The settings menu's new look, ported from LarpCity v1.3.0 (GPL-3.0-or-later;
 //! `crates/larp-hle/src/settings/look.rs`, after Darner's F1 menu): the whole
-//! picture in a plum gradient, the tabs along the top, the rows of the tab
+//! picture in the plum fade and colours of the title's own settings, with palms
+//! (`super::palms`) behind, the tabs along the top, the rows of the tab
 //! on the left and what the row picked does on the right. The rows, their
 //! values and what changing them does are the menu's (`super::menu`); this
 //! file says which tab and section a row is in and how it all looks.
 //!
-//! Painted on the processor with GDI (Bahnschrift and Verdana) into a
+//! Painted on the processor with GDI (Bahnschrift and Segoe UI) into a
 //! picture the size of the output only when something changes, and blended
 //! over the game by each pixel's alpha (`larp_gpu::overlay`): the
 //! background 20% see-through, the text and the controls solid. The layout
@@ -762,22 +763,21 @@ pub(super) fn show(s: &State) -> bool {
 
 type Rgb = (u8, u8, u8);
 
-const PLUM_TL: Rgb = (0x5A, 0x2E, 0x63);
-const PLUM_BL: Rgb = (0x45, 0x24, 0x56);
-const PLUM_TR: Rgb = (0x92, 0x4D, 0x8A);
-const PLUM_BR: Rgb = (0x5B, 0x25, 0x65);
+/// The title's settings' own colours, as they come out on screen: the fade's dark end (bottom
+/// left, and the palms) and its light end (top right), the picked row and tab, what is on.
+const PLUM_DARK: Rgb = (0x43, 0x2C, 0x4F);
+const PLUM_LIGHT: Rgb = (0x90, 0x51, 0x86);
 const WHITE: Rgb = (0xFF, 0xFF, 0xFF);
-const IVORY: Rgb = (0xFB, 0xF3, 0xED);
-const LILAC: Rgb = (0xD5, 0xA2, 0xD4);
-const INK: Rgb = (0x24, 0x00, 0x38);
-const PINK: Rgb = (0xFD, 0x74, 0xAF);
+const IVORY: Rgb = (0xF9, 0xF9, 0xF9);
+const INK: Rgb = (0x2A, 0x1C, 0x32);
+const PINK: Rgb = (0xFF, 0x8B, 0xB4);
 const DIM: Rgb = (0xB8, 0x9C, 0xC0);
 /// [nvfix] The marks on the white key badges and button icons, as the game's own prompts: near black.
 const KEY_INK: Rgb = (0x16, 0x0E, 0x1A);
 
 const TITLE_FACE: &str = "Bahnschrift SemiBold Condensed";
 const HEAD_FACE: &str = "Bahnschrift SemiBold Condensed";
-const BODY_FACE: &str = "Verdana";
+const BODY_FACE: &str = "Segoe UI";
 const CHINESE_FACE: &str = "Microsoft YaHei UI";
 
 #[repr(C)]
@@ -1026,6 +1026,40 @@ impl Canvas {
             for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
                 let cy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).clamp(0.0, 1.0);
                 Self::put(px, w, h, x, y, c, cx * cy, true);
+            }
+        }
+    }
+
+    /// [nvfix] The row picked, as the title's settings show it: white to nearly half its width,
+    /// then thinning out to the right along a slant, in a fine light frame.
+    fn picked_row(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, slant: f32, line: f32) {
+        let (w, h) = (self.w, self.h);
+        let px = self.px();
+        let (from, span) = (x0 + (x1 - x0) * 0.46, (x1 - x0) * 0.54);
+        for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
+            let cy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).clamp(0.0, 1.0);
+            let lean = slant * ((y as f32 + 0.5 - y0) / (y1 - y0).max(1.0) - 0.5);
+            let edge_y = (y as f32 + 0.5) - y0 < line || y1 - (y as f32 + 0.5) < line;
+            for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(w) {
+                let cx = (x1.min(x as f32 + 1.0) - x0.max(x as f32)).clamp(0.0, 1.0);
+                let t = ((x as f32 + 0.5 + lean - from) / span).clamp(0.0, 1.0);
+                let edge = edge_y || x1 - (x as f32 + 0.5) < line;
+                let a = 1.0 - 0.64 * t + if edge { 0.10 * t } else { 0.0 };
+                Self::put(px, w, h, x, y, IVORY, a * cx * cy, true);
+            }
+        }
+    }
+
+    /// [nvfix] The line under a row: it thins out over the last part, as the title's do.
+    fn row_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
+        let (w, h) = (self.w, self.h);
+        let px = self.px();
+        for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(w) {
+            let t = ((x as f32 + 0.5 - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
+            let a = 0.15 * ((1.0 - t) / 0.35).min(1.0);
+            for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
+                let cy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).clamp(0.0, 1.0);
+                Self::put(px, w, h, x, y, WHITE, a * cy, false);
             }
         }
     }
@@ -1292,16 +1326,21 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let mut c = Canvas::new(w, h, v.chinese)?;
     let k = (w as f32 / 1920.0).min(h as f32 / 1080.0);
     let geo = Geo { k, ox: (w as f32 - 1920.0 * k) / 2.0, oy: (h as f32 - 1080.0 * k) / 2.0, text: v.text };
-    // The background: the plum gradient (darkest bottom left, lightest top right), see-through.
+    // [nvfix] The background: the title's own fade (darkest bottom left, lightest top right),
+    // the palms in its darkest colour over it, see-through where that is asked for.
     {
         let alpha = (255.0 * (1.0 - f32::from(v.see) / 100.0)).round() as u8;
         let (fw, fh) = ((w.max(2) - 1) as f32, (h.max(2) - 1) as f32);
+        let palms = super::palms::mask(w, h);
         let px = c.px();
         for y in 0..h as usize {
             let t = y as f32 / fh;
-            let (l, r) = (mix_rgb(PLUM_TL, PLUM_BL, t), mix_rgb(PLUM_TR, PLUM_BR, t));
             for x in 0..w as usize {
-                let col = mix_rgb(l, r, x as f32 / fw);
+                // Along the fade: even from about a third on, slower below it.
+                let v = 0.3855 + 0.94 * x as f32 / fw - 0.90 * t;
+                let light = if v < 0.3 { (v + 0.3) * 0.32 / 0.6 } else { 0.32 + (v - 0.3) * 0.68 / 0.7 };
+                let light = light.clamp(0.0, 1.0) * (1.0 - f32::from(palms[y * w as usize + x]) / 255.0);
+                let col = mix_rgb(PLUM_DARK, PLUM_LIGHT, light);
                 let i = (y * w as usize + x) * 4;
                 px[i..i + 4].copy_from_slice(&[col.2, col.1, col.0, alpha]);
             }
@@ -1358,10 +1397,17 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         let active = i == v.tab;
         let (hh, s) = (ty1 - ty0, slant);
         // Both sides lean as "/": the bottom further left than the top.
-        c.shape((x0 - s, ty0, x1 + s, ty1), WHITE, if active { 1.0 } else { 0.16 }, !active, |px, py| {
+        let inside = |px: f32, py: f32| {
             let off = s * ((py - ty0) / hh - 0.5);
             (x0 - off - px).max(px - (x1 - off)).max(ty0 - py).max(py - ty1)
-        });
+        };
+        let around = (x0 - s, ty0, x1 + s, ty1);
+        c.shape(around, if active { IVORY } else { WHITE }, if active { 1.0 } else { 0.08 }, !active, inside);
+        if !active {
+            // [nvfix] The title's tabs are framed.
+            let t = geo.s(1.0).max(1.0);
+            c.shape(around, WHITE, 0.24, false, |px, py| (inside(px, py) + t / 2.0).abs() - t / 2.0);
+        }
         let tw = c.width(name, tab_font);
         c.text(x0 + (widths[i] - tw) / 2.0, tmid, name, tab_font, if active { INK } else { WHITE });
     }
@@ -1451,9 +1497,9 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                 let picked = i == v.picked;
                 let ink = if picked { INK } else if *dim { DIM } else { WHITE };
                 if picked {
-                    c.gradient(geo.x(lx0), geo.y(y0 + 2.0), geo.x(lx1), geo.y(y1 - 2.0), IVORY, LILAC);
+                    c.picked_row(geo.x(lx0), geo.y(y0), geo.x(lx1), geo.y(y1), geo.s(40.0), line_t);
                 } else {
-                    c.rect(geo.x(lx0), geo.y(y1) - line_t, geo.x(950.0), geo.y(y1), WHITE, 0.18, false);
+                    c.row_line(geo.x(lx0), geo.y(y1) - line_t, geo.x(lx1), geo.y(y1));
                 }
                 if *pending {
                     c.disc(geo.x(lx0 + 7.0), mid, geo.s(3.5), PINK);
@@ -1481,7 +1527,11 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         let shown = (bottom - top) / total;
         let t0 = top + (bottom - top) * (scroll / total);
         let t1 = (t0 + (bottom - top) * shown).min(bottom);
-        c.rect(bx0, geo.y(t0), bx1, geo.y(t1), WHITE, 0.3, true);
+        let (y0, y1, r) = (geo.y(t0), geo.y(t1), (bx1 - bx0) / 2.0);
+        c.shape((bx0, y0, bx1, y1), WHITE, 0.3, true, |px, py| {
+            let dy = (y0 + r - py).max(py - (y1 - r)).max(0.0);
+            ((px - (bx0 + r)).powi(2) + dy * dy).sqrt() - r
+        });
     }
 
     // The help on the right: the title level with the first heading, a pink line under it,
@@ -1650,7 +1700,36 @@ mod tests {
     #[ignore = "writes a picture; run with LARP_MENU_SHOT"]
     fn look_picture() {
         let Some(path) = std::env::var_os("LARP_MENU_SHOT") else { return };
-        let (w, h, px) = paint(&sample(false), 1920, 1080).unwrap();
+        // A fuller page than the test's.
+        let mut v = sample(false);
+        let row = |label: &str, value: &str, values: &[&str], control, dim| Line::Row {
+            label: label.into(),
+            value: value.into(),
+            values: values.iter().map(|&v| v.into()).collect(),
+            control,
+            dim,
+            pending: false,
+        };
+        v.title = "RUNNER OPTIONS".into();
+        v.tabs = ["DISPLAY", "UPSCALING", "QUALITY", "SHADOWS", "TEXTURES", "WATER", "SOUND", "CONTROLS"].map(String::from).into();
+        (v.tab, v.see, v.foot_note, v.notes) = (1, 0, None, vec!["Takes effect at the next start.".into()]);
+        v.lines = vec![
+            Line::Heading("UPSCALING".into()),
+            row("Upscaler", "DLSS", &["FSR", "DLSS"], Control::Choice, false),
+            row("Quality mode", "Balanced", &["Quality", "Balanced", "Performance"], Control::Choice, false),
+            row("Sharpening", "", &[], Control::Switch(true), false),
+            row("Frame generation", "", &[], Control::Switch(false), true),
+            Line::Heading("OUTPUT".into()),
+            row("Resolution", "2560 x 1440", &["1920 x 1080", "2560 x 1440", "3840 x 2160"], Control::Choice, false),
+            row("Vertical sync", "", &[], Control::Switch(true), false),
+            row("HDR", "", &[], Control::Switch(false), false),
+            row("Frame limit", "Off", &["Off", "60"], Control::Choice, false),
+            row("Show frame rate", "", &[], Control::Switch(true), false),
+        ];
+        v.help_title = "UPSCALER".into();
+        v.help_text = "Draws the game at a lower resolution and rebuilds the full picture from it, for a higher frame rate.".into();
+        v.options = vec![("FSR".into(), false), ("DLSS".into(), true)];
+        let (w, h, px) = paint(&v, 1920, 1080).unwrap();
         let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
         for p in px {
             ppm.extend_from_slice(&p[..3]);

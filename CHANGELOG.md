@@ -6,6 +6,16 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **A Browser icon on the game's phone** (first step: a test picture): a globe in a row of its own under the apps,
+  reached with down. It opens a test picture over the phone, and back closes it. The phone's home screen
+  (`SCRN_HomeScreen`) is changed in memory the way the pause menu is; no game file is written. Off with
+  `LARP_PHONE_BROWSER=0`. Not yet tried in the game.
+* **Options is now Runner Options**, in the pause menu and as the settings menu's title, in all seven languages.
+* **Runner Options looks like the game's own settings**: their background fade and colours, framed tabs, the picked
+  row fading out along a slant, row lines that thin out, and palm trees at the foot's right. The palms are drawn by
+  the runner, not taken from the game.
+* **The file log keeps every UI file** (`logs\files`): layouts and movies are now copied while the game loads too,
+  each content once. The game's settings screen is read then, and was missing.
 * **`nv-profile --mb 2048` says what is wrong**: where the NVIDIA shader heap is already set it says so and writes
   nothing (it failed with "NvAPI_DRS_SetSetting failed (-137)" without administrator rights even then). Where a
   write is needed and refused, it says to run it as administrator.

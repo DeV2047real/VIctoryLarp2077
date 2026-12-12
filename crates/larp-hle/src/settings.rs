@@ -20,6 +20,7 @@
 
 mod file;
 mod look;
+mod palms;
 mod menu;
 mod share;
 
