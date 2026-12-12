@@ -6,6 +6,9 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **`nv-profile --mb 2048` says what is wrong**: where the NVIDIA shader heap is already set it says so and writes
+  nothing (it failed with "NvAPI_DRS_SetSetting failed (-137)" without administrator rights even then). Where a
+  write is needed and refused, it says to run it as administrator.
 * **Icons of their own for Options and Exit Game** in the game's pause menu: a gear and a door, in place of
   copies of the Settings and Game icons. They are drawn by the game as vector shapes (its `UIPath`, which its
   weapon wheel uses), so they are sharp at any resolution and follow the row's colours.
