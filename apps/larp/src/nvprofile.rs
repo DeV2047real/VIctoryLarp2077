@@ -25,6 +25,17 @@ const PROFILE_NOT_FOUND: i32 = -163;
 const EXECUTABLE_NOT_FOUND: i32 = -166;
 const INVALID_USER_PRIVILEGE: i32 = -137;
 
+/// What a refused write of the driver's settings is said to need. The driver
+/// refuses the first write (`NvAPI_DRS_SetSetting`), not only the save.
+const NEEDS_ADMIN: &str = "the NVIDIA driver only lets an administrator change this: right-click PowerShell or Terminal, \
+     choose Run as administrator, and run the same command there (NvAPI -137)";
+
+/// Whether a program in the profile `name` with the heap `have` needs no
+/// write for `bytes`: our own profile holds just that, another's at least that.
+fn holds(name: &str, have: Option<u32>, bytes: u32) -> bool {
+    if name == PROFILE { have == Some(bytes) } else { have.is_some_and(|have| have >= bytes) }
+}
+
 const fn version<T>(v: u32) -> u32 {
     size_of::<T>() as u32 | (v << 16)
 }
@@ -253,8 +264,10 @@ impl Drs {
         setting.kind = 0; // NVDRS_DWORD_TYPE
         setting.current[..4].copy_from_slice(&bytes.to_le_bytes());
         let status = unsafe { (self.api.set_setting)(self.session, profile, &mut *setting) };
-        if status != OK {
-            bail!("NvAPI_DRS_SetSetting failed ({status})");
+        match status {
+            OK => {}
+            INVALID_USER_PRIVILEGE => bail!("{NEEDS_ADMIN}"),
+            _ => bail!("NvAPI_DRS_SetSetting failed ({status})"),
         }
         Ok(())
     }
@@ -265,8 +278,10 @@ impl Drs {
         profile.name = *unicode(name);
         let mut handle: Handle = std::ptr::null_mut();
         let status = unsafe { (self.api.create_profile)(self.session, &mut *profile, &mut handle) };
-        if status != OK {
-            bail!("NvAPI_DRS_CreateProfile failed ({status})");
+        match status {
+            OK => {}
+            INVALID_USER_PRIVILEGE => bail!("{NEEDS_ADMIN}"),
+            _ => bail!("NvAPI_DRS_CreateProfile failed ({status})"),
         }
         Ok(handle)
     }
@@ -285,8 +300,10 @@ impl Drs {
 
     fn delete_profile(&self, profile: Handle) -> Result<()> {
         let status = unsafe { (self.api.delete_profile)(self.session, profile) };
-        if status != OK {
-            bail!("NvAPI_DRS_DeleteProfile failed ({status})");
+        match status {
+            OK => {}
+            INVALID_USER_PRIVILEGE => bail!("{NEEDS_ADMIN}"),
+            _ => bail!("NvAPI_DRS_DeleteProfile failed ({status})"),
         }
         Ok(())
     }
@@ -294,11 +311,7 @@ impl Drs {
     fn save(&self) -> Result<()> {
         match unsafe { (self.api.save_settings)(self.session) } {
             OK => Ok(()),
-            INVALID_USER_PRIVILEGE => {
-                bail!(
-                    "the driver refused to save: run this from an administrator prompt (right-click Terminal or PowerShell, Run as administrator)"
-                )
-            }
+            INVALID_USER_PRIVILEGE => bail!("{NEEDS_ADMIN}"),
             status => bail!("NvAPI_DRS_SaveSettings failed ({status})"),
         }
     }
@@ -351,6 +364,20 @@ pub fn install(mb: u32, exes: &[String]) -> Result<()> {
     }
     let bytes = bytes_of(mb);
     let drs = Drs::open()?;
+    // Set already: nothing is written, so no administrator is needed.
+    let mut set = Vec::new();
+    for exe in exes {
+        if let Some((handle, name)) = drs.profile_of(exe)? {
+            let have = drs.heap(handle)?;
+            if holds(&name, have, bytes) {
+                set.push(format!("{exe}: already set, {}", describe(have)));
+            }
+        }
+    }
+    if set.len() == exes.len() {
+        println!("{}\nNothing to change.", set.join("\n"));
+        return Ok(());
+    }
     let ours = match drs.find_profile(PROFILE)? {
         Some(handle) => handle,
         None => drs.create_profile(PROFILE)?,
@@ -399,4 +426,20 @@ pub fn remove() -> Result<()> {
         None => println!("there is no profile \"{PROFILE}\": nothing to remove"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_heap_that_is_set_needs_no_write() {
+        let mb = |mb| Some(bytes_of(mb));
+        assert!(holds(PROFILE, mb(2048), bytes_of(2048)));
+        // Our own profile is lowered when less is asked for; another's is left.
+        assert!(!holds(PROFILE, mb(2048), bytes_of(1024)));
+        assert!(holds("larp", mb(3072), bytes_of(2048)));
+        assert!(!holds("larp", mb(1024), bytes_of(2048)));
+        assert!(!holds("larp", None, bytes_of(1024)));
+    }
 }
