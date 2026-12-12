@@ -8,7 +8,9 @@
 //! that is missing or older than the source or than any include (`*.hlsli`,
 //! `*.h` under `shaders/`); and a `.views` or `.interface` file beside a
 //! source is copied beside the output. A file that fails, or is misnamed,
-//! fails the build.
+//! fails the build. A compiled file whose source is not here (left by a
+//! build of another branch or version) is removed: the layer runs whatever
+//! the folder holds.
 //!
 //! The compiler is dxc: the one `DXC` names, else on a Windows host the
 //! newest of the Windows Kits, else `dxc` on the path. Flags: `-O3` (dxc's
@@ -164,7 +166,38 @@ fn replacements() {
             failed.push(e);
         }
     }
+    remove_leftovers(&sources, &out, &mut failed);
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
+}
+
+/// Removes from `out` what an earlier build put there from a source `sources` no longer has.
+/// The layer loads every file of the folder, so after a build of another branch its replacements
+/// run beside ours, written for another renderer (21 did, in a session whose lower half of the
+/// picture stopped being lit). Files not named as a replacement are left alone.
+fn remove_leftovers(sources: &Path, out: &Path, failed: &mut Vec<String>) {
+    let mut removed = 0;
+    for path in std::fs::read_dir(out).into_iter().flatten().flatten().map(|e| e.path()) {
+        let (Some(name), Some(kind)) =
+            (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
+        else {
+            continue;
+        };
+        let source = match kind {
+            "dxil" => "hlsl",
+            "views" | "interface" => kind,
+            _ => continue,
+        };
+        if profile(name).is_none() || sources.join(format!("{name}.{source}")).is_file() {
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => removed += 1,
+            Err(e) => failed.push(format!("{}: left by another build, not removed: {e}", path.display())),
+        }
+    }
+    if removed > 0 {
+        println!("cargo:warning=replacement shaders: {removed} files of another build removed");
+    }
 }
 
 /// [nvfix] The program's own icon (Explorer's, the taskbar's before the title's window): the

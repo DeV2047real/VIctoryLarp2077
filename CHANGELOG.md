@@ -6,6 +6,11 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **No replacement shaders left over from another build**: the program runs every compiled replacement in
+  `target\shader-replace`, and a build never took any out. After a build of another branch or version, its
+  replacements ran beside this one's (21 of them after the VODKA test, tile classification and light gathering
+  among them). The build now removes those whose source it does not have. The likely cause of a picture whose
+  lower half stopped being lit and filled with pale bands.
 * **DLSS, FSR, XeSS and SDL3 under VI Launcher 2.5.0**: the launcher now starts the built program with its own
   folders and without the package's `launch.ps1`, so the program found none of them (no upscaler, no frame
   generation, pads through XInput only). It now takes them from `%LOCALAPPDATA%\larp\bin` when its own folder has
