@@ -169,6 +169,8 @@ in `docs/environment-variables.md`.
   (RX 6000 fixes).
 - [MiniXS](https://github.com/Androtim/MiniXS) 2.1.1 by Androtim and contributors: the side-by-side archive reads
   (from upstream larp #3951) and the title fence wait by address.
+- [VODKA](https://github.com/skuza-oss/vodka) 0.5.5 (GPL-3.0-or-later) by skuza-oss and contributors: the
+  performance panel's orange colours.
 - [GTA VI Spotify Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio) 0.3.2-rc.1 (MIT) by c4k3ss: the Spotify
   station in `third_party/vi_radio` (its LICENSE is beside it).
 - [VISE](https://github.com/letilav0/VISE) 0.3.2 (MIT) by letilav0, 5TXdYWK and contributors: the pause menu's

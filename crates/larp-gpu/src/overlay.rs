@@ -230,37 +230,93 @@ impl Look {
         Look { scale, margin: 12, row: 22, border: false, smooth: false }
     }
 
+    fn theme(&self) -> &'static Theme {
+        if self.smooth { &DARNER } else { &EMBER }
+    }
+
     /// A length before scaling, in the picture's pixels.
     fn px(&self, v: u32) -> u32 {
         (v as f32 * self.scale).round() as u32
     }
 }
 
-// [nvfix] Darner's theme (`darner-gpu/src/host/font.rs`, `theme`; GPL-3.0, as this is).
+/// The colours of a panel.
+#[derive(Debug, PartialEq)]
+struct Theme {
+    background: [u8; 3],
+    border: [u8; 3],
+    title_band: [u8; 3],
+    selected_band: [u8; 3],
+    rule: [u8; 3],
+    mark: [u8; 3],
+    /// The two accents: the bar on top runs from one to the other; the row picked has the first.
+    accents: [[u8; 3]; 2],
+    heading: [u8; 3],
+    text: [u8; 3],
+    dim: [u8; 3],
+    value: [u8; 3],
+    fixed: [u8; 3],
+    now: [u8; 3],
+    later: [u8; 3],
+}
+
+/// [nvfix] The settings menu's: Darner's theme (`darner-gpu/src/host/font.rs`, `theme`; GPL-3.0, as this is).
+static DARNER: Theme = Theme {
+    background: BACKGROUND,
+    border: [58, 43, 82],
+    title_band: [24, 18, 40],
+    selected_band: [35, 26, 56],
+    rule: [42, 32, 61],
+    mark: [232, 226, 244],
+    accents: [[255, 79, 163], [92, 235, 255]],
+    heading: [232, 226, 244],
+    text: [198, 190, 218],
+    dim: [146, 136, 172],
+    value: [92, 235, 255],
+    fixed: [255, 110, 140],
+    now: [92, 255, 184],
+    later: [255, 184, 92],
+};
+
+/// [nvfix] The performance panel's and the top panels' (pipelines being made, screenshots): VODKA's
+/// Ember, dark charcoal and orange (skuza-oss/vodka 0.5.5, `overlay.rs`; GPL-3.0-or-later). What is
+/// over its limit is red here, to stand out from the orange figures.
+static EMBER: Theme = Theme {
+    background: [0x0c, 0x0b, 0x0a],
+    border: [0x43, 0x3b, 0x35],
+    title_band: [0x14, 0x12, 0x10],
+    selected_band: [0x48, 0x2b, 0x17],
+    rule: [0x2a, 0x25, 0x22],
+    mark: [0xf5, 0xf2, 0xee],
+    accents: [[0xf9, 0x73, 0x16]; 2],
+    heading: [0xf5, 0xf2, 0xee],
+    text: [0xdb, 0xd5, 0xce],
+    dim: [0xa8, 0x9f, 0x96],
+    value: [0xf9, 0x73, 0x16],
+    fixed: [0xf8, 0x71, 0x71],
+    now: [0x4a, 0xde, 0x80],
+    later: [0xfb, 0xbf, 0x24],
+};
+
+/// The settings menu's ground, also under its painted picture.
 const BACKGROUND: [u8; 3] = [17, 13, 28];
-const BORDER: [u8; 3] = [58, 43, 82];
-const TITLE_BAND: [u8; 3] = [24, 18, 40];
-const SELECTED_BAND: [u8; 3] = [35, 26, 56];
-const RULE: [u8; 3] = [42, 32, 61];
-const MARK: [u8; 3] = [232, 226, 244];
-/// The two accents: the bar on top runs from one to the other; the row picked has the first.
-const PINK: [u8; 3] = [255, 79, 163];
-const CYAN: [u8; 3] = [92, 235, 255];
 /// The shadow under every text of a smooth look.
 const SHADOW: [u8; 3] = [5, 3, 10];
 /// The accent bar's height before scaling.
 const ACCENT_H: u32 = 3;
 
-fn tone(tone: Tone) -> [u8; 3] {
-    match tone {
-        Tone::Heading => [232, 226, 244],
-        Tone::Text => [198, 190, 218],
-        Tone::Dim => [146, 136, 172],
-        Tone::Value => CYAN,
-        Tone::Fixed => [255, 110, 140],
-        Tone::Now => [92, 255, 184],
-        Tone::Later => [255, 184, 92],
-        Tone::Rgb(colour) => colour,
+impl Theme {
+    fn tone(&self, tone: Tone) -> [u8; 3] {
+        match tone {
+            Tone::Heading => self.heading,
+            Tone::Text => self.text,
+            Tone::Dim => self.dim,
+            Tone::Value => self.value,
+            Tone::Fixed => self.fixed,
+            Tone::Now => self.now,
+            Tone::Later => self.later,
+            Tone::Rgb(colour) => colour,
+        }
     }
 }
 
@@ -314,11 +370,12 @@ pub(crate) struct Picture {
 /// text keeps its shape at a scale that is not whole; at a whole scale
 /// every pixel is covered wholly or not at all.
 fn raster(panel: &Panel, look: Look) -> Picture {
+    let theme = look.theme();
     let (w, h) = size(panel, &look);
     let px = |v: u32| look.px(v);
     let (width, height) = (px(w).max(1), px(h).max(1));
     let one = px(1).max(1);
-    let mut pixels = vec![BACKGROUND; (width * height) as usize];
+    let mut pixels = vec![theme.background; (width * height) as usize];
     let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32, colour: [u8; 3]| {
         let (x0, x1) = (x0.min(width), x1.min(width));
         for y in y0..y1.min(height) {
@@ -329,10 +386,14 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         }
     };
     if look.border {
-        fill(0, 0, width, one, BORDER);
-        fill(0, height - one, width, height, BORDER);
-        fill(0, 0, one, height, BORDER);
-        fill(width - one, 0, width, height, BORDER);
+        fill(0, 0, width, one, theme.border);
+        fill(0, height - one, width, height, theme.border);
+        fill(0, 0, one, height, theme.border);
+        fill(width - one, 0, width, height, theme.border);
+    }
+    if !look.smooth {
+        // A thin line of the accent along the top, as VODKA's.
+        fill(0, 0, width, px(2).max(1), theme.accents[0]);
     }
     let mut y = top(panel, &look);
     // Text, drawn once the bands are down: column, top before scaling, the
@@ -343,7 +404,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         let (y0, y1) = (px(y), px(y + rh));
         match &row.band {
             Band::Title => {
-                fill(one, y0, width - one, y1, TITLE_BAND);
+                fill(one, y0, width - one, y1, theme.title_band);
                 if look.smooth {
                     // Darner's accent: a bar along the title's top, pink to cyan.
                     let bar = px(ACCENT_H).max(1);
@@ -351,33 +412,33 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                     for x in one..width - one {
                         let t = (x - one) as f32 / span as f32;
                         let c: [u8; 3] =
-                            std::array::from_fn(|n| (f32::from(PINK[n]) + (f32::from(CYAN[n]) - f32::from(PINK[n])) * t).round() as u8);
+                            std::array::from_fn(|n| (f32::from(theme.accents[0][n]) + (f32::from(theme.accents[1][n]) - f32::from(theme.accents[0][n])) * t).round() as u8);
                         fill(x, y0, x + 1, y0 + bar, c);
                     }
                 }
             }
             Band::Selected => {
-                fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, SELECTED_BAND);
+                fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, theme.selected_band);
                 if look.smooth {
                     // The row picked: a pink edge on its left, as Darner marks it.
-                    fill(px(look.margin / 2), y0, px(look.margin / 2) + px(ACCENT_H).max(1), y1, PINK);
+                    fill(px(look.margin / 2), y0, px(look.margin / 2) + px(ACCENT_H).max(1), y1, theme.accents[0]);
                 }
             }
             Band::Rule => {
                 let line = px(y + rh / 2);
-                fill(px(look.margin), line, width - px(look.margin), line + one, RULE);
+                fill(px(look.margin), line, width - px(look.margin), line + one, theme.rule);
             }
             Band::Bars(bars) => {
                 // A baseline, and the bars standing on it in slots of three
                 // (two of bar, one of gap) before scaling.
                 let (left, right) = (look.margin, w - look.margin);
                 let base = y + rh - 1;
-                fill(px(left), px(base), px(right), y1, RULE);
+                fill(px(left), px(base), px(right), y1, theme.rule);
                 let shown = bars.len().min(((right - left) / 3) as usize);
                 let mut x = right - shown as u32 * 3;
                 for &(tall, tone_of) in &bars[bars.len() - shown..] {
                     let bar = (u32::from(tall) * (rh - 2) / 255).max(u32::from(tall > 0));
-                    fill(px(x), px(base - bar), px(x + 2), px(base), tone(tone_of));
+                    fill(px(x), px(base - bar), px(x + 2), px(base), theme.tone(tone_of));
                     x += 3;
                 }
                 y += rh;
@@ -387,7 +448,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 let (left, right) = (px(look.margin), px(w - look.margin));
                 let (top, bottom) = (px(y + 1), px(y + 1 + u32::from(*thick)));
                 let bottom = bottom.max(top + 1);
-                fill(left, top, right, bottom, RULE);
+                fill(left, top, right, bottom, theme.rule);
                 let along = |at: u64| left + (at * u64::from(right - left) / u64::from(u16::MAX)) as u32;
                 let mut at = 0u64;
                 for &(len, colour) in parts {
@@ -397,7 +458,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 }
                 if let Some(mark) = mark {
                     let x = along(u64::from(*mark)).min(right - one);
-                    fill(x, y0, x + one, y1, MARK);
+                    fill(x, y0, x + one, y1, theme.mark);
                 }
                 y += rh;
                 continue;
@@ -418,7 +479,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
             let bold = span.tone == Tone::Heading;
             // [nvfix] A smooth run stops before the next span of its row begins.
             let end = row.spans.get(n + 1).map_or(u32::from(panel.columns), |next| u32::from(next.column));
-            texts.push((u32::from(span.column), at, big, span.text.as_str(), tone(span.tone), bold, end));
+            texts.push((u32::from(span.column), at, big, span.text.as_str(), theme.tone(span.tone), bold, end));
         }
         y += rh;
     }
@@ -1082,5 +1143,19 @@ mod copy {
             Place::Top => [(width - f.Width) / 2, inset],
         };
         Some(PanelCopy { buffer: buffer.clone(), footprint: *footprint, offset, blend: d.blend })
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::{DARNER, EMBER, Look, Panel, raster};
+
+    #[test]
+    fn the_corner_panel_is_orange_and_the_menu_keeps_its_own() {
+        let panel = Panel { columns: 10, rows: Vec::new() };
+        let corner = raster(&panel, Look::corner(1.0));
+        assert_eq!(corner.pixels[0], EMBER.accents[0]);
+        assert_eq!(corner.pixels.last(), Some(&EMBER.background));
+        assert_eq!(*Look::menu(1.0).theme(), DARNER);
     }
 }

@@ -410,34 +410,34 @@ mod sampler {
     }
 
     /// A pool's colour, distinct from the others' on the panel's dark
-    /// ground.
+    /// ground (VODKA's).
     fn colour(pool: Pool) -> [u8; 3] {
         match pool {
-            Pool::Streamed => [86, 156, 255],
-            Pool::Textures => [255, 146, 72],
-            Pool::Copies => [96, 206, 124],
-            Pool::FedHeap => [236, 206, 76],
-            Pool::Geometry => [184, 124, 255],
-            Pool::RayTracing => [255, 98, 124],
-            Pool::Bind => [80, 214, 214],
-            Pool::FrameGen => [244, 124, 206],
-            Pool::Sharpen => [140, 232, 176],
-            Pool::Upload => [168, 196, 92],
-            Pool::ReadBack => [204, 164, 126],
-            Pool::Diagnostics => [164, 164, 196],
-            Pool::AliasPool => [226, 232, 120],
+            Pool::Streamed => [0xf9, 0x73, 0x16],
+            Pool::Textures => [0xfb, 0xbf, 0x24],
+            Pool::Copies => [0x4a, 0xde, 0x80],
+            Pool::FedHeap => [0x38, 0xbd, 0xf8],
+            Pool::Geometry => [0xc0, 0x84, 0xfc],
+            Pool::RayTracing => [0xf8, 0x71, 0x71],
+            Pool::Bind => [0x2d, 0xd4, 0xbf],
+            Pool::FrameGen => [0xf4, 0x72, 0xb6],
+            Pool::Sharpen => [0x86, 0xef, 0xac],
+            Pool::Upload => [0xa3, 0xe6, 0x35],
+            Pool::ReadBack => [0xd6, 0xb2, 0x8a],
+            Pool::Diagnostics => [0xa8, 0x9f, 0x96],
+            Pool::AliasPool => [0xfd, 0xe0, 0x47],
         }
     }
 
     /// The rate frame generation presents at, in the head; and ray tracing,
     /// the layer's upscaler and frame generation while they run.
-    const GENERATED: [u8; 3] = [132, 204, 148];
+    const GENERATED: [u8; 3] = [0x4a, 0xde, 0x80];
 
     /// The free space of the layer's heaps, what is under [`ROW_LEAST`]
     /// together, and the card's memory no pool names.
-    const FREE: [u8; 3] = [112, 132, 162];
-    const OTHER: [u8; 3] = [136, 140, 150];
-    const UNNAMED: [u8; 3] = [84, 92, 110];
+    const FREE: [u8; 3] = [0x8f, 0x84, 0x7a];
+    const OTHER: [u8; 3] = [0x73, 0x6a, 0x62];
+    const UNNAMED: [u8; 3] = [0x43, 0x3b, 0x35];
 
     /// A pool with less than this on the card has no row of its own.
     const ROW_LEAST: u64 = 64 << 20;
