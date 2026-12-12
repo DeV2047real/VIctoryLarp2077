@@ -10075,7 +10075,7 @@ impl Host {
         let mut prelude = SUBMIT_PRELUDE.take();
         prelude.clear();
         let mut title_tail: Option<&HostList> = None;
-        let fold_barriers = !own && !dred_on();
+        let fold_barriers = !own && !dred_on() && barrier_folding();
         #[cfg(feature = "diagnostics")]
         let fold_barriers =
             fold_barriers && firsts.is_none() && crate::capture::folder().is_none() && !crate::passrec::on();
@@ -16233,6 +16233,22 @@ impl TwinSync {
     fn is_whole(self, [mips, slices, planes]: [u32; 3]) -> bool {
         planes == 1 && self.mips == [0, mips] && self.slices == [0, slices]
     }
+}
+
+/// `LARP_FOLD_BARRIERS=1`: a title list that holds only waits is not sent;
+/// its waits are recorded again into a neighbouring list. Off unless asked
+/// for (`crate::queues::async_compute` says why).
+fn barrier_folding() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::enabled_when_asked("LARP_FOLD_BARRIERS");
+        tracing::info!(
+            async_compute = crate::queues::async_compute(),
+            fold_barriers = on,
+            "order of the card's work: as the title gives it, but for what is on here"
+        );
+        on
+    })
 }
 
 fn queue_barriers<T>(work: &mut Vec<PreludeWork<T>>, batches: Vec<crate::barriers::Batch>) {

@@ -8,8 +8,9 @@
 //! reads nor consume writes produced by an earlier group's flight. Duplicate
 //! title lists use the original batch so they share their detached recording.
 //!
-//! `LARP_SEND_AS_PREPARED` defaults to live. Set it to `0` or `off` to disable
-//! splitting, or `report` to time proposed cuts in a single submission.
+//! `LARP_SEND_AS_PREPARED=1` turns it on (VODKA has it on by default;
+//! `crate::queues::async_compute` says why it is off here), `report` times
+//! proposed cuts in a single submission.
 //! `LARP_SEND_AS_PREPARED_PARTS` allows two or three groups. The default three
 //! target a quarter, a quarter and a half of the batch's preparation weight.
 
@@ -48,9 +49,9 @@ fn mode() -> u8 {
     static MODE: OnceLock<u8> = OnceLock::new();
     *MODE.get_or_init(|| {
         let m = match std::env::var("LARP_SEND_AS_PREPARED").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
-            "0" | "off" => OFF,
             "report" => REPORT,
-            _ => LIVE,
+            v if crate::asks(v) => LIVE,
+            _ => OFF,
         };
         if m != OFF {
             FIRST_FRAME.store(crate::frame::current(), Relaxed);

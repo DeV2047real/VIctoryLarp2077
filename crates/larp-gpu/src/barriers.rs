@@ -242,7 +242,7 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
     // (ALL names every stage: no other bit goes with it. NONE goes with no
     // access.)
     let with_copy = |sync: u32| if sync & SYNC_ALL != 0 || sync == SYNC_NONE { sync } else { sync | SYNC_COPY };
-    match layout {
+    let (layout, access, sync) = match layout {
         LAYOUT_DISPLAYED => (LAYOUT_COMMON, ACCESS_COMMON, SYNC_ALL),
         LAYOUT_UNORDERED_ACCESS if depth_unordered => {
             if access == ACCESS_NO_ACCESS {
@@ -260,7 +260,11 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
             }
         }
         _ => (layout, access, sync),
-    }
+    };
+    // The enhanced-barrier spec requires NONE to pair with NO_ACCESS and
+    // ALL to stand alone. Widen malformed title scopes conservatively.
+    let sync = if sync & SYNC_ALL != 0 || (sync == SYNC_NONE && access != ACCESS_NO_ACCESS) { SYNC_ALL } else { sync };
+    (layout, access, sync)
 }
 
 /// The layout a title texture's host texture is made in for the layout the
@@ -1973,6 +1977,14 @@ pub(crate) mod stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_malformed_scope_of_the_title_waits_for_everything() {
+        assert_eq!(side(LAYOUT_RENDER_TARGET, ACCESS_UNORDERED_ACCESS, SYNC_NONE, false).2, SYNC_ALL);
+        assert_eq!(side(LAYOUT_RENDER_TARGET, ACCESS_UNORDERED_ACCESS, SYNC_ALL | SYNC_COPY, false).2, SYNC_ALL);
+        assert_eq!(side(LAYOUT_RENDER_TARGET, ACCESS_NO_ACCESS, SYNC_NONE, false).2, SYNC_NONE);
+        assert_eq!(side(LAYOUT_RENDER_TARGET, ACCESS_UNORDERED_ACCESS, SYNC_COPY, false).2, SYNC_COPY);
+    }
 
     #[test]
     fn only_discard_or_undefined_layout_invalidates_twin_contents_at_a_barrier() {

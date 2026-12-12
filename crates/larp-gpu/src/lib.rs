@@ -209,6 +209,17 @@ pub use watch::{
     title_memory_view_again, title_memory_view_call, title_memory_view_cut, title_memory_view_short,
 };
 
+/// Whether the switch `name` is asked for: off unless set to `1`, `on`,
+/// `true` or `yes`. For what changes the order the card is given work in,
+/// which is off until it is shown not to break the picture.
+fn enabled_when_asked(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| asks(&value))
+}
+
+fn asks(value: &str) -> bool {
+    matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+}
+
 fn enabled_by_default(name: &str) -> bool {
     !std::env::var(name).is_ok_and(|value| {
         let value = value.trim();

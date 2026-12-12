@@ -6,7 +6,13 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
-* **No more black cars and dark blocks on roads and walls while driving**: world geometry whose pipeline was not
+* **Blocks of old surface on cars, walls and pumps (the mosaic): the features that reorder the card's work are off
+  by default.** In the blocks the colour is right and the surface detail is what was there before (the ground's on a
+  petrol pump). VODKA's asynchronous compute, deferred lists, early sends and folded waits are what it has and
+  `main`, which does not show the blocks on the same card, has not. Not yet confirmed in play, nor which of the four
+  it is: `LARP_ASYNC_COMPUTE=1`, `LARP_DEFER_LISTS=1`, `LARP_SEND_AS_PREPARED=1` and `LARP_FOLD_BARRIERS=1` turn
+  each back on. Waits the game states in a malformed way are widened again, as on `main`.
+* **World geometry is not left out while its pipeline is made** (this did not cure the mosaic): geometry whose pipeline was not
   made yet was left out of the picture, and the request could wake a worker that may not make pipelines in play. It
   then waited with every worker idle ("0 now, 9 queued" on the F9 panel), for seconds, and the game lit what earlier
   frames had left there. Every worker is woken now, and a frame waits up to 100 ms, once, for new geometry
