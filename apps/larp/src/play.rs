@@ -192,6 +192,53 @@ pub fn prepare_here(args: &[OsString]) -> anyhow::Result<Vec<OsString>> {
         .collect())
 }
 
+/// [nvfix] A `run --execute` a launcher set up itself from a build folder (VI Launcher 2.5.0: its
+/// own `LARP_CACHE_DIR` and `LARP_DATA_DIR`, so no `launch.ps1`, see [`in_package`]): that folder
+/// has the program alone, so there was no DLSS, FSR or XeSS and no SDL3 for the pads. They are in
+/// the package's `bin\` when one is set up; this names it, with the two frame-generation
+/// options of its `options.ini`. What the launcher set stays as it set it.
+pub fn use_package_files() {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let runs = args.first().is_some_and(|a| a == "run") && args.iter().take_while(|a| *a != "--").any(|a| a == "--execute");
+    let (true, Ok(me), Ok(home)) = (runs, std::env::current_exe(), home()) else { return };
+    let options = std::fs::read_to_string(home.join("options.ini")).unwrap_or_default();
+    let Some(own) = me.parent() else { return };
+    for (name, value) in package_env(own, &home.join("bin"), &options) {
+        if std::env::var_os(name).is_none_or(|v| v.is_empty()) {
+            println!("package        {name}={}", value.to_string_lossy());
+            // SAFETY: no other thread runs yet: this is the start of main, before logging or the title.
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
+}
+
+/// What [`use_package_files`] sets for a program in `own`, with the package's files in `bin`:
+/// nothing when `own` has files of its own, or `bin` has none.
+fn package_env(own: &Path, bin: &Path, options: &str) -> Vec<(&'static str, OsString)> {
+    let has_files = |dir: &Path| dir.join("SDL3.dll").is_file() || dir.join("dlss").is_dir() || dir.join("fsr").is_dir();
+    if has_files(own) || !has_files(bin) {
+        return Vec::new();
+    }
+    let option = |key: &str| {
+        options.lines().find_map(|line| {
+            let (k, v) = line.split_once('=')?;
+            (k.trim() == key).then(|| v.trim().to_owned())
+        })
+    };
+    let mut env: Vec<(&'static str, OsString)> = vec![(larp_core::launch::PROGRAM_DIR, bin.into())];
+    let xess = bin.join("xess");
+    if xess.join("libxess_fg.dll").is_file() && xess.join("libxell.dll").is_file() {
+        env.push(("LARP_XESS_PATH", xess.into()));
+        if let Some(times) = option("xess_fg").filter(|v| matches!(v.as_str(), "2" | "3" | "4")) {
+            env.push(("LARP_XESS_FG", times.into()));
+        }
+    }
+    if option("fg_proxy").as_deref() == Some("on") {
+        env.push(("LARP_FSR_FG_PROXY", "1".into()));
+    }
+    env
+}
+
 /// What the package's program was started with ([`HANDOFF`]): one line each, a tag, a tab and
 /// the value, with `\` and line breaks escaped.
 #[derive(Debug, Default, PartialEq)]
@@ -550,6 +597,32 @@ mod tests {
         assert!(Handoff::parse(text.trim_end_matches("end\t\n")).is_err());
         let other = Handoff { args: vec!["translate".into()], ..Default::default() };
         assert!(Handoff::parse(&other.text()).is_err());
+    }
+
+    #[test]
+    fn a_build_folder_gets_the_packages_files() {
+        let root = std::env::temp_dir().join(format!("larp-package-env-{}", std::process::id()));
+        let (own, bin) = (root.join("release"), root.join("bin"));
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(bin.join("xess")).unwrap();
+        let options = "frame_rate = default\r\nfg_proxy = on\r\nxess_fg = 2\r\n";
+        // No package files: nothing is named.
+        assert!(package_env(&own, &bin, options).is_empty());
+        std::fs::create_dir_all(bin.join("dlss")).unwrap();
+        let names = |env: Vec<(&'static str, OsString)>| env.into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        assert_eq!(names(package_env(&own, &bin, options)), ["LARP_PROGRAM_DIR", "LARP_FSR_FG_PROXY"]);
+        for f in ["libxess_fg.dll", "libxell.dll"] {
+            std::fs::write(bin.join("xess").join(f), b"").unwrap();
+        }
+        assert_eq!(
+            names(package_env(&own, &bin, options)),
+            ["LARP_PROGRAM_DIR", "LARP_XESS_PATH", "LARP_XESS_FG", "LARP_FSR_FG_PROXY"]
+        );
+        assert_eq!(names(package_env(&own, &bin, "xess_fg = off\n")), ["LARP_PROGRAM_DIR", "LARP_XESS_PATH"]);
+        // A program with files of its own (an unpacked release) keeps them.
+        std::fs::create_dir_all(own.join("fsr")).unwrap();
+        assert!(package_env(&own, &bin, options).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

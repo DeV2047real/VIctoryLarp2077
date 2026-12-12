@@ -6,6 +6,13 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **DLSS, FSR, XeSS and SDL3 under VI Launcher 2.5.0**: the launcher now starts the built program with its own
+  folders and without the package's `launch.ps1`, so the program found none of them (no upscaler, no frame
+  generation, pads through XInput only). It now takes them from `%LOCALAPPDATA%\larp\bin` when its own folder has
+  none, with `xess_fg` and `fg_proxy` from `options.ini`. The launcher's own settings stay in force.
+* **The Spotify station plays**: the mod and the pause menu's rows hook the same function of the game (its text
+  lookup). The mod gave up when it found ours, and never started its link to Spotify: silence, and the name of the
+  game's song underneath. Its hook now goes in front of ours and both work.
 * **Mods load their own DLLs first**: a mod's imports (the Spotify radio's audio and Media Foundation DLLs) load before the
   loader lock is taken for the mod itself, so a start no longer stops there with no window. Each mod's load is logged.
 * **Spotify on the radio wheel**: GTA VI Spotify Radio 0.3.2-rc.1 (c4k3ss, MIT) in
