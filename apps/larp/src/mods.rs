@@ -69,92 +69,85 @@ fn load_library(_path: &Path) -> Result<(), u32> {
     Err(0)
 }
 
-/// [nvfix] Loads a mod with its XInput bridged ([`xinput`]): under the loader lock, so that no
-/// thread the mod starts runs before its `GetProcAddress` import is ours.
+/// [nvfix] Loads a mod with its XInput bridged ([`xinput`]) before any of its code runs: Windows
+/// tells us of each DLL it has put in memory before it starts it, and the bridge goes in there.
+///
+/// Not by holding the loader lock around `LoadLibraryW`, as this did: Windows takes "a load is going
+/// on" first and that lock second, so with a thread of an earlier mod loading a DLL of its own at
+/// that moment each waited for the other, and the start stopped there with no window (about one in
+/// ten with two mods).
 #[cfg(windows)]
 fn load_mod(path: &Path) -> Result<(), u32> {
+    use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn LdrLockLoaderLock(flags: u32, state: *mut u32, cookie: *mut usize) -> i32;
-        fn LdrUnlockLoaderLock(flags: u32, cookie: usize) -> i32;
+
+    /// `UNICODE_STRING`.
+    #[repr(C)]
+    struct Name {
+        bytes: u16,
+        room: u16,
+        text: *const u16,
     }
-    // The mod's own imports load first, without the lock held: a system DLL loaded under a lock
-    // taken by hand (the audio endpoints' mmdevapi, Media Foundation's mfplat, as the Spotify radio
-    // mod imports) can wait on another thread that waits on the loader lock, and the start stops
-    // there. With them in, only the mod itself loads under the lock.
+    /// `LDR_DLL_LOADED_NOTIFICATION_DATA`.
+    #[repr(C)]
+    struct Loaded {
+        flags: u32,
+        full_name: *const Name,
+        base_name: *const Name,
+        base: usize,
+        size: u32,
+    }
+    type Notify = unsafe extern "system" fn(reason: u32, data: *const Loaded, context: *const c_void);
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn LdrRegisterDllNotification(flags: u32, notify: Notify, context: *const c_void, cookie: *mut *mut c_void) -> i32;
+        fn LdrUnregisterDllNotification(cookie: *mut c_void) -> i32;
+    }
+    const LOADED: u32 = 1;
+    struct Waited {
+        name: String,
+        hooked: AtomicBool,
+    }
+    unsafe extern "system" fn notify(reason: u32, data: *const Loaded, context: *const c_void) {
+        if reason != LOADED {
+            return;
+        }
+        // SAFETY: the loader's data for this call, and the context `load_mod` keeps until it unregisters.
+        unsafe {
+            let (data, waited) = (&*data, &*context.cast::<Waited>());
+            let name = &*data.base_name;
+            let text = std::slice::from_raw_parts(name.text, name.bytes as usize / 2);
+            if String::from_utf16_lossy(text).eq_ignore_ascii_case(&waited.name) && xinput::bridge(data.base) {
+                waited.hooked.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
     tracing::info!(path = %path.display(), "mod: loading");
-    preload_imports(path);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let waited = Waited { name, hooked: AtomicBool::new(false) };
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    let mut cookie = 0usize;
-    // SAFETY: the loader lock is a recursive lock: LoadLibraryW takes it again on this thread.
-    let locked = unsafe { LdrLockLoaderLock(0, std::ptr::null_mut(), &mut cookie) } >= 0;
+    let mut cookie = std::ptr::null_mut();
+    // SAFETY: `waited` outlives the registration, which ends below.
+    let told = unsafe { LdrRegisterDllNotification(0, notify, (&raw const waited).cast(), &mut cookie) } >= 0;
     // SAFETY: NUL-terminated UTF-16 path.
     let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
     let result = if handle.is_null() { Err(unsafe { GetLastError() }) } else { Ok(handle) };
+    if told {
+        // SAFETY: the cookie of the registration above; no call of `notify` is left after it.
+        unsafe { LdrUnregisterDllNotification(cookie) };
+    }
     if let Ok(module) = result {
+        // Already in from the notification; here for a Windows that did not send one.
         // SAFETY: a module just loaded and kept loaded.
-        let hooked = unsafe { xinput::bridge(module as usize) };
-        if hooked {
+        if unsafe { xinput::bridge(module as usize) } || waited.hooked.load(Ordering::Relaxed) {
             tracing::info!(path = %path.display(), "mod: its XInput sees the host's pad (a DualSense too; PS held is Guide)");
         }
     }
-    if locked {
-        // SAFETY: the cookie of the lock taken above.
-        unsafe { LdrUnlockLoaderLock(0, cookie) };
-    }
     result.map(|_| ())
-}
-
-/// Loads the DLLs the PE file at `path` imports (its import directory, read from the file), each
-/// by name from the system's search, and keeps them loaded. Nothing of the mod runs. Unreadable
-/// files and names that do not load are left to `LoadLibraryW` of the mod, which reports them.
-#[cfg(windows)]
-fn preload_imports(path: &Path) {
-    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
-    let Ok(file) = std::fs::read(path) else { return };
-    for name in import_names(&file) {
-        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-        // SAFETY: a NUL-terminated UTF-16 name; a system DLL, as the mod would load it.
-        unsafe { LoadLibraryW(wide.as_ptr()) };
-    }
-}
-
-/// The DLL names of a PE32+ file's import directory, in order; empty for anything else.
-fn import_names(file: &[u8]) -> Vec<String> {
-    let u16_at = |at: usize| file.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
-    let u32_at = |at: usize| file.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
-    let mut names = Vec::new();
-    let Some(pe) = u32_at(0x3C) else { return names };
-    if file.get(pe..pe + 4) != Some(b"PE\0\0") {
-        return names;
-    }
-    let (Some(sections), Some(optional_size)) = (u16_at(pe + 6), u16_at(pe + 20)) else { return names };
-    let optional = pe + 24;
-    if u16_at(optional) != Some(0x20B) {
-        return names;
-    }
-    // A virtual address to its offset in the file, by the section headers.
-    let offset = |rva: usize| {
-        (0..sections).find_map(|i| {
-            let header = optional + optional_size + i * 40;
-            let (size, va, raw) = (u32_at(header + 8)?, u32_at(header + 12)?, u32_at(header + 20)?);
-            (rva >= va && rva < va + size).then(|| rva - va + raw)
-        })
-    };
-    let Some(mut desc) = u32_at(optional + 112 + 8).filter(|&rva| rva != 0).and_then(offset) else { return names };
-    while let Some(name_rva) = u32_at(desc + 12).filter(|&rva| rva != 0) {
-        let Some(at) = offset(name_rva) else { break };
-        let end = file[at..].iter().position(|&b| b == 0).map_or(file.len(), |n| at + n);
-        names.push(String::from_utf8_lossy(&file[at..end]).into_owned());
-        desc += 20;
-        if names.len() > 256 {
-            break;
-        }
-    }
-    names
 }
 
 #[cfg(not(windows))]
@@ -228,7 +221,7 @@ mod xinput {
                         if VirtualProtect(slot.cast(), 8, PAGE_READWRITE, &mut old) == 0 {
                             continue;
                         }
-                        let _ = REAL_GET_PROC.compare_exchange(0, slot.read(), Ordering::Relaxed, Ordering::Relaxed);
+                        REAL_GET_PROC.store(windows_sys::Win32::System::LibraryLoader::GetProcAddress as *const () as usize, Ordering::Relaxed);
                         slot.write(get_proc as *const () as usize);
                         VirtualProtect(slot.cast(), 8, old, &mut old);
                     }
@@ -564,14 +557,6 @@ pub fn load_mods() {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn import_names_reads_this_test_programs_imports() {
-        let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-        let names = super::import_names(&exe);
-        assert!(names.iter().any(|n| n.eq_ignore_ascii_case("kernel32.dll")), "{names:?}");
-        assert!(super::import_names(b"MZ not a program").is_empty());
-    }
-
     use super::{ModEvent, load_folders};
     use std::path::PathBuf;
 

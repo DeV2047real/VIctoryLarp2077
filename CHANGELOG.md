@@ -13,8 +13,12 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 * **The Spotify station plays**: the mod and the pause menu's rows hook the same function of the game (its text
   lookup). The mod gave up when it found ours, and never started its link to Spotify: silence, and the name of the
   game's song underneath. Its hook now goes in front of ours and both work.
-* **Mods load their own DLLs first**: a mod's imports (the Spotify radio's audio and Media Foundation DLLs) load before the
-  loader lock is taken for the mod itself, so a start no longer stops there with no window. Each mod's load is logged.
+* **No more starts that stop at a mod**: with two mods, about one start in ten stopped with no window. The runner
+  took Windows' loader lock by hand while it loaded each mod, and a thread of an earlier mod loading a DLL of its
+  own at that moment waited for it in turn. It no longer takes that lock: Windows tells it of the mod before the
+  mod's code runs, and the controller bridge goes in there. Each mod's load is logged before it starts.
+* **Orange performance panel**: the F9 panel and the panels at the top (pipelines being made, screenshots) have
+  VODKA's Ember colours. What is over its limit is red. The settings menu keeps its own.
 * **Spotify on the radio wheel**: GTA VI Spotify Radio 0.3.2-rc.1 (c4k3ss, MIT) in
   `third_party/vi_radio`, built by `tools/build-spotify-radio.ps1` into `%LOCALAPPDATA%\larp\mods`. Built
   with its self-update switched off at build time (feature `bundled`): it does not contact GitHub or
