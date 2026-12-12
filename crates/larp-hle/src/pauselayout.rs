@@ -5,7 +5,8 @@
 //! `rage::fiDevice::GetDevice` and then the memory device, which reads the address and length
 //! back out of that same text. Its rows are `rage__fwuiPanel` items named
 //! `PREFAB_List_Item_<what>`. When the screen passes [`swap`], two copies of the Settings row go
-//! in after it, labelled with our text keys ([`OPTIONS_KEY`], [`EXIT_KEY`], whose hashes
+//! in after it, with icons of their own ([`vector_icon`]), labelled with our text keys
+//! ([`OPTIONS_KEY`], [`EXIT_KEY`], whose hashes
 //! `crate::pausemenu` answers with our text) and without Settings' flow link, and the path is
 //! rewritten in place to the changed copy (same length). `crate::pausemenu` then finds the
 //! built rows by their labels and takes A on them.
@@ -13,7 +14,7 @@
 use std::ffi::c_char;
 use std::sync::Mutex;
 
-use crate::rbf::{self, Element, Node};
+use crate::rbf::{self, Attr, Element, Node};
 
 /// Our rows' text keys (`crate::pausemenu::OPTIONS` and `EXIT` are their hashes).
 pub const OPTIONS_KEY: &str = "LARP_PM_OPTIONS";
@@ -26,16 +27,107 @@ const SETTINGS_LABEL: &[u8] = b"PM_INDX_SET";
 const SCREEN: &[u8] = b"SCRN_PauseMenu";
 const PREFIX: &[u8] = b"memory:$";
 
-/// Texts swapped in a copy (without their NULs): the row's name, its label and its icon.
+/// Texts swapped in a copy (without their NULs): the row's name and its label.
 fn swaps(key: &str) -> Vec<(&'static [u8], Vec<u8>)> {
-    let (name, icon): (&[u8], &[u8]) =
-        if key == OPTIONS_KEY { (b"PREFAB_List_Item_LarpOptions", b"index_settings") } else { (b"PREFAB_List_Item_LarpExit", b"index_game") };
-    vec![
-        (SETTINGS_ROW, name.to_vec()),
-        (SETTINGS_LABEL, key.as_bytes().to_vec()),
-        (b"index_settings", icon.to_vec()),
-        (b"index_settings_focus", [icon, b"_focus"].concat()),
-    ]
+    let name: &[u8] = if key == OPTIONS_KEY { b"PREFAB_List_Item_LarpOptions" } else { b"PREFAB_List_Item_LarpExit" };
+    vec![(SETTINGS_ROW, name.to_vec()), (SETTINGS_LABEL, key.as_bytes().to_vec())]
+}
+
+/// Our rows' icons, as SVG path data in a box of [`ICON_BOX`]: for the title's `UIPath`, so
+/// nothing but the commands its own layouts use (M, H, V, C, Z: a slanted line is a flat C) and
+/// no longer than the longest there (1,005 characters).
+const ICON_BOX: f64 = 128.0;
+const OPTIONS_ICON: &str = "M89 52C89 52 94 46 94 46C94 46 82 34 82 34C82 34 76 39 76 39C75 39 74 38 73 38V30H55V38C54 38 5\
+     3 39 52 39C52 39 46 34 46 34C46 34 34 46 34 46C34 46 39 52 39 52C39 53 38 54 38 55H30V73H38C38 \
+     74 39 75 39 76C39 76 34 82 34 82C34 82 46 94 46 94C46 94 52 89 52 89C53 89 54 90 55 90V98H73V90\
+     C74 90 75 89 76 89C76 89 82 94 82 94C82 94 94 82 94 82C94 82 89 76 89 76C89 75 90 74 90 73H98V5\
+     5H90C90 54 89 53 89 52ZM64 80C55 80 48 73 48 64C48 55 55 48 64 48C73 48 80 55 80 64C80 73 73 8\
+     0 64 80ZM115 39C115 39 119 36 119 36C119 36 100 28 100 28C100 28 104 24 104 24C93 13 79 8 64 8C\
+     33 8 8 33 8 64C8 73 10 81 13 89C13 89 9 92 9 92C9 92 28 100 28 100C28 100 24 104 24 104C35 115 \
+     49 120 64 120C95 120 120 95 120 64C120 55 118 47 115 39ZM64 110C52 110 40 106 31 97C31 97 28 10\
+     0 28 100C28 100 26 80 26 80C26 80 22 83 22 83C19 77 18 71 18 64C18 38 38 18 64 18C76 18 88 22 9\
+     7 31C97 31 100 28 100 28C100 28 102 48 102 48C102 48 106 45 106 45C109 51 110 57 110 64C110 90 \
+     90 110 64 110Z";
+const EXIT_ICON: &str = "M114 51H82C81 51 81 50 81 49V42C81 41 80 41 80 41C79 40 78 40 78 41C78 41 63 53 63 53C62 53 62 \
+     53 62 53C62 53 61 53 61 52V30C61 29 61 29 60 28C60 28 36 16 36 16C36 16 36 16 36 15C36 15 36 1\
+     5 37 15H84C85 15 86 16 86 16V44C86 45 86 45 87 45H92C93 45 94 45 94 44V8C94 8 93 7 92 7H14C13 \
+     7 12 8 12 8V101C12 102 13 103 14 103H24C25 103 25 103 26 103C26 103 59 121 59 121C60 121 60 12\
+     1 61 121C61 120 61 120 61 119V105C61 104 62 103 63 103H92C93 103 94 102 94 101V71C94 70 93 69 9\
+     2 69H87C86 69 86 70 86 71V93C86 94 85 95 84 95H63C62 95 61 94 61 93V62C61 62 62 62 62 61C62 61 \
+     62 61 63 62C63 62 78 74 78 74C78 74 79 74 80 74C80 74 81 73 81 73V65C81 64 81 64 82 64H114C115 \
+     64 116 63 116 62V52C116 52 115 51 114 51Z";
+/// An icon's side in the row (the title's own are in a panel of this size).
+const ICON_SIZE: f64 = 64.0;
+
+/// Elements as the title's files have them: a text (with its NUL), a number, a structure.
+fn with_text(name: &[u8], text: &str) -> Node {
+    let mut t = text.as_bytes().to_vec();
+    t.push(0);
+    structure(name, Vec::new(), vec![Node::Text(t)])
+}
+
+fn number(name: &[u8], value: f64) -> Node {
+    let value = value.to_le_bytes().to_vec();
+    Node::Element(Element { name: name.to_vec(), kind: 4, value, a: 0, b: 0, attrs: Vec::new(), kids: Vec::new() })
+}
+
+fn structure(name: &[u8], attrs: Vec<Attr>, kids: Vec<Node>) -> Node {
+    Node::Element(Element { name: name.to_vec(), kind: 0, value: Vec::new(), a: 0, b: 0, attrs, kids })
+}
+
+/// The row's picture `e` (the Settings icon's `UIImage`, or the one shown while the row is
+/// picked) made a `UIPath` of `data`, as the title's weapon wheel has them. Its name and
+/// bindings stay: by those the row shows one or the other and colours it like its label. False
+/// for any other element, which is left alone.
+fn vector_icon(e: &mut Element, data: &str) -> bool {
+    let colour = match e.child(b"Texture").and_then(Element::text) {
+        Some(b"index_settings") => "COLOR_TEXT_LIGHT_EMPHASIS_XHIGH",
+        Some(b"index_settings_focus") => "COLOR_TEXT_DARK_EMPHASIS_XHIGH",
+        _ => return false,
+    };
+    let Some(class) = e.attrs.iter_mut().find(|a| a.name == b"type") else { return false };
+    let nul = match class.value.as_slice() {
+        b"UIImage" => &b""[..],
+        b"UIImage\0" => b"\0",
+        _ => return false,
+    };
+    class.value = [b"UIPath", nul].concat();
+    e.kids.retain(|k| {
+        !matches!(k, Node::Element(c) if [&b"LayoutParams"[..], b"TextureDictionary", b"Texture", b"Color"].contains(&c.name.as_slice()))
+    });
+    let layout = vec![
+        number(b"width", ICON_SIZE),
+        number(b"height", ICON_SIZE),
+        with_text(b"widthContentMode", "CONTENT_MODE_RAW"),
+        with_text(b"heightContentMode", "CONTENT_MODE_RAW"),
+        with_text(b"horizontalAlignment", "HALIGN_CENTER"),
+        with_text(b"verticalAlignment", "VALIGN_CENTER"),
+    ];
+    e.kids.insert(0, structure(b"LayoutParams", Vec::new(), layout));
+    // The path scaled to that size, as there.
+    for k in &mut e.kids {
+        if let Node::Element(c) = k
+            && c.name == b"SpecializedLayoutParams"
+            && c.child(b"Stretch").is_none()
+        {
+            c.kids.push(with_text(b"Stretch", "FILL"));
+        }
+    }
+    let side = |name: &[u8]| Attr { name: name.to_vec(), kind: 4, value: ICON_BOX.to_le_bytes().to_vec() };
+    e.kids.extend([
+        with_text(b"Color", colour),
+        with_text(b"Data", data),
+        structure(b"ContentSize", vec![side(b"x"), side(b"y")], Vec::new()),
+    ]);
+    true
+}
+
+/// [`vector_icon`] on every picture in `e` and below; how many were.
+fn vector_icons(e: &mut Element, data: &str) -> usize {
+    if vector_icon(e, data) {
+        return 1;
+    }
+    e.kids.iter_mut().map(|k| if let Node::Element(c) = k { vector_icons(c, data) } else { 0 }).sum()
 }
 
 /// In `e` and below: texts swapped as `swaps` gives, and every `FlowOp` (where Settings goes on
@@ -75,6 +167,9 @@ fn insert(kids: &mut Vec<Node>) -> usize {
                 .map(|key| {
                     let mut row = e.clone();
                     rework(&mut row, &swaps(key));
+                    if vector_icons(&mut row, if *key == OPTIONS_KEY { OPTIONS_ICON } else { EXIT_ICON }) != 2 {
+                        tracing::warn!(key, "pause menu: the row's pictures are not as expected; an icon may be the title's");
+                    }
                     Node::Element(row)
                 })
                 .collect();
@@ -228,6 +323,22 @@ mod tests {
         Element { name: name.as_bytes().to_vec(), kind: 0, value: Vec::new(), a: 0, b: 0, attrs: Vec::new(), kids }
     }
 
+    fn picture(name: &str, texture: &str) -> Node {
+        let mut e = el(
+            "Picture",
+            vec![
+                Node::Element(el("LayoutParams", vec![Node::Element(el("widthContentMode", vec![text("CONTENT_MODE_AUTO")]))])),
+                Node::Element(el("BindingSet", vec![text("bound")])),
+                Node::Element(el("SpecializedLayoutParams", vec![])),
+                Node::Element(el("Name", vec![text(name)])),
+                Node::Element(el("TextureDictionary", vec![text("pausemenu_textures")])),
+                Node::Element(el("Texture", vec![text(texture)])),
+            ],
+        );
+        e.attrs.push(Attr { name: b"type".to_vec(), kind: 6, value: b"UIImage".to_vec() });
+        Node::Element(e)
+    }
+
     fn row(name: &str, label: &str, link: &str) -> Node {
         Node::Element(el(
             "Item",
@@ -237,7 +348,8 @@ mod tests {
                     vec![Node::Element(el("FlowOp", vec![Node::Element(el("Link", vec![text(link)]))])), Node::Element(el("HintText", vec![text("IB_SELECT")]))],
                 )),
                 Node::Element(el("Name", vec![text(name)])),
-                Node::Element(el("Texture", vec![text("index_settings")])),
+                picture("IMG_Icon", "index_settings"),
+                picture("IMG_Icon_Focused", "index_settings_focus"),
                 Node::Element(el("Text", vec![text(label)])),
             ],
         ))
@@ -272,11 +384,41 @@ mod tests {
         );
         assert_eq!(rows[2].child(b"Text").unwrap().text(), Some(OPTIONS_KEY.as_bytes()));
         assert_eq!(rows[3].child(b"Text").unwrap().text(), Some(EXIT_KEY.as_bytes()));
-        assert_eq!(rows[3].child(b"Texture").unwrap().text(), Some(&b"index_game"[..]));
+        for (row, data) in [(&rows[2], OPTIONS_ICON), (&rows[3], EXIT_ICON)] {
+            let icons: Vec<&Element> = row
+                .kids
+                .iter()
+                .filter_map(|k| match k {
+                    Node::Element(e) if e.name == b"Picture" => Some(e),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(icons.len(), 2);
+            for (icon, colour) in icons.iter().zip(["COLOR_TEXT_LIGHT_EMPHASIS_XHIGH", "COLOR_TEXT_DARK_EMPHASIS_XHIGH"]) {
+                assert_eq!(icon.attrs[0].value, b"UIPath");
+                assert_eq!(icon.child(b"Data").unwrap().text(), Some(data.as_bytes()));
+                assert_eq!(icon.child(b"Color").unwrap().text(), Some(colour.as_bytes()));
+                assert!(icon.child(b"Texture").is_none() && icon.child(b"TextureDictionary").is_none());
+                // Which of the two shows, and its colour, are the row's doing: by binding and name.
+                assert_eq!(icon.child(b"BindingSet").unwrap().text(), Some(&b"bound"[..]));
+                assert!(icon.child(b"Name").unwrap().text().unwrap().starts_with(b"IMG_Icon"));
+            }
+        }
         let behaviors = rows[2].child(b"Behaviors").unwrap();
         assert!(behaviors.child(b"FlowOp").is_none() && behaviors.child(b"HintText").is_some());
         // Settings itself is untouched.
         assert!(rows[1].child(b"Behaviors").unwrap().child(b"FlowOp").is_some());
+    }
+
+    #[test]
+    fn icons_use_only_what_the_title_s_own_paths_do() {
+        for data in [OPTIONS_ICON, EXIT_ICON] {
+            assert!(data.len() <= 1005, "{}", data.len());
+            assert!(data.starts_with('M') && data.ends_with('Z'));
+            assert!(data.chars().all(|c| "MHVCZ 0123456789".contains(c)), "{data}");
+            let numbers = data.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty());
+            assert!(numbers.map(|n| n.parse::<f64>().unwrap()).all(|n| n <= ICON_BOX));
+        }
     }
 
     #[test]
@@ -341,6 +483,8 @@ mod tests {
         let at = found.iter().position(|n| n == SETTINGS_ROW).unwrap();
         assert_eq!(found[at + 1], b"PREFAB_List_Item_LarpOptions");
         assert_eq!(found[at + 2], b"PREFAB_List_Item_LarpExit");
+        let count = |t: &[u8]| out.windows(t.len()).filter(|w| *w == t).count();
+        assert_eq!((count(OPTIONS_ICON.as_bytes()), count(EXIT_ICON.as_bytes())), (2, 2), "both pictures of both rows");
         if let Some(o) = std::env::var_os("LARP_PAUSE_LAYOUT_OUT") {
             std::fs::write(o, &out).unwrap();
         }

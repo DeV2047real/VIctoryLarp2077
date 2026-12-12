@@ -6,6 +6,9 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Icons of their own for Options and Exit Game** in the game's pause menu: a gear and a door, in place of
+  copies of the Settings and Game icons. They are drawn by the game as vector shapes (its `UIPath`, which its
+  weapon wheel uses), so they are sharp at any resolution and follow the row's colours.
 * **No replacement shaders left over from another build**: the program runs every compiled replacement in
   `target\shader-replace`, and a build never took any out. After a build of another branch or version, its
   replacements ran beside this one's (21 of them after the VODKA test, tile classification and light gathering
