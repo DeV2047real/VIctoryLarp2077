@@ -6,6 +6,12 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **No more black cars and dark blocks on roads and walls while driving**: world geometry whose pipeline was not
+  made yet was left out of the picture, and the request could wake a worker that may not make pipelines in play. It
+  then waited with every worker idle ("0 now, 9 queued" on the F9 panel), for seconds, and the game lit what earlier
+  frames had left there. Every worker is woken now, and a frame waits up to 100 ms, once, for new geometry
+  (`LARP_PIPELINE_WAIT_MS`; VI Launcher's smoother shader loading makes it 8).
+* **`nv-profile`** works as in the other builds (it was only there as `nvprofile`).
 * **`nv-profile --mb 2048` says what is wrong**: where the NVIDIA shader heap is already set it says so and writes
   nothing (it failed with "NvAPI_DRS_SetSetting failed (-137)" without administrator rights even then). Where a
   write is needed and refused, it says to run it as administrator.

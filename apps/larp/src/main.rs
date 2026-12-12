@@ -171,6 +171,20 @@ enum Command {
     /// (`larp-gpu` `nvprofile.rs`). Exit code 0 set, 1 failed, 2 needs
     /// administrator rights, 3 nothing to do here.
     Nvprofile,
+    /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
+    /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
+    #[cfg(windows)]
+    NvProfile {
+        /// Set the shader heap to 1024 or 2048 MiB (requires Administrator).
+        #[arg(long, value_name = "MB")]
+        mb: Option<u32>,
+        /// Remove the "Larp (shader heap)" profile (requires Administrator).
+        #[arg(long)]
+        remove: bool,
+        /// Extra executable names to include alongside `larp.exe`.
+        #[arg(long = "exe", value_name = "EXE")]
+        exes: Vec<String>,
+    },
     /// Bundle the latest logs and settings into a `.zip` with the Windows
     /// username stripped out for safe bug reports.
     ZipLogs,
@@ -289,6 +303,20 @@ fn main() -> Result<()> {
         }
         Command::Config => show_config(),
         Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
+        #[cfg(windows)]
+        Command::NvProfile { mb, remove, exes } => {
+            let own = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+            let names = nvprofile::exe_names(own.as_deref(), &exes);
+            if remove {
+                nvprofile::remove()
+            } else if let Some(mb) = mb {
+                nvprofile::install(mb, &names)
+            } else {
+                nvprofile::status(&names)
+            }
+        }
         Command::ZipLogs => ziplogs::run(),
     }
 }

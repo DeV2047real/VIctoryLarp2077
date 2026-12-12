@@ -472,8 +472,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         // pipeline (`draw::State::quad_pipeline`) while workers finish building
         // them (#1640), eliminating multi-second title-thread stalls.
         let skip_quad = p.base.is_some() && !p.lasting() && !quad_variant_waits();
-        if !skip_quad && (!p.is_async_geometry() || wait_all_graphics()) {
+        if skip_quad {
+        } else if !p.is_async_geometry() || wait_all_graphics() {
             wait_for(p, frame);
+        } else if p.asked.load(Ordering::Relaxed) == frame {
+            wait_geometry(p, frame);
         }
     } else {
         wait(p, frame);
@@ -482,6 +485,51 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
     }
     p.made.get()?.as_ref()
+}
+
+/// What a frame waits at most for world geometry asked for the first time
+/// ([`wait_geometry`]).
+const GEOMETRY_WAIT: Duration = Duration::from_millis(100);
+
+/// `LARP_PIPELINE_WAIT_MS`: another wait than [`GEOMETRY_WAIT`] (the
+/// launcher's smoother shader loading gives 8), 0 for none.
+fn geometry_wait(raw: Option<&str>) -> Duration {
+    raw.and_then(|raw| raw.trim().parse().ok()).map_or(GEOMETRY_WAIT, Duration::from_millis)
+}
+
+/// What is left at `now` of frame `frame`'s wait of `budget`, which runs from
+/// the frame's first wait for all threads together. `end`: the frame last
+/// waited in, and when its wait ends.
+fn geometry_left(end: &mut (u64, Option<Instant>), frame: u64, now: Instant, budget: Duration) -> Duration {
+    if end.0 != frame || end.1.is_none() {
+        *end = (frame, Some(now + budget));
+    }
+    end.1.map_or(Duration::ZERO, |end| end.saturating_duration_since(now))
+}
+
+/// Waits for a world geometry pipeline in the frame it is first asked for.
+///
+/// Such a draw is left out until its pipeline is made, and the title does
+/// not clear what it would have covered: its lighting then shows earlier
+/// frames' surfaces there (dark tiles with a passing car repeated in them, a
+/// car black for a few seconds). Most are made in under a tenth of a second,
+/// so the first frame waits that long once; a slower one is left out as
+/// before, and no later frame waits for it.
+fn wait_geometry(p: &Arc<Pending>, frame: u64) {
+    static BUDGET: OnceLock<Duration> = OnceLock::new();
+    static END: Mutex<(u64, Option<Instant>)> = Mutex::new((0, None));
+    let budget = *BUDGET.get_or_init(|| {
+        let budget = geometry_wait(std::env::var("LARP_PIPELINE_WAIT_MS").ok().as_deref());
+        tracing::info!(
+            ms = budget.as_millis() as u64,
+            "pipelines: a frame waits this long at most for new world geometry (LARP_PIPELINE_WAIT_MS)"
+        );
+        budget
+    });
+    let left = geometry_left(&mut END.lock().unwrap_or_else(|e| e.into_inner()), frame, Instant::now(), budget);
+    if !left.is_zero() {
+        until_made(p, left);
+    }
 }
 
 /// `LARP_WAIT_PIPELINES=1` forces synchronous waits even on depth-tested world
@@ -1455,7 +1503,14 @@ fn start(p: &Arc<Pending>, priority: u8) {
         if new {
             PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
         }
-        AVAILABLE.notify_one();
+        // In play not every worker may take this one ([`next`]): one woken that
+        // may not would go back to sleep with it, and its draws stay out until
+        // some later ask happens to wake a worker that may.
+        if bulk_building() {
+            AVAILABLE.notify_one();
+        } else {
+            AVAILABLE.notify_all();
+        }
     }
 }
 
@@ -2062,6 +2117,21 @@ mod tests {
         assert_eq!(effective_compile_slots(1, Some(0)), 1);
         assert_eq!(effective_compile_slots(0, None), 1);
         assert_eq!(effective_compile_slots(0, Some(0)), 1);
+    }
+
+    #[test]
+    fn a_frame_s_geometry_wait_is_one_for_all_its_threads() {
+        let ms = Duration::from_millis;
+        let (mut end, began) = ((0, None), Instant::now());
+        assert_eq!(geometry_left(&mut end, 0, began, ms(100)), ms(100));
+        assert_eq!(geometry_left(&mut end, 0, began + ms(30), ms(100)), ms(70));
+        assert_eq!(geometry_left(&mut end, 0, began + ms(150), ms(100)), Duration::ZERO);
+        // The next frame has its own.
+        assert_eq!(geometry_left(&mut end, 1, began + ms(160), ms(100)), ms(100));
+        assert_eq!(geometry_wait(None), GEOMETRY_WAIT);
+        assert_eq!(geometry_wait(Some(" 8 ")), ms(8));
+        assert_eq!(geometry_wait(Some("0")), Duration::ZERO);
+        assert_eq!(geometry_wait(Some("full")), GEOMETRY_WAIT);
     }
 
     #[test]
