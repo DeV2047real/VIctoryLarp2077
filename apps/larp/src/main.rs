@@ -197,7 +197,9 @@ fn main() -> Result<()> {
                 std::process::exit(1);
             }
         },
-        None => {}
+        // [nvfix] A launcher's own start of a build folder's program: the package's DLSS, FSR,
+        // XeSS and SDL3 (see play.rs).
+        None => play::use_package_files(),
     }
     larp_core::logging::init();
     larp_tracy::thread_name("larp-main");

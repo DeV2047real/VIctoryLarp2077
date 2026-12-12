@@ -100,8 +100,13 @@ pub unsafe fn detour(at: &mut usize, site: usize, prologue: &[u8], hook_fn: usiz
                      orig: &std::sync::atomic::AtomicUsize,
                      patches: &std::sync::Mutex<Vec<(usize, Vec<u8>)>>) -> Result<usize, String> {
     let tramp = *at;
-    let mut c = prologue.to_vec();
-    c.extend_from_slice(&[0xff, 0x25, 0, 0, 0, 0]); c.extend_from_slice(&((site + prologue.len()) as u64).to_le_bytes());
+    // VIctoryLarp2077: the runner detours the text lookup too (its pause menu rows' labels). A site that already starts
+    // with a jmp keeps that detour: ours goes in front and its "original" is that jmp's target, which calls the game's.
+    let found = std::slice::from_raw_parts(site as *const u8, prologue.len()).to_vec();
+    let earlier = if found == prologue { None } else { jmp_target(site, &found) };
+    let expect: &[u8] = if earlier.is_some() { &found } else { prologue };
+    let mut c = if earlier.is_some() { vec![] } else { prologue.to_vec() };
+    c.extend_from_slice(&[0xff, 0x25, 0, 0, 0, 0]); c.extend_from_slice(&(earlier.unwrap_or(site + prologue.len()) as u64).to_le_bytes());
     std::ptr::copy_nonoverlapping(c.as_ptr(), tramp as *mut u8, c.len());
     let thunk = tramp + ((c.len() + 15) & !15);
     let mut t: Vec<u8> = vec![];
@@ -112,10 +117,18 @@ pub unsafe fn detour(at: &mut usize, site: usize, prologue: &[u8], hook_fn: usiz
     // the hook calls the original through `orig`: it must be set before the jump goes in (a game thread can enter the
     // hook the moment the prologue is patched)
     orig.store(tramp, std::sync::atomic::Ordering::SeqCst);
-    patch_n(site, prologue, &jmp_rel32(site, thunk, prologue.len()))
+    patch_n(site, expect, &jmp_rel32(site, thunk, prologue.len()))
         .map_err(|cur| format!("site {site:#x} has unexpected bytes {cur:02x?}"))?;
-    patches.lock().unwrap().push((site, prologue.to_vec()));
+    if let Some(t) = earlier { crate::log(&format!("detour: site {site:#x} already had one (to {t:#x}); ours goes in front of it")); }
+    patches.lock().unwrap().push((site, expect.to_vec()));
     Ok(tramp)
+}
+
+/// The target of a `jmp rel32` at `site` with these bytes: another program's detour of the same function.
+fn jmp_target(site: usize, bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < 5 || bytes[0] != 0xe9 { return None; }
+    let rel = i32::from_le_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
+    Some((site as i64 + 5 + rel as i64) as usize)
 }
 
 /// Undo detours recorded by `detour` (last first), then give in-flight calls time to leave our code.
@@ -128,4 +141,45 @@ pub unsafe fn undo_detours(patches: &std::sync::Mutex<Vec<(usize, Vec<u8>)>>) ->
     drop(p);
     std::thread::sleep(std::time::Duration::from_millis(100));
     n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    static FIRST: AtomicUsize = AtomicUsize::new(0);
+    static SECOND: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "system" fn first(x: u64) -> u64 {
+        let f: unsafe extern "system" fn(u64) -> u64 = std::mem::transmute(FIRST.load(Ordering::SeqCst)); f(x) + 10
+    }
+    unsafe extern "system" fn second(x: u64) -> u64 {
+        let f: unsafe extern "system" fn(u64) -> u64 = std::mem::transmute(SECOND.load(Ordering::SeqCst)); f(x) + 100
+    }
+
+    /// Two detours of one function: both run, then the function; undoing the second leaves the first.
+    #[test]
+    fn a_detour_goes_in_front_of_an_earlier_one() { unsafe {
+        let page = VirtualAlloc(std::ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as usize;
+        assert!(page != 0);
+        // push r15; push r14; push r13; pop r13; pop r14; pop r15; lea rax, [rcx+1]; ret
+        let code = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x5d, 0x41, 0x5e, 0x41, 0x5f, 0x48, 0x8d, 0x41, 0x01, 0xc3];
+        std::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len());
+        let f: unsafe extern "system" fn(u64) -> u64 = std::mem::transmute(page);
+        let mut at = page + 0x100;
+        let (p1, p2) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+        assert_eq!(f(1), 2);
+        detour(&mut at, page, &code[..6], first as *const () as usize, false, &FIRST, &p1).unwrap();
+        assert_eq!(f(1), 12);
+        detour(&mut at, page, &code[..6], second as *const () as usize, false, &SECOND, &p2).unwrap();
+        assert_eq!(f(1), 112);
+        assert_eq!(undo_detours(&p2), 1);
+        assert_eq!(f(1), 12);
+        assert_eq!(undo_detours(&p1), 1);
+        assert_eq!(f(1), 2);
+        // Anything else there is still refused.
+        *(page as *mut u8) = 0x90;
+        assert!(detour(&mut at, page, &code[..6], first as *const () as usize, false, &FIRST, &p1).is_err());
+    } }
 }
