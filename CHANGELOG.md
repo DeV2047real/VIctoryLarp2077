@@ -16,7 +16,9 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   click, Y address, X reload, bumpers back and forward, B closes. Off with `LARP_PHONE_BROWSER=0`; the first page
   is `LARP_BROWSER_HOME`. Tried once in the game: it stayed at "Opening Microsoft Edge", because VI Launcher ran as
   administrator, and Edge started with those rights starts itself again without them and drops its connection. It is
-  now always started with the player's plain rights.
+  now always started with the player's plain rights, and with the player's plain environment: the launcher's
+  "run as administrator" setting otherwise reached Edge through the game in `__COMPAT_LAYER`. Should it still end at
+  once, the next try writes what Edge says of it to the log.
 * **The phone's other apps no longer show over the open browser**, and there is one Back prompt (B or circle), not
   two.
 * **Your own picture of the pad in the game's settings** (Control Scheme): with PlayStation prompts the game's Xbox

@@ -4,6 +4,10 @@
 //! started like that starts itself again without those rights and ends, and the pipes to it are
 //! lost; and no program that opens the web should have them. So the runner's own token with the
 //! rights taken out ([`plain_token`]) is what it is started with then.
+//!
+//! Nor does it get the runner's environment ([`Environment`]). Windows tells what a program set
+//! to "run as administrator" starts about that setting in `__COMPAT_LAYER`, and so on down to
+//! whatever those start: a launcher set so reached Edge with it through the game.
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -15,6 +19,8 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
 };
 use windows_sys::Win32::Security::*;
+use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 use windows_sys::Win32::System::Threading::*;
 
 pub struct Process(OwnedHandle);
@@ -52,6 +58,35 @@ pub fn elevated() -> bool {
             &mut size,
         ) != 0
             && is.TokenIsElevated != 0
+    }
+}
+
+/// Whether the runner is in a job, what it starts then too.
+pub fn in_a_job() -> bool {
+    let mut is = 0;
+    // SAFETY: the process itself and a local.
+    unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &mut is) != 0 && is != 0 }
+}
+
+/// The environment Windows gives a program the player starts: nothing of the launcher's, of
+/// Steam's or of the runner's in it.
+struct Environment(*mut core::ffi::c_void);
+
+impl Environment {
+    fn of(token: &OwnedHandle) -> Result<Environment, String> {
+        let mut block = std::ptr::null_mut();
+        // SAFETY: a live token and a local; nothing inherited from the runner.
+        if unsafe { CreateEnvironmentBlock(&mut block, token.as_raw_handle(), 0) } == 0 {
+            return Err(failed("the player's environment"));
+        }
+        Ok(Environment(block))
+    }
+}
+
+impl Drop for Environment {
+    fn drop(&mut self) {
+        // SAFETY: from `CreateEnvironmentBlock`.
+        unsafe { DestroyEnvironmentBlock(self.0) };
     }
 }
 
@@ -152,9 +187,10 @@ fn line(program: &Path, args: &[String]) -> Vec<u16> {
 
 impl Process {
     /// Starts `program` below the game's priority, with the handles marked for it; `plainly`:
-    /// with the administrator's rights taken out.
+    /// with the administrator's rights taken out. Its environment is the player's, not the runner's.
     pub fn start(program: &Path, args: &[String], plainly: bool) -> Result<Process, String> {
         let token = if plainly { plain_token()? } else { own_token()? };
+        let environment = Environment::of(&token)?;
         let mut line = line(program, args);
         let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
         let mut made = PROCESS_INFORMATION::default();
@@ -167,8 +203,8 @@ impl Process {
                 std::ptr::null(),
                 std::ptr::null(),
                 1,
-                BELOW_NORMAL_PRIORITY_CLASS,
-                std::ptr::null(),
+                BELOW_NORMAL_PRIORITY_CLASS | CREATE_UNICODE_ENVIRONMENT,
+                environment.0,
                 std::ptr::null(),
                 &startup,
                 &mut made,
@@ -206,6 +242,10 @@ mod tests {
         let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
         let p = Process::start(&cmd, &["/d".into(), "/c".into(), "exit".into(), "7".into()], true).unwrap();
         assert_eq!(p.ended(10_000), Some(7));
+        // Nothing of the runner's environment (cargo's, here) reaches it.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let args = ["/d", "/c", "if", "defined", "CARGO_MANIFEST_DIR", "exit", "3"].map(String::from);
+        assert_eq!(Process::start(&cmd, &args, true).unwrap().ended(10_000), Some(0));
         let token = plain_token().unwrap();
         let (mut is, mut size) = (TOKEN_ELEVATION { TokenIsElevated: 1 }, 0);
         // SAFETY: a local of the size given.

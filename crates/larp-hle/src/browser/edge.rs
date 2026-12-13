@@ -8,9 +8,10 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::json::{Json, parse, quote};
-use super::process::{Process, elevated};
+use super::process::{Process, elevated, in_a_job};
 
 /// The largest message taken (a picture is well under 4 MB).
 const LARGEST: usize = 64 << 20;
@@ -19,6 +20,9 @@ pub struct Edge {
     child: Process,
     to: File,
     next: u64,
+    started: Instant,
+    /// What it writes about itself, where it was asked to.
+    log: Option<PathBuf>,
 }
 
 /// The program, where one is installed. `LARP_BROWSER_PROGRAM` names another.
@@ -51,8 +55,8 @@ fn pipe(theirs_reads: bool) -> std::io::Result<(OwnedHandle, File)> {
 
 impl Edge {
     /// Starts it on the profile in `profile`; what it says comes to `said` on a thread of its
-    /// own, and `None` once when it is gone.
-    pub fn start(profile: &Path, mut said: impl FnMut(Option<Json>) + Send + 'static) -> Result<Edge, String> {
+    /// own, and `None` once when it is gone. `explain`: it writes about itself ([`Edge::why`]).
+    pub fn start(profile: &Path, explain: bool, mut said: impl FnMut(Option<Json>) + Send + 'static) -> Result<Edge, String> {
         let program = program().ok_or("neither Microsoft Edge nor Google Chrome is installed")?;
         let (theirs_in, to) = pipe(true).map_err(|e| e.to_string())?;
         let (theirs_out, mut from) = pipe(false).map_err(|e| e.to_string())?;
@@ -67,6 +71,12 @@ impl Edge {
         if plainly {
             // (Its rights are gone already: it must not start itself again to lose them.)
             args.push("--do-not-de-elevate".to_string());
+        }
+        let explain = explain || (cfg!(test) && std::env::var_os("LARP_BROWSER_EXPLAIN").is_some());
+        let log = explain.then(|| profile.with_file_name("edge.log"));
+        if let Some(log) = &log {
+            let _ = std::fs::remove_file(log);
+            args.extend(["--enable-logging".to_string(), "--v=1".to_string(), format!("--log-file={}", log.display())]);
         }
         args.extend(
             [
@@ -85,7 +95,7 @@ impl Edge {
         );
         let child = Process::start(&program, &args, plainly)?;
         drop((theirs_in, theirs_out));
-        tracing::info!(program = %program.display(), profile = %profile.display(), plainly, "browser: started with no window");
+        tracing::info!(program = %program.display(), profile = %profile.display(), plainly, job = in_a_job(), layer = ?std::env::var_os("__COMPAT_LAYER"), "browser: started with no window");
         let reader = std::thread::Builder::new().name("browser pipe".into()).spawn(move || {
             let mut held: Vec<u8> = Vec::new();
             let mut piece = vec![0u8; 256 << 10];
@@ -112,12 +122,23 @@ impl Edge {
             said(None);
         });
         reader.map_err(|e| e.to_string())?;
-        Ok(Edge { child, to, next: 0 })
+        Ok(Edge { child, to, next: 0, started: Instant::now(), log })
     }
 
     /// What the program ended with, once it has.
     pub fn ended(&self) -> Option<u32> {
         self.child.ended(500)
+    }
+
+    /// How long ago it was started.
+    pub fn age(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// The first it wrote about itself, where it was asked to.
+    pub fn why(&self) -> Option<String> {
+        let text = std::fs::read(self.log.as_ref()?).ok()?;
+        Some(String::from_utf8_lossy(&text[..text.len().min(4000)]).into_owned())
     }
 
     /// Asks `method` with `params` (a JSON object's inside) of the page attached as `session`

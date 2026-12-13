@@ -205,6 +205,8 @@ struct Browser {
     events: Sender<Event>,
     /// The program, and its number.
     edge: Option<edge::Edge>,
+    /// The last one ended as soon as it was started: the next says what it does.
+    explain: bool,
     number: u32,
     tried: Option<Instant>,
     version: String,
@@ -277,6 +279,7 @@ impl Browser {
         Browser {
             events,
             edge: None,
+            explain: false,
             number: 0,
             tried: None,
             version: String::new(),
@@ -365,7 +368,7 @@ impl Browser {
         let profile = folder().join("profile");
         let made = std::fs::create_dir_all(&profile).map_err(|e| e.to_string());
         match made.and_then(|()| {
-            edge::Edge::start(&profile, move |m| {
+            edge::Edge::start(&profile, self.explain, move |m| {
                 let _ = events.send(Event::Said(number, m));
             })
         }) {
@@ -531,7 +534,13 @@ impl Browser {
         }
         let Some(m) = m else {
             let code = self.edge.as_ref().and_then(edge::Edge::ended);
-            tracing::warn!(code, "browser: its program ended");
+            // (Of one that ran, what it wrote has the pages' addresses in it: not for the log.)
+            let edge = self.edge.as_ref();
+            let after = edge.map(|e| e.age()).unwrap_or_default();
+            let early = after < Duration::from_secs(5);
+            let why = edge.filter(|_| early).and_then(edge::Edge::why);
+            tracing::warn!(code, ?after, why, "browser: its program ended");
+            self.explain = early;
             self.gone();
             return;
         };
