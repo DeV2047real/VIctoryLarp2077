@@ -19,6 +19,7 @@
 mod edge;
 mod json;
 mod paint;
+mod process;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -529,7 +530,8 @@ impl Browser {
             return;
         }
         let Some(m) = m else {
-            tracing::warn!("browser: its program ended");
+            let code = self.edge.as_ref().and_then(edge::Edge::ended);
+            tracing::warn!(code, "browser: its program ended");
             self.gone();
             return;
         };

@@ -1,22 +1,22 @@
 //! The browser program: Microsoft Edge (or Google Chrome) of the player's, started with no window
 //! and spoken to over two pipes in the DevTools protocol. It runs on a profile of its own, so the
 //! player's own browser, its sign-ins and its open windows are not touched; it ends when the
-//! pipes close, with the runner at the latest.
+//! pipes close, with the runner at the latest. It never has an administrator's rights
+//! (`super::process`).
 
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 
 use super::json::{Json, parse, quote};
+use super::process::{Process, elevated};
 
 /// The largest message taken (a picture is well under 4 MB).
 const LARGEST: usize = 64 << 20;
 
 pub struct Edge {
-    child: Child,
+    child: Process,
     to: File,
     next: u64,
 }
@@ -56,15 +56,20 @@ impl Edge {
         let program = program().ok_or("neither Microsoft Edge nor Google Chrome is installed")?;
         let (theirs_in, to) = pipe(true).map_err(|e| e.to_string())?;
         let (theirs_out, mut from) = pipe(false).map_err(|e| e.to_string())?;
-        // The game comes first: the browser runs below normal, and its processes with it.
-        const BELOW_NORMAL: u32 = 0x4000;
-        let child = Command::new(&program)
-            .arg("--headless=new")
-            .arg("--remote-debugging-pipe")
-            .arg(format!("--remote-debugging-io-pipes={},{}", theirs_in.as_raw_handle() as usize, theirs_out.as_raw_handle() as usize))
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .arg(format!("--force-device-scale-factor={}", super::SCALE))
-            .args([
+        let plainly = elevated() || (cfg!(test) && std::env::var_os("LARP_BROWSER_PLAINLY").is_some());
+        let mut args = vec![
+            "--headless=new".to_string(),
+            "--remote-debugging-pipe".to_string(),
+            format!("--remote-debugging-io-pipes={},{}", theirs_in.as_raw_handle() as usize, theirs_out.as_raw_handle() as usize),
+            format!("--user-data-dir={}", profile.display()),
+            format!("--force-device-scale-factor={}", super::SCALE),
+        ];
+        if plainly {
+            // (Its rights are gone already: it must not start itself again to lose them.)
+            args.push("--do-not-de-elevate".to_string());
+        }
+        args.extend(
+            [
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--disable-sync",
@@ -75,15 +80,12 @@ impl Edge {
                 "--disable-gpu",
                 "--autoplay-policy=user-gesture-required",
                 "about:blank",
-            ])
-            .creation_flags(BELOW_NORMAL)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("{}: {e}", program.display()))?;
+            ]
+            .map(str::to_string),
+        );
+        let child = Process::start(&program, &args, plainly)?;
         drop((theirs_in, theirs_out));
-        tracing::info!(program = %program.display(), profile = %profile.display(), "browser: started with no window");
+        tracing::info!(program = %program.display(), profile = %profile.display(), plainly, "browser: started with no window");
         let reader = std::thread::Builder::new().name("browser pipe".into()).spawn(move || {
             let mut held: Vec<u8> = Vec::new();
             let mut piece = vec![0u8; 256 << 10];
@@ -113,6 +115,11 @@ impl Edge {
         Ok(Edge { child, to, next: 0 })
     }
 
+    /// What the program ended with, once it has.
+    pub fn ended(&self) -> Option<u32> {
+        self.child.ended(500)
+    }
+
     /// Asks `method` with `params` (a JSON object's inside) of the page attached as `session`
     /// (empty: of the browser). The number its answer carries.
     pub fn ask(&mut self, session: &str, method: &str, params: &str) -> u64 {
@@ -128,13 +135,8 @@ impl Edge {
 impl Drop for Edge {
     fn drop(&mut self) {
         self.ask("", "Browser.close", "");
-        for _ in 0..40 {
-            if !matches!(self.child.try_wait(), Ok(None)) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+        if self.child.ended(2000).is_none() {
+            self.child.kill();
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
