@@ -22,6 +22,8 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
 ### Input, Mouse & DualSense
 | Variable | Values | Default | Description |
 |---|---|---|---|
+| `LARP_BROWSER_HOME` | a web address | `https://duckduckgo.com/` | The first page of the web browser on the game's phone, of each new tab and of its home button. |
+| `LARP_BROWSER_PROGRAM` | file path | the installed Microsoft Edge, else Google Chrome | The program that draws the pages of the web browser on the game's phone. It must speak the DevTools protocol over pipes. |
 | `LARP_CONTROLS` | `auto`, `mnk`, `pad` | `auto` | `mnk` forces PC Mouse & Keyboard mode; `pad` disables Raw Input mouse capture; `auto` uses KB+M until a gamepad is used. |
 | `LARP_MOUSE_SENS` | float (e.g. `1.0`, `1.5`) | `1.0` | Mouse look sensitivity multiplier (can also be set in `controls.ini`). |
 | `LARP_MOUSE_INVERT_Y` | `0`, `1` | `0` | Inverts vertical mouse look when `1`. |
@@ -136,5 +138,5 @@ Set these in `Larp\bin\launch.ps1` (or in your shell before running `larp.exe ru
 | `LARP_COMPILER_GUARD` | `0`/`off`, `1`/`on` | `1` on AMD GPUs, `0` elsewhere | Wraps host D3D12 `Create*PipelineState` calls in an MSVC SEH guard (`seh_guard.c`) that catches driver shader-compiler faults (access violation, illegal instruction, uncaught C++ exception), logs the faulting `module+rva` along with the exact title pipeline key, blob key, and shader stage hashes, and returns `E_FAIL` so compilation continues instead of crashing the process. Not part of the shader cache key. |
 | `LARP_LOG_PIPELINE_COMPILE` | `1`/`stderr` or `<file path>` | unset (off) | Writes and flushes a `pipeline-compile` line (thread ID, mode, kind, title pipeline key, blob key, and shader stage hashes) immediately before every host `Create*PipelineState` call, plus `pipeline-compile-CRASH` lines when `LARP_COMPILER_GUARD` catches a fault. Useful for deterministic crash-hash identification with `LARP_PIPELINE_WORKERS=1`. |
 | `LARP_PAD_PICTURE` | file path, or `0`/`off` to disable (takes effect on restart) | `%LOCALAPPDATA%\larp\pictures\dualsense.png`, else the same in the runner's folder | The picture shown in the game's settings (Control Scheme) in place of its Xbox controller while the PlayStation prompts are on. With no such file the game's own stays. |
-| `LARP_PHONE_BROWSER` | `0`/`off` to disable (takes effect on restart) | on | The Browser icon on the home screen of the game's phone (a test picture for now). Off, the phone is the game's own. Needs the pause menu's rows to be on. |
+| `LARP_PHONE_BROWSER` | `0`/`off` to disable (takes effect on restart) | on | The Browser icon on the home screen of the game's phone and the web browser it opens. Off, the phone is the game's own. Needs the pause menu's rows to be on. |
 | `LARP_PIPELINE_WORKERS` | `low`, `medium`, `high`, `max`, `<1..32>` | unset (alias for `LARP_PRELOAD_THREADS`) | Alias for `LARP_PRELOAD_THREADS` (checked first when set). |

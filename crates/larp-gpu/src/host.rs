@@ -7490,6 +7490,7 @@ impl Host {
         crate::cardzones::layer(&list, true, "layer: mip handles' copies");
         let mut seen: Vec<Seen> = Vec::new();
         let mut shows = Vec::new();
+        let mut again = Vec::new();
         let mut buffers = Vec::new();
         // SAFETY: the list's last submission finished; live textures and
         // upload buffers (retired below, held until then), footprints and
@@ -7547,6 +7548,7 @@ impl Host {
                             let _ = find(&mut seen, hosted);
                             shows.push((*handle, hosted.clone()));
                         }
+                        Op::Again { handle } => again.push(*handle),
                     }
                 }
                 for i in 0..seen.len() {
@@ -7589,7 +7591,10 @@ impl Host {
         }
         drop(seen);
         drop(ops);
-        for (handle, _) in shows {
+        for &handle in &again {
+            crate::texevents::view_changed(handle);
+        }
+        for handle in shows.into_iter().map(|(handle, _)| handle).chain(again) {
             let slots = crate::texevents::slots_showing(handle);
             crate::mips::remade(slots.len() as u64);
             for slot in slots {

@@ -10,6 +10,8 @@
 //!   `pauselayout`'s keys) are answered here ([`text`]).
 //! - A focus gained by a widget ([`message`]) whose text below is labelled with one of ours says
 //!   that row is picked; a focus lost by it, that none is.
+//! - The phone's browser (`crate::phonelayout`) is told apart the same way: the focus on its
+//!   screen opens it, the focus lost closes it (`crate::browser::focus`).
 //! - The A press while one of ours is picked ([`routing`]) opens the settings menu or closes
 //!   the game, and is not given to the title (our rows have no flow link of their own).
 //!
@@ -59,7 +61,10 @@ pub struct Addresses {
 }
 
 static AT: OnceLock<Addresses> = OnceLock::new();
-/// The widget of ours picked, and which: 0 none, 1 Options, 2 Exit Game.
+/// The text on the browser's screen.
+const BROWSER: u32 = joaat(crate::phonelayout::OPENING_KEY);
+
+/// The widget of ours picked, and which: 0 none, 1 Options, 2 Exit Game, 3 the browser's screen.
 static FOCUSED_WIDGET: AtomicUsize = AtomicUsize::new(0);
 static FOCUSED: AtomicU8 = AtomicU8::new(0);
 
@@ -124,7 +129,7 @@ const TEXTS: [(u32, &str); 4] = [
     (OPTIONS, "pause.options"),
     (EXIT, "pause.exit_game"),
     (joaat(crate::phonelayout::NAME_KEY), "phone.browser"),
-    (joaat(crate::phonelayout::TEST_KEY), "phone.test_picture"),
+    (BROWSER, "phone.opening"),
 ];
 
 fn entries() -> &'static [TextEntry; 4] {
@@ -159,31 +164,49 @@ fn children(node: usize) -> Option<Vec<usize>> {
     (0..count as usize).map(|i| read::<usize>(array + i * size_of::<usize>())).collect()
 }
 
-/// Which of our labels the text widgets under `node` carry: 1 Options, 2 Exit Game, 0 neither
-/// (or both, as a list holding both rows would).
+/// Which of our labels the text widgets under `node` carry: 1 Options, 2 Exit Game, 3 the
+/// browser's screen, 0 none (or several, as a list holding both rows would).
 fn ours_below(at: &Addresses, node: usize) -> u8 {
-    fn visit(at: &Addresses, node: usize, depth: usize, found: &mut [bool; 2]) {
+    fn visit(at: &Addresses, node: usize, depth: usize, found: &mut [bool; 3], texts: &mut usize) {
         if node == 0 || depth > LABEL_DEPTH {
             return;
         }
         if read::<usize>(node).is_some_and(|v| at.text_vtables.contains(&v)) {
+            *texts += 1;
             match read::<u32>(node + TEXT_LABEL) {
                 Some(OPTIONS) => found[0] = true,
                 Some(EXIT) => found[1] = true,
+                Some(BROWSER) => found[2] = true,
                 _ => {}
             }
         }
         for c in children(node).unwrap_or_default() {
-            visit(at, c, depth + 1, found);
+            visit(at, c, depth + 1, found, texts);
         }
     }
-    let mut found = [false; 2];
-    visit(at, node, 0, &mut found);
+    let (mut found, mut texts) = ([false; 3], 0);
+    visit(at, node, 0, &mut found, &mut texts);
     match found {
-        [true, false] => 1,
-        [false, true] => 2,
+        [true, false, false] => 1,
+        [false, true, false] => 2,
+        // (The only text there: the whole phone screen holds it too, open or not.)
+        [false, false, true] if texts == 1 => 3,
         _ => 0,
     }
+}
+
+/// Which of ours is picked, or 0, with the widget it is.
+fn picked(widget: usize, row: u8) {
+    FOCUSED_WIDGET.store(widget, Ordering::Release);
+    if (FOCUSED.swap(row, Ordering::AcqRel) == 3) != (row == 3) {
+        crate::browser::focus(row == 3);
+    }
+}
+
+/// Whether the browser's screen is still the one picked, by its widget as it is now: one taken
+/// down without its focus lost is not.
+pub fn browser_there() -> bool {
+    FOCUSED.load(Ordering::Acquire) == 3 && AT.get().is_some_and(|at| ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) == 3)
 }
 
 /// A message to `widget`: a focus gained by one of our rows picks it; a focus lost by the one
@@ -199,8 +222,8 @@ pub unsafe fn message(widget: usize, message: usize) {
     // SAFETY: the caller's message.
     let vtable = unsafe { (message as *const usize).read_unaligned() };
     if vtable == at.focus_lost {
-        if FOCUSED_WIDGET.compare_exchange(widget, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
-            FOCUSED.store(0, Ordering::Release);
+        if FOCUSED_WIDGET.load(Ordering::Acquire) == widget {
+            picked(0, 0);
         }
         return;
     }
@@ -211,14 +234,12 @@ pub unsafe fn message(widget: usize, message: usize) {
     if row != 0 {
         static SEEN: AtomicUsize = AtomicUsize::new(0);
         if SEEN.fetch_add(1, Ordering::Relaxed) < 4 {
-            tracing::info!(row, "pause menu: a row of ours has the focus");
+            tracing::info!(row, "pause menu: a row of ours (3: the phone's browser) has the focus");
         }
-        FOCUSED_WIDGET.store(widget, Ordering::Release);
-        FOCUSED.store(row, Ordering::Release);
+        picked(widget, row);
     } else if FOCUSED.load(Ordering::Acquire) != 0 && ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) == 0 {
         // Ours was taken down without its focus lost (the menu closed): nothing is picked.
-        FOCUSED_WIDGET.store(0, Ordering::Release);
-        FOCUSED.store(0, Ordering::Release);
+        picked(0, 0);
     }
 }
 
@@ -237,7 +258,7 @@ pub unsafe fn routing(event: usize) -> bool {
     }
     let row = FOCUSED.load(Ordering::Acquire);
     // The row picked must still be ours (its widget not reused for another since).
-    if row == 0 || ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) != row {
+    if row == 0 || row == 3 || ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) != row {
         return false;
     }
     if row == 2 {

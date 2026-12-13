@@ -2754,6 +2754,9 @@ pub fn pause_menu(blake3_hex: &str, base: usize) {
             return;
         }
     }
+    if larp_hle::phonelayout::on() {
+        larp_hle::live::over(larp_hle::phonelayout::PICTURE);
+    }
     larp_hle::pausemenu::install(larp_hle::pausemenu::Addresses {
         text_vtables: p.text_vtables.map(|v| base + v),
         focus_gained: base + p.focus_gained,

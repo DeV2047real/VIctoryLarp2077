@@ -1,4 +1,4 @@
-//! [nvfix] A Browser icon on the home screen of the title's phone, and the picture it opens.
+//! [nvfix] A Browser icon on the home screen of the title's phone, and the screen it opens.
 //!
 //! The home screen is the UI screen `SCRN_HomeScreen`, a binary layout ([`crate::rbf`]) the
 //! title opens from memory as it does the pause menu's, so `crate::pauselayout::swap` hands the
@@ -7,12 +7,13 @@
 //! the title's own focus handling should reach with down. What [`edit`] puts in:
 //!
 //! * the dock with the icon ([`dock`]), and its name where the title shows an app's;
-//! * a sub-screen ([`picture`]) the icon's select opens and back closes, as the pause menu's
+//! * a sub-screen ([`browser`]) the icon's select opens and back closes, as the pause menu's
 //!   Game row does with its own. While it is open the home screen's back, reminders and page
-//!   keys are off, so back closes the picture and not the phone.
+//!   keys are off, so back closes the sub-screen and not the phone, and the apps are hidden (the
+//!   title draws them over everything else of the screen).
 //!
-//! The picture is a test: drawn shapes, to see that the icon takes the focus, that the
-//! sub-screen opens over the phone and that back leaves it. Web pages come later.
+//! The sub-screen shows one of the title's textures ([`PICTURE`]), which the runner's browser
+//! (`crate::browser`) puts its own picture over while it is open.
 
 use crate::rbf::{self, Attr, Element, Node};
 
@@ -20,12 +21,16 @@ use crate::rbf::{self, Attr, Element, Node};
 pub const SCREEN: &[u8] = b"SCRN_HomeScreen";
 /// Our texts' keys (`crate::pausemenu::text` answers their hashes).
 pub const NAME_KEY: &str = "LARP_PHONE_BROWSER";
-pub const TEST_KEY: &str = "LARP_PHONE_TEST";
+pub const OPENING_KEY: &str = "LARP_PHONE_OPENING";
+/// The title's texture the browser's picture goes over (`larp_gpu::live`): the phone's flow keeps
+/// it loaded, and the only place of the home screen that shows it, the status bar with headphones
+/// on, is under the sub-screen while that is open.
+pub const PICTURE: &str = "NOTIFICATION_HEADPHONES";
 
 const CONTENT: &[u8] = b"GRD_HomeScreenContent";
 const APPS: &[u8] = b"WPAN_AppList";
 const APP_NAME: &[u8] = b"GRD_AppName";
-const PICTURE: &str = "SS_LarpBrowser";
+const SUBSCREEN: &str = "SS_LarpBrowser";
 /// Whether our icon has the focus, from anywhere in the screen.
 const FOCUSED: &str = "@.SCRN_HomeScreen.Children.GRD_HomeScreenContent.Children.PAN_LarpDock.Children.PAN_LarpBrowser.\
      BehaviorSet.Behaviors.focusable.Focused";
@@ -39,8 +44,8 @@ const ROWS: [f64; 10] = [0.0, 32.0, 0.0, 84.0, 0.0, 84.0, 0.0, 64.0, 32.0, 64.0]
 const ROW_3: f64 = 40.0;
 
 /// The phone's screen.
-const W: f64 = 864.0;
-const H: f64 = 1536.0;
+pub const W: f64 = 864.0;
+pub const H: f64 = 1536.0;
 
 /// Off with `LARP_PHONE_BROWSER=0`: the phone is the title's own.
 pub fn on() -> bool {
@@ -194,12 +199,6 @@ const GLOBE: &str = "M64 8C33 8 8 33 8 64C8 95 33 120 64 120C95 120 120 95 120 6
      90 90 112 64 112C38 112 16 90 16 64C16 38 38 16 64 16Z";
 const MERIDIAN: &str = "M64 10C46 10 36 36 36 64C36 92 46 118 64 118C82 118 92 92 92 64C92 36 82 10 64 10ZM64 18C75 18 84 38 84 \
      64C84 90 75 110 64 110C53 110 44 90 44 64C44 38 53 18 64 18Z";
-/// A palm: its trunk and its fronds.
-const TRUNK: &str = "M66 34C62 60 60 92 50 128H62C68 96 70 62 71 34Z";
-const FRONDS: &str = "M68 36C52 18 30 18 12 40C32 30 50 32 68 36ZM68 36C50 30 26 40 18 68C34 48 50 42 68 36ZM68 36C56 14 44 8 26 \
-     10C44 16 56 24 68 36ZM68 36C66 16 76 4 96 4C82 12 76 24 68 36ZM68 36C84 18 106 20 122 42C104 32 86 32 68 36ZM68 36C88 32 \
-     108 44 114 70C100 50 86 42 68 36ZM68 36C58 42 48 60 48 82C56 62 62 50 68 36ZM68 36C80 44 88 60 88 80C80 62 74 50 68 36Z";
-
 /// Our icon's row: a round app icon as the title's are (144, its picture 8 in). What takes the
 /// focus and opens the picture is as wide as the row, as the title's own widget above the apps
 /// is, so that down reaches it from any column of them.
@@ -224,7 +223,7 @@ fn dock() -> Node {
     let equator = placed(37.0, 69.5, 70.0, 5.0);
     let icon = panel(vec![
         layout(&[("height", 144.0)], "HALIGN_STRETCH", "VALIGN_TOP"),
-        behaviors(vec![focusable(), press(SELECT, ACCEPT, "IB_SELECT", PICTURE), sprite()]),
+        behaviors(vec![focusable(), press(SELECT, ACCEPT, "IB_SELECT", SUBSCREEN), sprite()]),
         text("Name", "PAN_LarpBrowser"),
         el(
             "Children",
@@ -248,54 +247,39 @@ fn dock() -> Node {
     ])
 }
 
-/// The sub-screen our icon opens: the test picture over the whole of the phone.
-fn picture() -> Node {
-    let mut drawn = vec![
+/// The sub-screen our icon opens: the browser's picture over the whole of the phone, and under
+/// it, until the first one comes, a line of text. The text is also how `crate::pausemenu` knows
+/// the focus is here, so the browser is open.
+fn browser() -> Node {
+    let shown = || bindings(vec![follows("Visible", "^.^.BehaviorSet.Behaviors.focusable.Focused", false)]);
+    let live = class("Item", "UIImage", vec![filling(), shown(), stretch(), text("Name", "IMG_LarpBrowser"), text("TiledTextureId", PICTURE)]);
+    let drawn = vec![
         rectangle("RECT_Ground", filling(), "COLOR_BLACK"),
-        rectangle("RECT_Sky", placed(0.0, 0.0, W, 620.0), "COLOR_THEME_ACCENT_PRIMARY"),
-        rectangle("RECT_Glow", placed(0.0, 620.0, W, 280.0), "COLOR_ORANGE"),
-        circle("CIRC_Sun", placed(272.0, 560.0, 320.0, 320.0), "COLOR_WHITE"),
-        rectangle("RECT_Sea", placed(0.0, 780.0, W, 300.0), "COLOR_THEME_ACCENT_SECONDARY"),
+        words("TXT_Opening", layout(&[], "HALIGN_CENTER", "VALIGN_CENTER"), "PHONE_APP_NAME", OPENING_KEY),
+        live,
     ];
-    for (n, (x, y, side)) in [(20.0, 420.0, 660.0), (500.0, 600.0, 480.0)].into_iter().enumerate() {
-        // The right one is cut by the phone's edge: kept inside it.
-        let (x, side): (f64, f64) = (x, f64::min(side, W - x));
-        for (part, data) in [("Trunk", TRUNK), ("Fronds", FRONDS)] {
-            drawn.push(path(&format!("PATH_{part}_{n}"), placed(x, y, side, side), "COLOR_BLACK", data));
-        }
-    }
-    // As a test card has them: bars of plain colours, to see that they come out as they should.
-    let bars = [
-        "COLOR_WHITE",
-        "COLOR_ORANGE",
-        "COLOR_VALUE_POSITIVE",
-        "COLOR_VALUE_NEGATIVE",
-        "COLOR_THEME_ACCENT_PRIMARY",
-        "COLOR_THEME_ACCENT_SECONDARY",
-    ];
-    let wide = W / bars.len() as f64;
-    for (n, colour) in bars.iter().enumerate() {
-        drawn.push(rectangle(&format!("RECT_Bar_{n}"), placed(n as f64 * wide, 1080.0, wide, 180.0), colour));
-    }
-    let middle = |y: f64| layout(&[("topMargin", y)], "HALIGN_CENTER", "VALIGN_TOP");
-    drawn.push(words("TXT_Title", middle(160.0), "PHONE_APP_NAME", NAME_KEY));
-    drawn.push(words("TXT_Test", middle(1340.0), "WIDGET_HEADER_TEXT", TEST_KEY));
-    // It takes the focus and select, which leaves it too: neither is for the apps under it.
+    // Select is the browser's (the runner takes the press, `crate::browser`). With no link and no
+    // hint it does nothing here, and is not left for the apps under this.
+    let select = class(
+        "Item",
+        SELECT,
+        vec![text("Name", "selectable"), text("Flags", "OP_TRIGGER_FLAGS_ON_SELECT"), no("HintVisible"), text("Message", ACCEPT)],
+    );
     let canvas = panel(vec![
         filling(),
-        behaviors(vec![focusable(), press(SELECT, ACCEPT, "IB_BACK", EXIT), sprite()]),
-        text("Name", "PAN_LarpPicture"),
+        behaviors(vec![focusable(), select, sprite()]),
+        text("Name", "PAN_LarpPage"),
         el("Children", drawn),
     ]);
     let host = panel(vec![
         layout(&[("width", W), ("height", H)], "HALIGN_LEFT", "VALIGN_TOP"),
         navigable(),
-        text("Name", "PAN_LarpPictureHost"),
+        text("Name", "PAN_LarpPageHost"),
         el("Children", vec![canvas]),
     ]);
     let keys = behaviors(vec![press(HOTKEY, BACK, "IB_BACK", EXIT)]);
     // Hidden until it is opened, as the title's own (`SS_Mission_Options`) says it.
-    class("Item", "rage__fwuiSubScreen", vec![filling(), keys, text("Name", PICTURE), no("Visible"), el("Children", vec![host])])
+    class("Item", "rage__fwuiSubScreen", vec![filling(), keys, text("Name", SUBSCREEN), no("Visible"), el("Children", vec![host])])
 }
 
 // --- Where it goes -----------------------------------------------------------------------------
@@ -392,12 +376,26 @@ fn put_in(screen: &mut Element) -> Option<()> {
         return None;
     }
     let apps = item(content, APPS)?;
-    child(content, b"Children")?.kids.insert(apps + 1, dock());
+    let objects = child(content, b"Children")?;
+    if let Some(Node::Element(apps)) = objects.kids.get_mut(apps) {
+        link_first(apps, vec![follows("Visible", OPEN, true)]);
+    }
+    objects.kids.insert(apps + 1, dock());
     name(content)?;
-    list.kids.push(picture());
+    list.kids.push(browser());
     // The screen's own keys: select starts the app last picked, the rest belong to the apps.
     let off = |key: &str, path: &str| follows(&format!("BehaviorSet.Behaviors.{key}.Enabled"), path, true);
-    link_first(screen, vec![off("select", FOCUSED), off("back", OPEN), off("suggestions", OPEN), off("ChangePage", OPEN)]);
+    link_first(
+        screen,
+        vec![
+            off("select", FOCUSED),
+            // (Its prompt too, which else stands greyed out in our icon's own prompt's place.)
+            follows("BehaviorSet.Behaviors.select.HintVisible", FOCUSED, true),
+            off("back", OPEN),
+            off("suggestions", OPEN),
+            off("ChangePage", OPEN),
+        ],
+    );
     Some(())
 }
 
@@ -488,8 +486,17 @@ mod tests {
             all(&e.kids, &mut v);
             v.iter().filter(|e| e.name == b"SubscreenLink").map(|e| e.text().unwrap().to_vec()).collect::<Vec<_>>()
         };
-        assert_eq!(links(one("PAN_LarpBrowser")), [PICTURE.as_bytes()]);
-        assert_eq!(links(one(PICTURE)), [EXIT.as_bytes(), EXIT.as_bytes()]);
+        assert_eq!(links(one("PAN_LarpBrowser")), [SUBSCREEN.as_bytes()]);
+        assert_eq!(links(one(SUBSCREEN)), [EXIT.as_bytes()]);
+        // One back prompt there, the title's kind; the browser's picture is its last drawn.
+        let mut below = Vec::new();
+        all(&one(SUBSCREEN).kids, &mut below);
+        assert_eq!(below.iter().filter(|e| e.name == b"HintText").count(), 1);
+        assert_eq!(one("IMG_LarpBrowser").child(b"TiledTextureId").and_then(Element::text), Some(PICTURE.as_bytes()));
+        // The apps are hidden while it is open.
+        let hides = one("WPAN_AppList").child(b"BindingSet").unwrap().child(b"LinkRequests").unwrap();
+        let Node::Element(first) = &hides.kids[0] else { panic!() };
+        assert_eq!(first.child(b"BindingSetup").unwrap().child(b"Path").unwrap().text(), Some(OPEN.as_bytes()));
         // The dock is right after the apps, our name right after the title's.
         let content = one("GRD_HomeScreenContent").child(b"Children").unwrap();
         let at = |name: &str| content.kids.iter().position(|k| matches!(k, Node::Element(e) if named(e, name.as_bytes()))).unwrap();
@@ -522,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn the_home_screen_takes_our_icon_its_name_and_the_picture() {
+    fn the_home_screen_takes_our_icon_its_name_and_the_browser() {
         check(&edit(&home(84.0)).unwrap());
     }
 
@@ -538,7 +545,7 @@ mod tests {
 
     #[test]
     fn drawings_use_only_what_the_title_s_own_paths_do() {
-        for data in [GLOBE, MERIDIAN, TRUNK, FRONDS] {
+        for data in [GLOBE, MERIDIAN] {
             assert!(data.len() <= 1005 && data.starts_with('M') && data.ends_with('Z'));
             assert!(data.chars().all(|c| "MHVCZ 0123456789".contains(c)), "{data}");
             for part in data.split('C').skip(1) {

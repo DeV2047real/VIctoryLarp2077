@@ -621,7 +621,52 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
         }
         (rest, Vec::new())
     } else {
-        (pads, keys)
+        browser_input(pads, keys)
+    }
+}
+
+/// [nvfix] The phone's browser (`crate::browser`): while it is up the pad and the keys are its
+/// own, and the title gets its pause and map buttons, and Back where that closes the browser.
+fn browser_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<PadState>; PADS], Vec<KeyState>) {
+    use crate::browser as web;
+    const BUTTONS: [(u32, u32); 11] = [
+        (UP, web::UP),
+        (DOWN, web::DOWN),
+        (LEFT, web::LEFT),
+        (RIGHT, web::RIGHT),
+        (A, web::CLICK),
+        (B, web::BACK),
+        (X, web::THIRD),
+        (Y, web::FOURTH),
+        (LEFT_SHOULDER, web::BEFORE),
+        (RIGHT_SHOULDER, web::AFTER),
+        (LEFT_STICK, web::SHIFT),
+    ];
+    // The arrows, Enter, Escape.
+    const KEYS: [(u8, u32); 6] =
+        [(0x26, web::UP), (0x28, web::DOWN), (0x25, web::LEFT), (0x27, web::RIGHT), (0x0D, web::CLICK), (0x1B, web::BACK)];
+    let mut held = KEYS.iter().filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk)).fold(0, |all, (_, b)| all | b);
+    let mut sticks = [0.0f32; 4];
+    for p in pads.iter().flatten() {
+        held |= BUTTONS.iter().filter(|(bit, _)| p.buttons & bit != 0).fold(0, |all, (_, b)| all | b);
+        if p.right_trigger > 0.5 {
+            held |= web::ENTER;
+        }
+        for (all, one) in sticks.iter_mut().zip([p.left_x, p.left_y, p.right_x, p.right_y]) {
+            if one.abs() > all.abs() {
+                *all = one;
+            }
+        }
+    }
+    match web::pad(held, sticks) {
+        web::Share::All => (pads, keys),
+        web::Share::Little { back } => {
+            let passed = MENU | VIEW | if back { B } else { 0 };
+            (
+                pads.map(|p| p.map(|p| PadState { buttons: p.buttons & passed, ..Default::default() })),
+                keys.into_iter().filter(|k| back && k.virtual_key == 0x1B).collect(),
+            )
+        }
     }
 }
 

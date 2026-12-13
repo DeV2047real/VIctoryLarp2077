@@ -38,6 +38,7 @@ pub mod heapfeed;
 mod passes;
 pub mod pager;
 pub mod pictures;
+pub mod live;
 pub mod pieces;
 /// Streamed mip levels on the card, under handles (in the title's memory's place).
 pub mod mips;

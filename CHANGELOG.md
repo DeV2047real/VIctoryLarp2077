@@ -6,18 +6,21 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
-* **A Browser icon on the game's phone** (first step: a test picture): a globe in a row of its own under the apps,
-  reached with down. It opens a test picture over the phone, and back closes it. The phone's home screen
-  (`SCRN_HomeScreen`) is changed in memory the way the pause menu is; no game file is written. Off with
-  `LARP_PHONE_BROWSER=0`. Tried once in the game: the icon was in the phone's top left corner and could not be
-  picked, because the title reads a grid's row and column only as whole numbers and ours were fractions. Now whole,
-  as wide as the row for the focus, and dark grey (`#262626`) instead of the phone's theme colour. A second screen
-  of the phone that names the home screen is no longer reported as "not as expected".
+* **A web browser on the game's phone**: a globe in a row of its own under the apps, reached with down, opens real
+  web pages on the phone's screen: an address and search field and a bookmark star on top; back, forward, home,
+  bookmarks and tabs at the foot; a keyboard picked key by key. Microsoft Edge (or Google Chrome), as installed,
+  draws the pages with no window, on a profile of its own in `%LOCALAPPDATA%\larp\browser`, without the
+  graphics card and below the game's priority; it starts when the browser is first opened. The picture is shown in
+  place of a texture the phone already draws (`NOTIFICATION_HEADPHONES`), in memory only; no game file is written.
+  Downloads are refused and only web addresses are opened. Pad: left stick pointer, right stick or cross scroll, A
+  click, Y address, X reload, bumpers back and forward, B closes. Off with `LARP_PHONE_BROWSER=0`; the first page
+  is `LARP_BROWSER_HOME`. Tested with real pages outside the game, not yet in it.
+* **The phone's other apps no longer show over the open browser**, and there is one Back prompt (B or circle), not
+  two.
 * **Your own picture of the pad in the game's settings** (Control Scheme): with PlayStation prompts the game's Xbox
   controller is replaced by `pictures\dualsense.png` from `%LOCALAPPDATA%\larp` (or from the runner's folder, or
   the file `LARP_PAD_PICTURE` names). Any PNG with a clear ground does. It is written over the game's texture
   `CONTROLLER` as that is uploaded, in the texture's own format; no game file is touched, and no picture is shipped.
-  Not yet tried in the game.
 * **Black outlines in Runner Options**, as in the game's own settings: around the key badges beside the tabs, and
   around the words and buttons at the foot, which are now the size of the game's.
 * **Options is now Runner Options**, in the pause menu and as the settings menu's title, in all seven languages.
