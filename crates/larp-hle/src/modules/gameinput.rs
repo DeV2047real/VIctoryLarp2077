@@ -1886,6 +1886,13 @@ mod host {
         }
     }
 
+    /// [nvfix] A key for the host's browser, sound, media or programs (Browser Back to Launch App 2):
+    /// nothing of the title's. A program or a headset may leave one down for good (Play/Pause was
+    /// seen so), and it then counted as something held at every poll.
+    pub(super) fn host_key(vk: u8) -> bool {
+        (0xA6..=0xB7).contains(&vk)
+    }
+
     /// Keys held down while our process has focus, none without it.
     pub(super) fn keys() -> Vec<KeyState> {
         let mut down = Vec::new();
@@ -1893,7 +1900,7 @@ mod host {
             // Left/right modifier keys only, as devices report them; no
             // mouse buttons (below 0x08).
             let held: Vec<u8> = (0x08..=0xFE_u8)
-                .filter(|vk| !(0x10..=0x12).contains(vk) && !down.contains(vk))
+                .filter(|vk| !(0x10..=0x12).contains(vk) && !down.contains(vk) && !host_key(*vk))
                 // SAFETY: plain queries.
                 .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
                 .collect();
@@ -2029,6 +2036,14 @@ mod guide_tests {
         assert_eq!(as_xinput(A | B | UP | LEFT_SHOULDER | MENU | VIEW, false), 0x1000 | 0x2000 | 0x0001 | 0x0100 | 0x0010 | 0x0020);
         assert_eq!(as_xinput(0, true), 0x0400);
         assert_eq!(as_xinput(GUIDE | CREATE, false), 0, "the host's own buttons are not XInput's");
+    }
+
+    #[test]
+    fn the_hosts_media_keys_are_not_the_titles() {
+        // Play/Pause, volume up, Browser Back.
+        assert!([0xB3, 0xAF, 0xA6].into_iter().all(host::host_key));
+        // Right Alt, ";" and the letters are.
+        assert!(![0xA5, 0xBA, b'W', 0x1B].into_iter().any(host::host_key));
     }
 
     /// One test, in order: [`guide_tap`] keeps its state in statics. A tap is the menu's (at the

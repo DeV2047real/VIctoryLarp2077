@@ -14,11 +14,14 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   place of a texture the phone already draws (`NOTIFICATION_HEADPHONES`), in memory only; no game file is written.
   Downloads are refused and only web addresses are opened. Pad: left stick pointer, right stick or cross scroll, A
   click, Y address, X reload, bumpers back and forward, B closes. Off with `LARP_PHONE_BROWSER=0`; the first page
-  is `LARP_BROWSER_HOME`. Tried once in the game: it stayed at "Opening Microsoft Edge", because VI Launcher ran as
+  is `LARP_BROWSER_HOME`. Seen working in the game. (At first it stayed at "Opening Microsoft Edge", because VI Launcher ran as
   administrator, and Edge started with those rights starts itself again without them and drops its connection. It is
   now always started with the player's plain rights, and with the player's plain environment: the launcher's
   "run as administrator" setting otherwise reached Edge through the game in `__COMPAT_LAYER`. Should it still end at
-  once, the next try writes what Edge says of it to the log.
+  once, the next try writes what Edge says of it to the log.)
+* **The pause menu no longer sticks after Runner Options closes.** The game got no input until every key and button
+  was let go, and a media key left down by another program (Play/Pause, as seen) never was. The host's media, volume,
+  browser and launch keys are no longer taken as input, and that wait ends after 1.5 seconds whatever is held.
 * **The phone's other apps no longer show over the open browser**, and there is one Back prompt (B or circle), not
   two.
 * **Your own picture of the pad in the game's settings** (Control Scheme): with PlayStation prompts the game's Xbox

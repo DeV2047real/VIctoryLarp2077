@@ -70,8 +70,8 @@ pub(super) struct Menu {
     held: u32,
     /// The direction repeating and when it repeats next.
     repeat: Option<(u32, Instant)>,
-    /// Closed, and the title gets nothing until all is let go.
-    swallow: bool,
+    /// When it closed: the title gets nothing until all is let go, or [`SWALLOW`] has passed.
+    swallow: Option<Instant>,
     /// A line for the next panel (a refused change).
     pub(super) note: Option<String>,
     /// [nvfix] The Exit game row was confirmed once: the next confirm ends the game.
@@ -268,7 +268,7 @@ pub fn open_from_pause(exit: bool) {
         return;
     }
     s.menu.open = true;
-    s.menu.swallow = false;
+    s.menu.swallow = None;
     if exit {
         s.menu.page = 0;
         s.menu.cursor[0] = on_page(s, 0).len().saturating_sub(1);
@@ -348,7 +348,7 @@ pub fn input(held: u32, anything: bool) -> bool {
             close(s);
         } else {
             s.menu.open = true;
-            s.menu.swallow = false;
+            s.menu.swallow = None;
             // [nvfix] The new look opened in play pauses the title under it, so closing the menu
             // leaves its pause menu up; the classic panel leaves the title running.
             if !classic(s) && crate::mousehook::in_play() {
@@ -360,10 +360,10 @@ pub fn input(held: u32, anything: bool) -> bool {
         return true;
     }
     if !s.menu.open {
-        if s.menu.swallow && anything {
+        if swallowed(s.menu.swallow, anything, Instant::now()) {
             return true;
         }
-        s.menu.swallow = false;
+        s.menu.swallow = None;
         return false;
     }
     let now = Instant::now();
@@ -389,13 +389,23 @@ pub fn input(held: u32, anything: bool) -> bool {
     true
 }
 
+/// [nvfix] How long after the menu closed what is held is kept from the title at most: the press
+/// that closed it is let go well before, and a key or stick that never is (a media key a program
+/// left down, a stick off its rest) must not cost the title its input for good.
+const SWALLOW: Duration = Duration::from_millis(1500);
+
+/// Whether the title gets nothing yet, the menu closed at `closed` and `anything` held.
+fn swallowed(closed: Option<Instant>, anything: bool, now: Instant) -> bool {
+    anything && closed.is_some_and(|t| now.saturating_duration_since(t) < SWALLOW)
+}
+
 pub(super) fn close(s: &mut State) {
     s.menu.open = false;
     s.menu.edit = None;
     s.menu.look.choosing = None;
     s.menu.repeat = None;
     s.menu.note = None;
-    s.menu.swallow = true;
+    s.menu.swallow = Some(Instant::now());
     overlay::hide();
 }
 
@@ -829,8 +839,18 @@ fn show_classic(s: &State) {
 
 #[cfg(test)]
 mod tab_tests {
-    use super::{TABS, tab_of};
+    use super::{SWALLOW, TABS, swallowed, tab_of};
     use larp_game::settings::SETTINGS;
+
+    #[test]
+    fn a_key_that_stays_down_does_not_keep_the_input_from_the_title() {
+        let closed = std::time::Instant::now();
+        // The press that closed the menu is the menu's until let go.
+        assert!(swallowed(Some(closed), true, closed + SWALLOW / 2));
+        assert!(!swallowed(Some(closed), false, closed));
+        assert!(!swallowed(Some(closed), true, closed + SWALLOW));
+        assert!(!swallowed(None, true, closed));
+    }
 
     #[test]
     fn every_setting_has_a_tab_of_its_own_section() {
