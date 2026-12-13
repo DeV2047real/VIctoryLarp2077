@@ -14,6 +14,7 @@ mod mips;
 mod mods;
 #[cfg(windows)]
 mod nvprofile;
+mod padpicture;
 mod pieces;
 mod play;
 mod run;

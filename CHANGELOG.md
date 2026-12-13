@@ -9,7 +9,17 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 * **A Browser icon on the game's phone** (first step: a test picture): a globe in a row of its own under the apps,
   reached with down. It opens a test picture over the phone, and back closes it. The phone's home screen
   (`SCRN_HomeScreen`) is changed in memory the way the pause menu is; no game file is written. Off with
-  `LARP_PHONE_BROWSER=0`. Not yet tried in the game.
+  `LARP_PHONE_BROWSER=0`. Tried once in the game: the icon was in the phone's top left corner and could not be
+  picked, because the title reads a grid's row and column only as whole numbers and ours were fractions. Now whole,
+  as wide as the row for the focus, and dark grey (`#262626`) instead of the phone's theme colour. A second screen
+  of the phone that names the home screen is no longer reported as "not as expected".
+* **Your own picture of the pad in the game's settings** (Control Scheme): with PlayStation prompts the game's Xbox
+  controller is replaced by `pictures\dualsense.png` from `%LOCALAPPDATA%\larp` (or from the runner's folder, or
+  the file `LARP_PAD_PICTURE` names). Any PNG with a clear ground does. It is written over the game's texture
+  `CONTROLLER` as that is uploaded, in the texture's own format; no game file is touched, and no picture is shipped.
+  Not yet tried in the game.
+* **Black outlines in Runner Options**, as in the game's own settings: around the key badges beside the tabs, and
+  around the words and buttons at the foot, which are now the size of the game's.
 * **Options is now Runner Options**, in the pause menu and as the settings menu's title, in all seven languages.
 * **Runner Options looks like the game's own settings**: their background fade and colours, framed tabs, the picked
   row fading out along a slant, row lines that thin out, and palm trees at the foot's right. The palms are drawn by

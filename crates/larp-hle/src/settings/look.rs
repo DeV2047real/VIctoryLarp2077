@@ -774,6 +774,8 @@ const PINK: Rgb = (0xFF, 0x8B, 0xB4);
 const DIM: Rgb = (0xB8, 0x9C, 0xC0);
 /// [nvfix] The marks on the white key badges and button icons, as the game's own prompts: near black.
 const KEY_INK: Rgb = (0x16, 0x0E, 0x1A);
+/// [nvfix] The line around the title's key badges and the prompts at its foot.
+const EDGE: Rgb = (0, 0, 0);
 
 const TITLE_FACE: &str = "Bahnschrift SemiBold Condensed";
 const HEAD_FACE: &str = "Bahnschrift SemiBold Condensed";
@@ -944,6 +946,19 @@ impl Canvas {
         }
     }
 
+    /// [nvfix] Text with a black line `t` wide around its letters, as the title's prompts at the
+    /// foot have.
+    fn text_lined(&mut self, x: f32, mid: f32, text: &str, font: Font, rgb: Rgb, t: f32) {
+        let far = t.max(1.0) + 0.3;
+        let n = far as i32;
+        for (dx, dy) in (-n..=n).flat_map(|dy| (-n..=n).map(move |dx| (dx, dy))) {
+            if (dx, dy) != (0, 0) && ((dx * dx + dy * dy) as f32) <= far * far {
+                self.text(x.round() + dx as f32, mid + dy as f32, text, font, EDGE);
+            }
+        }
+        self.text(x.round(), mid, text, font, rgb);
+    }
+
     fn text_right(&mut self, right: f32, mid: f32, text: &str, font: Font, rgb: Rgb) {
         let w = self.width(text, font);
         self.text(right - w, mid, text, font, rgb);
@@ -1104,21 +1119,27 @@ impl Canvas {
         });
     }
 
-    /// [nvfix] A key badge as the game draws its own (`L1`, `R3`): white, rounded, a thin dark
-    /// line just inside its edge, the key's name dark in the middle.
+    /// [nvfix] A key badge as the game draws its own (`L1`): white, rounded, a black line for its
+    /// edge, the key's name dark in the middle.
     fn badge(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, unit: f32, name: &str, font: Font) {
         let rad = (unit * 4.0).max(1.5);
-        let line = (unit * 1.6).max(1.0);
-        let inset = (unit * 2.0).max(1.0);
-        self.rounded(x0, y0, x1, y1, rad, WHITE);
-        self.rounded(x0 + inset, y0 + inset, x1 - inset, y1 - inset, (rad - inset).max(1.0), KEY_INK);
-        self.rounded(x0 + inset + line, y0 + inset + line, x1 - inset - line, y1 - inset - line, (rad - inset - line).max(0.5), WHITE);
+        // (On whole pixels, so that the line is as dark on every side.)
+        let line = (unit * 1.9).round().max(1.0);
+        let [x0, y0, x1, y1] = [x0, y0, x1, y1].map(f32::round);
+        self.rounded(x0, y0, x1, y1, rad, EDGE);
+        self.rounded(x0 + line, y0 + line, x1 - line, y1 - line, (rad - line).max(0.5), WHITE);
         let w = self.width(name, font);
         self.text((x0 + x1 - w) / 2.0, (y0 + y1) / 2.0, name, font, KEY_INK);
     }
 
     fn disc(&mut self, cx: f32, cy: f32, r: f32, rgb: Rgb) {
         self.shape((cx - r, cy - r, cx + r, cy + r), rgb, 1.0, true, |px, py| ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r);
+    }
+
+    /// [nvfix] A pad button's white disc with the black line the title's have.
+    fn button(&mut self, cx: f32, cy: f32, r: f32, unit: f32) {
+        self.disc(cx, cy, r, EDGE);
+        self.disc(cx, cy, r - unit.max(0.8), WHITE);
     }
 
     fn ring(&mut self, cx: f32, cy: f32, r: f32, t: f32, rgb: Rgb) {
@@ -1254,15 +1275,16 @@ fn draw_control(
 /// A button's word and its key at the foot, ending at `right`. Where it begins.
 #[allow(clippy::too_many_arguments)]
 fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: char, pad: bool, ps: bool, px: u32) -> f32 {
-    let r = geo.s(17.0) * geo.text;
-    let gap = geo.s(14.0) * geo.text;
+    let r = geo.s(15.0) * geo.text;
+    let gap = geo.s(11.0) * geo.text;
+    let unit = geo.s(1.0) * geo.text;
     let key_font = (HEAD_FACE, geo.px(19.0), 700);
     // [nvfix] As the game's prompts: keys in white badges, pad buttons as white discs with
     // their mark in dark.
     let boxed = |c: &mut Canvas, k: &str| {
         let kw = c.width(k, key_font);
         let key_w = (kw + geo.s(20.0)).max(2.0 * r);
-        c.badge(right - key_w, mid - r, right, mid + r, geo.s(1.0) * geo.text, k, key_font);
+        c.badge(right - key_w, mid - r, right, mid + r, unit, k, key_font);
         key_w
     };
     let key_w = if key == 'T' {
@@ -1272,7 +1294,7 @@ fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: 
         // X Square, Y Triangle, by place).
         let cx = right - r;
         let t = geo.s(2.6) * geo.text;
-        c.disc(cx, mid, r, WHITE);
+        c.button(cx, mid, r, unit);
         let q = r * 0.46;
         match key {
             'A' => {
@@ -1294,7 +1316,7 @@ fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: 
         2.0 * r
     } else if pad {
         let cx = right - r;
-        c.disc(cx, mid, r, WHITE);
+        c.button(cx, mid, r, unit);
         let k = key.to_string();
         let kf = (HEAD_FACE, geo.px(22.0), 700);
         let kw = c.width(&k, kf);
@@ -1311,10 +1333,10 @@ fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: 
             },
         )
     };
-    let font = (HEAD_FACE, px, 400);
+    let font = (HEAD_FACE, px, 700);
     let ww = c.width(word, font);
     let x = right - key_w - gap - ww;
-    c.text(x, mid, word, font, WHITE);
+    c.text_lined(x, mid, word, font, WHITE, unit * 1.5);
     x
 }
 
@@ -1441,9 +1463,9 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     }
     let right_key = (room0 + row_len.min(room) + geo.s(35.0)).min(room1 + geo.s(35.0));
     for (kname, kx) in [(key_l, geo.x(48.0)), (key_r, right_key)] {
-        let kf = (HEAD_FACE, geo.px(19.0), 700);
+        let kf = (HEAD_FACE, geo.px(23.0), 700);
         let kw = c.width(kname, kf);
-        let (bw, bh) = ((kw + geo.s(16.0)).max(geo.s(32.0)), geo.s(28.0));
+        let (bw, bh) = ((kw + geo.s(14.0)).max(geo.s(32.0)), geo.s(28.0));
         c.badge(kx - bw / 2.0, tmid - bh / 2.0, kx + bw / 2.0, tmid + bh / 2.0, geo.s(1.0), kname, kf);
     }
 
@@ -1581,7 +1603,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 
     // The foot: what the menu says, and the buttons.
     let foot_mid = geo.y(1036.0);
-    let foot_px = geo.px(30.0);
+    let foot_px = geo.px(26.0);
     let mut right = geo.x(1884.0);
     for (word, key) in v.words.buttons.iter().rev() {
         right = foot_button(&mut c, geo, right, foot_mid, word, *key, v.pad, v.ps, foot_px);

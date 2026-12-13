@@ -296,6 +296,9 @@ pub struct Range {
     pub kind: Kind,
     /// The title's texinfo (its address: a name for the diagnostics).
     pub texinfo: usize,
+    /// The texinfo's name hash (0: none known), for a picture of the player's in its place
+    /// (`crate::pictures`).
+    pub name: u64,
     /// The class's key (the class table entry's first qword).
     pub class: u64,
     /// The console description of the class's full texture, as the title's
@@ -984,7 +987,16 @@ pub fn landed(into: Destination, ok: bool) {
     // The buffer, once all its bytes have landed, with what its change
     // needs for the detiling (or, a read for the check, the found texture).
     enum Work {
-        Change { id: u64, shape: Arc<Shape>, hosted: Arc<Hosted>, new: (u32, u32), cpu: bool, image: Image, origin: (Kind, bool) },
+        Change {
+            id: u64,
+            shape: Arc<Shape>,
+            hosted: Arc<Hosted>,
+            new: (u32, u32),
+            cpu: bool,
+            image: Image,
+            origin: (Kind, bool),
+            picture: Option<Arc<crate::pictures::Picture>>,
+        },
         Check(Box<Check>, Image),
     }
     type Image = Option<(Option<larp_formats::texture::Layout>, u32)>;
@@ -1047,7 +1059,8 @@ pub fn landed(into: Destination, ok: bool) {
         let c = r.changes.iter_mut().find(|c| c.id == id)?;
         if let (Some(shape), Some(hosted), false) = (c.shape.clone(), c.hosted.clone(), b.failed) {
             let image = (r.range.shifted && c.first > 0).then(|| (shifted_layout(&r.key, c.first), c.first));
-            return Some((b, Work::Change { id, shape, hosted, new: c.new, cpu, image, origin }));
+            let picture = crate::pictures::of(r.range.name);
+            return Some((b, Work::Change { id, shape, hosted, new: c.new, cpu, image, origin, picture }));
         }
         // (Nothing to detile: the change goes on without it.)
         c.open -= 1;
@@ -1079,9 +1092,14 @@ pub fn landed(into: Destination, ok: bool) {
             compare(&check, handle, &d.hashes);
             return;
         }
-        Work::Change { id, shape, hosted, new, cpu, image, origin } => {
+        Work::Change { id, shape, hosted, new, cpu, image, origin, picture } => {
             let image = shifted_image(image);
             let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check());
+            if let (Some(p), Some(Op::Upload { copies, .. })) = (picture, &d.upload) {
+                // SAFETY: the upload memory of this detiling, not queued yet; the footprints' offsets
+                // are from its base.
+                unsafe { p.paint(d.base.cast_mut(), copies.iter().map(|(_, f)| f)) };
+            }
             (id, d, shape, new, origin)
         }
     };
@@ -1900,6 +1918,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
     let range = Range {
         kind: Kind::Whole,
         texinfo: l.texture,
+        name: 0,
         class: 0,
         desc: l.desc,
         first: 0,

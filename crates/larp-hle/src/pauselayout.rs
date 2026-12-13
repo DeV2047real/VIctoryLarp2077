@@ -294,7 +294,7 @@ pub unsafe fn swap(path: *const c_char) -> bool {
     let has = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
     let (what, change): (_, fn(&[u8]) -> Option<Vec<u8>>) = if has(SCREEN) {
         ("pause menu", edit)
-    } else if has(crate::phonelayout::SCREEN) && crate::phonelayout::on() {
+    } else if crate::phonelayout::is_home(&bytes) && crate::phonelayout::on() {
         ("phone", crate::phonelayout::edit)
     } else {
         return false;

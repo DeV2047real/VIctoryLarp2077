@@ -73,6 +73,12 @@ fn number(name: &str, value: f64) -> Node {
     element(name, 4, value.to_le_bytes().to_vec(), Vec::new(), Vec::new())
 }
 
+/// A whole number: what the title has for a grid's rows and columns and for an alpha (in
+/// hundredths). Given as [`number`] they are not read, and the object is in row 0, column 0.
+fn whole(name: &str, value: i64) -> Node {
+    element(name, 1, value.to_le_bytes().to_vec(), Vec::new(), Vec::new())
+}
+
 fn yes(name: &str) -> Node {
     element(name, 2, Vec::new(), Vec::new(), Vec::new())
 }
@@ -194,36 +200,38 @@ const FRONDS: &str = "M68 36C52 18 30 18 12 40C32 30 50 32 68 36ZM68 36C50 30 26
      10C44 16 56 24 68 36ZM68 36C66 16 76 4 96 4C82 12 76 24 68 36ZM68 36C84 18 106 20 122 42C104 32 86 32 68 36ZM68 36C88 32 \
      108 44 114 70C100 50 86 42 68 36ZM68 36C58 42 48 60 48 82C56 62 62 50 68 36ZM68 36C80 44 88 60 88 80C80 62 74 50 68 36Z";
 
-/// Our icon in its row: a round app icon as the title's are (144, its picture 8 in), which
-/// takes the focus and opens the picture.
+/// Our icon's row: a round app icon as the title's are (144, its picture 8 in). What takes the
+/// focus and opens the picture is as wide as the row, as the title's own widget above the apps
+/// is, so that down reaches it from any column of them.
 fn dock() -> Node {
-    let inside = |by: f64| {
-        layout(&[("leftMargin", by), ("topMargin", by), ("rightMargin", by), ("bottomMargin", by)], "HALIGN_STRETCH", "VALIGN_STRETCH")
+    let drawn = |name: &str, data: &str| path(name, placed(30.0, 30.0, 84.0, 84.0), "COLOR_WHITE", data);
+    // The icon's ground is #262626, for which the title names no colour: white at 15 hundredths
+    // on black (38 of 255).
+    let Node::Element(mut tint) = circle("CIRC_Icon_Tint", placed(8.0, 8.0, 128.0, 128.0), "COLOR_PURE_WHITE") else {
+        unreachable!("an element");
     };
-    let drawn = |name: &str, data: &str| {
-        let at = layout(&[("width", 84.0), ("height", 84.0)], "HALIGN_CENTER", "VALIGN_CENTER");
-        path(name, at, "COLOR_WHITE", data)
-    };
+    tint.kids.push(whole("Alpha", 15));
     let highlight = class(
         "Item",
         "UICircle",
         vec![
-            filling(),
+            placed(0.0, 0.0, 144.0, 144.0),
             bindings(vec![follows("Visible", "^.^.BehaviorSet.Behaviors.focusable.Focused", false)]),
             text("Style", "APP_TILE_FOCUSED"),
             text("Name", "CIRC_App_Highlight"),
         ],
     );
-    let equator = layout(&[("width", 70.0), ("height", 5.0)], "HALIGN_CENTER", "VALIGN_CENTER");
+    let equator = placed(37.0, 69.5, 70.0, 5.0);
     let icon = panel(vec![
-        layout(&[("width", 144.0), ("height", 144.0)], "HALIGN_LEFT", "VALIGN_TOP"),
+        layout(&[("height", 144.0)], "HALIGN_STRETCH", "VALIGN_TOP"),
         behaviors(vec![focusable(), press(SELECT, ACCEPT, "IB_SELECT", PICTURE), sprite()]),
         text("Name", "PAN_LarpBrowser"),
         el(
             "Children",
             vec![
                 highlight,
-                circle("CIRC_Icon", inside(8.0), "COLOR_THEME_ACCENT_PRIMARY"),
+                circle("CIRC_Icon", placed(8.0, 8.0, 128.0, 128.0), "COLOR_BLACK"),
+                Node::Element(tint),
                 drawn("PATH_Globe", GLOBE),
                 drawn("PATH_Meridian", MERIDIAN),
                 rectangle("RECT_Equator", equator, "COLOR_WHITE"),
@@ -234,7 +242,7 @@ fn dock() -> Node {
     panel(vec![
         layout(&margins, "HALIGN_STRETCH", "VALIGN_TOP"),
         navigable(),
-        class("DependencyLayoutParams", "rage__GridChildParams", vec![number("row", 5.0), number("column", 1.0)]),
+        class("DependencyLayoutParams", "rage__GridChildParams", vec![whole("row", 5), whole("column", 1)]),
         text("Name", "PAN_LarpDock"),
         el("Children", vec![icon]),
     ])
@@ -393,17 +401,27 @@ fn put_in(screen: &mut Element) -> Option<()> {
     Some(())
 }
 
+fn screen(doc: &mut rbf::Doc) -> Option<&mut Element> {
+    doc.kids.iter_mut().find_map(|k| match k {
+        Node::Element(e) if e.name == b"UIScreen" => Some(e),
+        _ => None,
+    })
+}
+
+/// Whether the file is the home screen itself: other screens of the phone name it too.
+pub fn is_home(bytes: &[u8]) -> bool {
+    bytes.windows(SCREEN.len()).any(|w| w == SCREEN)
+        && rbf::parse(bytes).is_some_and(|mut doc| screen(&mut doc).is_some_and(|e| named(e, SCREEN)))
+}
+
 /// The phone's home screen `bytes` with our icon in it; `None` for any other file, or a home
 /// screen not as expected.
 pub fn edit(bytes: &[u8]) -> Option<Vec<u8>> {
-    if !bytes.starts_with(b"RBF0") || !bytes.windows(SCREEN.len()).any(|w| w == SCREEN) {
+    if !bytes.starts_with(b"RBF0") {
         return None;
     }
     let mut doc = rbf::parse(bytes)?;
-    let screen = doc.kids.iter_mut().find_map(|k| match k {
-        Node::Element(e) if e.name == b"UIScreen" => Some(e),
-        _ => None,
-    })?;
+    let screen = screen(&mut doc)?;
     put_in(screen)?;
     rbf::write(&doc)
 }
@@ -477,6 +495,12 @@ mod tests {
         let at = |name: &str| content.kids.iter().position(|k| matches!(k, Node::Element(e) if named(e, name.as_bytes()))).unwrap();
         assert_eq!(at("PAN_LarpDock"), at("WPAN_AppList") + 1);
         assert_eq!(at("GRD_LarpName"), at("GRD_AppName") + 1);
+        // Its row and column are whole numbers: the title reads no other there.
+        let place = one("PAN_LarpDock").child(b"DependencyLayoutParams").unwrap();
+        for (name, want) in [(b"row".as_slice(), 5i64), (b"column", 1)] {
+            let n = place.child(name).unwrap();
+            assert_eq!((n.kind, n.value.as_slice()), (1, want.to_le_bytes().as_slice()));
+        }
         // The path the bindings name leads to the icon.
         let mut e: &Element = found.iter().copied().find(|e| e.name == b"UIScreen").unwrap();
         for part in FOCUSED.strip_prefix("@.SCRN_HomeScreen.").unwrap().split('.').take(6) {
@@ -506,6 +530,10 @@ mod tests {
     fn a_home_screen_not_as_expected_is_left_alone() {
         assert_eq!(edit(&home(90.0)), None);
         assert_eq!(edit(b"RBF0"), None);
+        assert!(is_home(&home(84.0)) && !is_home(b"RBF0"));
+        // One that only names the home screen.
+        let other = rbf::write(&Doc { version: Some(1), kids: vec![el("UIScreen", vec![text("Name", "X"), text("Path", "SCRN_HomeScreen")])] });
+        assert!(!is_home(&other.unwrap()));
     }
 
     #[test]
