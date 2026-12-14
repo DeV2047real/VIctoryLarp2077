@@ -420,9 +420,10 @@ const MIP_HANDLE: usize = 3;
 /// by the first that needs it ([`Hosted::texture`]): the texture thread,
 /// handed the event's upload at once, before it reads the bytes; or, if
 /// they come first, the drain that sends the upload or a bind or copy that
-/// makes a slot showing it. Nothing of the title's call needs it: the call
-/// writes a record, and the levels' footprints follow from the
-/// description. Placing a texture in a heap in the title's call took 3.5
+/// makes a slot showing it. A mip handle's texture is made ahead too, once
+/// a copy into it is queued ([`Hosted::make_ahead`]). Nothing of the
+/// title's call needs it: the call writes a record, and the levels'
+/// footprints follow from the description. Placing a texture in a heap in the title's call took 3.5
 /// ms of a 20 ms stretch of the title's serial thread where many views
 /// were written (a kernel trace).
 pub(crate) struct Hosted {
@@ -433,6 +434,10 @@ pub(crate) struct Hosted {
     /// The texture and its bytes on the card, once made; `None` inside:
     /// the host had no memory for it.
     made: OnceLock<Option<(ID3D12Resource, u64)>>,
+    /// What a make ahead of the first need gave ([`Hosted::make_ahead`]),
+    /// which [`Hosted::texture`] takes from here; `None` inside: the host
+    /// had no memory for it then, or the texture was needed first.
+    ahead: OnceLock<Option<(ID3D12Resource, u64)>>,
     /// The kind of event that made it (not [`AGAIN`]), or [`MIP_HANDLE`].
     kind: usize,
     /// It has had a drain: it is in the shader-read state.
@@ -486,7 +491,7 @@ static RETIRED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// Host textures of the registry made, by who needed them first
 /// ([`Maker`]), and those the host had no memory for; those made with
 /// another description than the one their footprints were worked out from
-/// (must be 0).
+/// (must be 0). Those made ahead ([`Hosted::make_ahead`]) count under no maker.
 static MADE_BY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static NOT_MADE: AtomicU64 = AtomicU64::new(0);
 static MADE_UNLIKE: AtomicU64 = AtomicU64::new(0);
@@ -503,6 +508,31 @@ pub(crate) enum Maker {
     Slot = 2,
 }
 
+/// One try at making a value ahead of the first that needs it: `make` runs
+/// unless a try was made before, or a maker that needs the value has asked
+/// already ([`ahead_or_now`]). What the cell holds then, and whether
+/// `make` ran.
+fn try_ahead<T>(ahead: &OnceLock<Option<T>>, make: impl FnOnce() -> Option<T>) -> (&Option<T>, bool) {
+    let mut ran = false;
+    let held = ahead.get_or_init(|| {
+        ran = true;
+        make()
+    });
+    (held, ran)
+}
+
+/// The value for a maker that needs it now: the one a try ahead left in
+/// `ahead`, else `make`'s. A try in the air is waited for, and none starts
+/// after this, so one value is never made twice; a try that gave nothing
+/// is no verdict, `make` runs all the same. With the value, whether it
+/// came from ahead.
+fn ahead_or_now<T: Clone>(ahead: &OnceLock<Option<T>>, make: impl FnOnce() -> Option<T>) -> (Option<T>, bool) {
+    match ahead.get_or_init(|| None) {
+        Some(value) => (Some(value.clone()), true),
+        None => (make(), false),
+    }
+}
+
 impl Hosted {
     /// For the levels of `shape`: described, not made yet. `None`: the
     /// description is no texture's.
@@ -513,6 +543,7 @@ impl Hosted {
             desc,
             title: shape.desc,
             made: OnceLock::new(),
+            ahead: OnceLock::new(),
             kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -575,6 +606,7 @@ impl Hosted {
             desc,
             title: [0; 14],
             made: OnceLock::from(Some((texture, bytes))),
+            ahead: OnceLock::new(),
             kind: MIP_HANDLE,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -615,46 +647,82 @@ impl Hosted {
     }
 
     /// The texture, made now if none needed it before (`by`: who asks; one
-    /// that asks while another makes it waits for that one's). `None`:
-    /// the host had no memory for it, and has none at any later ask.
+    /// that asks while another makes it waits for that one's, a make
+    /// ahead in the air too). `None`: the host had no memory for it, and
+    /// has none at any later ask.
     pub(crate) fn texture(&self, by: Maker) -> Option<&ID3D12Resource> {
         self.made
             .get_or_init(|| {
-                let _zone = larp_tracy::zone!("texture events: a host texture for the placement");
-                let host = crate::host::host()?;
-                let Some(texture) = crate::resource::placed_host_texture(&self.title) else {
+                let (made, ahead) = ahead_or_now(&self.ahead, || {
+                    let _zone = larp_tracy::zone!("texture events: a host texture for the placement");
+                    self.make_texture(crate::host::host()?)
+                });
+                let Some((texture, bytes)) = made else {
                     NOT_MADE.fetch_add(1, Relaxed);
                     return None;
                 };
-                // SAFETY: plain queries on a live resource and device.
-                let (made, bytes) = unsafe {
-                    let made = texture.GetDesc();
-                    (made, host.device.GetResourceAllocationInfo(0, &[made]).SizeInBytes)
-                };
-                // What the footprints go by ([`footprints`]).
-                let d = &self.desc;
-                let unlike = (made.Dimension, made.Width, made.Height, made.DepthOrArraySize, made.MipLevels)
-                    != (d.Dimension, d.Width, d.Height, d.DepthOrArraySize, d.MipLevels)
-                    || (made.Format, made.SampleDesc.Count) != (d.Format, d.SampleDesc.Count);
-                if unlike && MADE_UNLIKE.fetch_add(1, Relaxed) == 0 {
-                    tracing::error!(
-                        ?made,
-                        described = ?d,
-                        "texture events: a host texture was made with another description than the one its levels' \
-                         footprints were worked out from (said once; counted)"
-                    );
-                }
+                // Counted before the cell has it, so a reader that finds it
+                // finds it counted.
                 ALIVE[0].fetch_add(1, Relaxed);
                 ALIVE[1].fetch_add(bytes, Relaxed);
                 let sized = &ALIVE_BY[size_class(bytes)];
                 sized[0].fetch_add(1, Relaxed);
                 sized[1].fetch_add(bytes, Relaxed);
                 MADE[self.kind].fetch_add(1, Relaxed);
-                MADE_BY[by as usize].fetch_add(1, Relaxed);
+                if !ahead {
+                    MADE_BY[by as usize].fetch_add(1, Relaxed);
+                }
                 Some((texture, bytes))
             })
             .as_ref()
             .map(|(texture, _)| texture)
+    }
+
+    /// Makes its texture ahead of the first that needs it, on the mip
+    /// handles' thread (`crate::mips`), which holds no lock of theirs. One
+    /// that needs it meanwhile waits for this make instead of placing a
+    /// second texture ([`ahead_or_now`]); a make the host has no memory
+    /// for is left to that one, which asks again after the frame's trim
+    /// has freed card memory.
+    pub(crate) fn make_ahead(&self) {
+        if self.settled() {
+            return;
+        }
+        let Some(host) = crate::host::host() else { return };
+        let (made, _) = try_ahead(&self.ahead, || {
+            let _zone = larp_tracy::zone!("texture events: a host texture made ahead");
+            self.make_texture(host)
+        });
+        if made.is_some() {
+            // Published at once, so it is counted and retired as any other.
+            let _ = self.texture(Maker::Drain);
+        }
+    }
+
+    /// Places its host texture and gives its bytes on the card, counting
+    /// nothing but a texture made with another description than its own.
+    /// `None`: the host had no memory for it.
+    fn make_texture(&self, host: &crate::host::Host) -> Option<(ID3D12Resource, u64)> {
+        let texture = crate::resource::placed_host_texture(&self.title)?;
+        // SAFETY: plain queries on a live resource and device.
+        let (made, bytes) = unsafe {
+            let made = texture.GetDesc();
+            (made, host.device.GetResourceAllocationInfo(0, &[made]).SizeInBytes)
+        };
+        // What the footprints go by ([`footprints`]).
+        let d = &self.desc;
+        let unlike = (made.Dimension, made.Width, made.Height, made.DepthOrArraySize, made.MipLevels)
+            != (d.Dimension, d.Width, d.Height, d.DepthOrArraySize, d.MipLevels)
+            || (made.Format, made.SampleDesc.Count) != (d.Format, d.SampleDesc.Count);
+        if unlike && MADE_UNLIKE.fetch_add(1, Relaxed) == 0 {
+            tracing::error!(
+                ?made,
+                described = ?d,
+                "texture events: a host texture was made with another description than the one its levels' \
+                 footprints were worked out from (said once; counted)"
+            );
+        }
+        Some((texture, bytes))
     }
 
     /// The texture if it was made.
@@ -665,6 +733,12 @@ impl Hosted {
     /// Its bytes on the card, if it was made.
     pub(crate) fn bytes(&self) -> Option<u64> {
         self.made.get()?.as_ref().map(|(_, bytes)| *bytes)
+    }
+
+    /// Whether a maker settled it: its texture was made, or the host had
+    /// no memory for it.
+    pub(crate) fn settled(&self) -> bool {
+        self.made.get().is_some()
     }
 
     /// The host had no memory for it (it never will).
@@ -4958,5 +5032,71 @@ pub mod mips {
                  levels; last events (+n load to n levels, -n drop, =n no change, ?n asked, @frame) {history}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod make_ahead_tests {
+    use std::sync::{OnceLock, mpsc};
+    use std::time::Duration;
+
+    use super::{ahead_or_now, try_ahead};
+
+    /// How long a test waits for another thread before it fails: far past
+    /// any scheduling delay, so a broken wait fails instead of hanging.
+    const BOUND: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn a_need_during_a_try_ahead_takes_its_value_and_makes_none() {
+        let cell = OnceLock::<Option<u32>>::new();
+        let (started_tx, started) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let (asking_tx, asking) = mpsc::channel();
+        let cell = &cell;
+        std::thread::scope(|s| {
+            let trying = s.spawn(move || {
+                let made = || {
+                    started_tx.send(()).expect("the test waits");
+                    release_rx.recv_timeout(BOUND).expect("the test releases the try");
+                    Some(7)
+                };
+                try_ahead(cell, made).1
+            });
+            started.recv_timeout(BOUND).expect("the try ahead starts");
+            let needing = s.spawn(move || {
+                asking_tx.send(()).expect("the test waits");
+                ahead_or_now(cell, || panic!("a second make while the first is in the air"))
+            });
+            asking.recv_timeout(BOUND).expect("the need asks");
+            release.send(()).expect("the try waits");
+            assert!(trying.join().expect("the try ends"), "the try ahead ran its make");
+            assert_eq!(needing.join().expect("the need made nothing itself"), (Some(7), true));
+        });
+    }
+
+    #[test]
+    fn a_try_ahead_that_gave_nothing_leaves_the_make_to_the_need() {
+        let cell = OnceLock::<Option<u32>>::new();
+        assert_eq!(try_ahead(&cell, || None), (&None, true));
+        // Not tried again ahead: the next make is the need's.
+        assert_eq!(try_ahead(&cell, || panic!("tried ahead twice")), (&None, false));
+        assert_eq!(ahead_or_now(&cell, || Some(3)), (Some(3), false));
+    }
+
+    #[test]
+    fn a_need_that_comes_first_makes_it_and_no_try_ahead_follows() {
+        let cell = OnceLock::<Option<u32>>::new();
+        assert_eq!(ahead_or_now(&cell, || Some(1)), (Some(1), false));
+        assert_eq!(try_ahead(&cell, || panic!("made ahead after the need")), (&None, false));
+        // The host had no memory at the need: that is the need's to say.
+        let none = OnceLock::<Option<u32>>::new();
+        assert_eq!(ahead_or_now(&none, || None), (None, false));
+    }
+
+    #[test]
+    fn a_value_made_ahead_is_the_one_a_later_need_gets() {
+        let cell = OnceLock::<Option<u32>>::new();
+        assert_eq!(try_ahead(&cell, || Some(9)), (&Some(9), true));
+        assert_eq!(ahead_or_now(&cell, || panic!("made again")), (Some(9), true));
     }
 }
