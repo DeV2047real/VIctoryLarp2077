@@ -19,6 +19,8 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   now always started with the player's plain rights, and with the player's plain environment: the launcher's
   "run as administrator" setting otherwise reached Edge through the game in `__COMPAT_LAYER`. Should it still end at
   once, the next try writes what Edge says of it to the log.)
+* **DLSS preset K by default on RTX 20 and 30 cards**, as in LarpCity v1.4-rc.1 (#6611): those cards run it faster
+  than M. Newer cards keep M. `LARP_DLSS_PRESET=M` goes back; a value DLSS does not have is now said in the log.
 * **The pause menu no longer sticks after Runner Options closes.** The game got no input until every key and button
   was let go, and a media key left down by another program (Play/Pause, as seen) never was. The host's media, volume,
   browser and launch keys are no longer taken as input, and that wait ends after 1.5 seconds whatever is held.

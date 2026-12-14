@@ -329,8 +329,12 @@ const DLSS_MV_LOW_RES: i32 = 1 << 1;
 const DLSS_MV_JITTERED: i32 = 1 << 2;
 const DLSS_DEPTH_INVERTED: i32 = 1 << 3;
 const DLSS_AUTO_EXPOSURE: i32 = 1 << 6;
-/// `NVSDK_NGX_DLSS_Hint_Render_Preset_K`: the transformer model's default
-/// for DLAA, Quality and Balanced.
+/// `NVSDK_NGX_DLSS_Hint_Render_Preset_K`: the first transformer model, asked
+/// by default on RTX 20/30, whose tensor cores have no FP8 math: there K runs
+/// faster than M.
+const PRESET_K: u32 = 11;
+/// `NVSDK_NGX_DLSS_Hint_Render_Preset_M`: the second transformer model, asked
+/// by default on every other card.
 const PRESET_M: u32 = 13;
 
 /// `NVSDK_NGX_SUCCEED`.
@@ -632,20 +636,54 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
     None
 }
 
-/// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else M.
-fn preset() -> u32 {
-    match std::env::var("LARP_DLSS_PRESET") {
-        Ok(v) => {
-            let v = v.trim();
-            match v.parse::<u32>() {
-                Ok(n) => n,
-                Err(_) => match v.to_ascii_uppercase().as_bytes() {
-                    [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
-                    _ => PRESET_M,
-                },
-            }
+/// Whether the card named `name` is of NVIDIA's Turing or Ampere
+/// generations (RTX 20 and 30, and the workstation cards of their time),
+/// which have no FP8 tensor math. From LarpCity v1.4-rc.1 (#6611).
+fn before_ada(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    let ada = name.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "ADA");
+    !ada && ["RTX 20", "RTX 30", "RTX A", "QUADRO RTX", "TITAN RTX"].iter().any(|of| name.contains(of))
+}
+
+/// The preset asked when `LARP_DLSS_PRESET` names none, on the card `name`.
+fn default_preset(name: &str) -> u32 {
+    if before_ada(name) { PRESET_K } else { PRESET_M }
+}
+
+/// `LARP_DLSS_PRESET`'s value as NGX's preset number: `A`..`O` are 1..15,
+/// and a number is taken as it is if NGX has it (0, its default, to 15).
+/// Unset or blank is `default`; anything else is the trimmed value, refused.
+fn parse_preset(value: Option<&str>, default: u32) -> Result<u32, &str> {
+    let v = value.unwrap_or("").trim();
+    if v.is_empty() {
+        return Ok(default);
+    }
+    match v.parse::<u32>() {
+        Ok(n @ 0..=15) => Ok(n),
+        Ok(_) => Err(v),
+        Err(_) => match v.to_ascii_uppercase().as_bytes() {
+            [c @ b'A'..=b'O'] => Ok(u32::from(c - b'A') + 1),
+            _ => Err(v),
+        },
+    }
+}
+
+/// The preset asked on the card `name`: `LARP_DLSS_PRESET` (a letter or the
+/// number), else the card's default; and where it is from, for the log.
+fn preset(name: &str) -> (u32, &'static str) {
+    let default = default_preset(name);
+    let from = if default == PRESET_K { "default for RTX 20/30" } else { "default" };
+    let value = std::env::var("LARP_DLSS_PRESET").ok();
+    match parse_preset(value.as_deref(), default) {
+        Ok(_) if value.as_deref().is_none_or(|v| v.trim().is_empty()) => (default, from),
+        Ok(preset) => (preset, "LARP_DLSS_PRESET"),
+        Err(v) => {
+            tracing::warn!(
+                "LARP_DLSS_PRESET=\"{v}\" is no preset NGX has (A to O, or 0 to 15): preset {} is asked",
+                preset_name(default)
+            );
+            (default, from)
         }
-        Err(_) => PRESET_M,
     }
 }
 
@@ -750,7 +788,7 @@ pub fn prepare() -> Result<String, String> {
             model.as_deref().unwrap_or("none: LARP_DLSS_PATH unset")
         ));
     }
-    let preset = preset();
+    let (preset, preset_from) = preset(&host.adapter_name());
     let negate_jitter = std::env::var("LARP_DLSS_JITTER").as_deref() == Ok("negate");
     let _ = NGX.set(Ngx {
         capability: get_capability,
@@ -764,7 +802,7 @@ pub fn prepare() -> Result<String, String> {
         negate_jitter,
     });
     Ok(format!(
-        "NGX core {core}, model folder {}, preset {}, parameter maps with {}{}",
+        "NGX core {core}, model folder {}, preset {} ({preset_from}), parameter maps with {}{}",
         model.as_deref().unwrap_or("none (the program's own)"),
         preset_name(preset),
         layout.name,
@@ -1513,7 +1551,37 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{perf_quality, sized};
+    use super::{PRESET_K, PRESET_M, default_preset, parse_preset, perf_quality, sized};
+
+    #[test]
+    fn rtx_20_and_30_cards_default_to_preset_k() {
+        for name in ["NVIDIA GeForce RTX 3090", "NVIDIA GeForce RTX 2080 Ti", "NVIDIA RTX A5000", "Quadro RTX 4000", "NVIDIA TITAN RTX"] {
+            assert_eq!(default_preset(name), PRESET_K, "{name}");
+        }
+        for name in [
+            "NVIDIA GeForce RTX 4090",
+            "nvidia geforce rtx 5070 ti",
+            "NVIDIA RTX 5000 Ada Generation",
+            "NVIDIA RTX 2000 Ada Generation",
+            "NVIDIA RTX PRO 6000 Blackwell",
+            "",
+        ] {
+            assert_eq!(default_preset(name), PRESET_M, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_preset_is_a_letter_or_a_number_ngx_knows() {
+        for unset in [None, Some(""), Some("  ")] {
+            assert_eq!(parse_preset(unset, PRESET_K), Ok(PRESET_K), "{unset:?}");
+        }
+        assert_eq!(parse_preset(Some("M"), PRESET_K), Ok(PRESET_M));
+        assert_eq!(parse_preset(Some(" k "), PRESET_M), Ok(PRESET_K));
+        assert_eq!(parse_preset(Some("0"), PRESET_K), Ok(0));
+        for wrong in ["P", "16", "-1", "KK"] {
+            assert_eq!(parse_preset(Some(wrong), PRESET_K), Err(wrong));
+        }
+    }
 
     #[test]
     fn ultra_quality_renders_three_quarters_on_the_grid() {
