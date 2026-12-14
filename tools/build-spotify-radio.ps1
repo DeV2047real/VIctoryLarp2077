@@ -7,7 +7,7 @@ puts it where the runner loads mods from.
 Built with the `bundled` feature: the mod's self-update is switched off (it never contacts GitHub, downloads,
 or replaces itself); a new version comes with this repository. The result, vi_radio.asi, is copied to
 %LOCALAPPDATA%\larp\mods, which victorylarp2077.exe / victory.exe load at every start, however the game is
-started (VI Launcher included). LARP_NO_MODS=1 turns all mods off; deleting the file removes the station.
+started (VI Launcher included). On the wheel the station is called Bluetooth. LARP_NO_MODS=1 turns all mods off; deleting the file removes the station.
 
 .PARAMETER NoInstall
 Build only; leave the file in target\vi_radio\release\vi_radio.dll.

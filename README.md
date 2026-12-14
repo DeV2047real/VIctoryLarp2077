@@ -110,11 +110,11 @@ keys for the keyboard; Controls > Button prompts fixes them to PlayStation or Xb
 **Tip:** where a row shows `title (...)` or `default (...)`, picking the value itself (for example `high`
 instead of `default (high)`) makes sure it is applied.
 
-## Spotify on the radio wheel
+## Your Spotify on the radio wheel (the Bluetooth station)
 
 The source of [GTA VI Spotify Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio) 0.3.2-rc.1 (MIT, by c4k3ss)
-is in `third_party/vi_radio`: a station on the game's radio wheel that plays what the Spotify app plays, through
-the game's own audio. Build and install it once (it needs the Spotify desktop app; game build 1.0.2.1):
+is in `third_party/vi_radio`: a station on the game's radio wheel, here called **Bluetooth**, that plays what the
+Spotify app on this PC plays, through the game's own audio. Build and install it once (it needs the Spotify desktop app; game build 1.0.2.1):
 
 ```powershell
 .\tools\build-spotify-radio.ps1

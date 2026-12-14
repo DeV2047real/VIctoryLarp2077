@@ -6,6 +6,9 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **The Spotify station is called Bluetooth**, with a picture of its own on the radio wheel: it plays what the
+  Spotify app on this PC plays, as a car plays a phone's music. Build and install it again with
+  `tools\build-spotify-radio.ps1`.
 * **A web browser on the game's phone**: a globe in a row of its own under the apps, reached with down, opens real
   web pages on the phone's screen: an address and search field and a bookmark star on top; back, forward, home,
   bookmarks and tabs at the foot; a keyboard picked key by key. Microsoft Edge (or Google Chrome), as installed,
