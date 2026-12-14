@@ -6,6 +6,12 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Spotify on the game's phone**: an icon beside the Browser's opens Spotify's own page over the whole screen, with
+  no browser bars. It uses the browser's program and sign-ins, so one sign-in does for both. It is a remote: pick the
+  PC as the device in Spotify, and the Bluetooth station plays it. Y goes to the search; the rest of the pad is as in
+  the browser. `LARP_PHONE_BROWSER=0` takes both icons away.
+* **The phone's browser asks for the phone form of a tab's first page too** (it got the one for computers), and the
+  keyboard comes up for fields a page shows only after the click, and stays when a page only changes its address.
 * **The Spotify station is called Bluetooth**, with a picture of its own on the radio wheel: it plays what the
   Spotify app on this PC plays, as a car plays a phone's music. Build and install it again with
   `tools\build-spotify-radio.ps1`.

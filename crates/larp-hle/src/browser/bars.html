@@ -39,6 +39,11 @@ button:disabled{color:#6a6a6a}
 #keys button.w{max-width:58px;flex:1.5;background:#2c2c2c;font-size:15px}
 #keys button.s{max-width:none;flex:5;font-size:14px;color:var(--soft)}
 #keys button.held{background:#6d3f52}
+/* An app's page has the whole screen: of all this only the keyboard, and the line until it is there. */
+.bare{--ground:#121212;--pick:#1ed760}
+.bare #top,.bare #bottom{display:none}
+.bare #load{top:0}
+.bare #keys button.held{background:#14582e}
 </style>
 <div id="top"><button id="field" class="k"><span></span></button><button id="star" class="k"><svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.300-4.100 5.900-.8z"/></svg></button></div>
 <div id="load"></div>
@@ -57,7 +62,7 @@ button:disabled{color:#6a6a6a}
 const $=id=>document.getElementById(id);
 const say=(word,...rest)=>larp([word,...rest].join("\t"));
 const W=/*WORDS*/{};
-let now={tabs:[],active:"",back:false,forward:false,loading:false},marks=[],open="",typed="",all=false,page="",shift=0,set=0;
+let now={tabs:[],active:"",back:false,forward:false,loading:false},marks=[],open="",typed="",all=false,page="",shift=0,set=0,bare=false;
 const BAR=56,KEYS=268,FULL=768;
 const active=()=>now.tabs.find(t=>t[0]===now.active)||["","",""];
 const host=u=>{try{const x=new URL(u);return x.protocol.startsWith("http")?x.host.replace(/^www\./,""):""}catch{return ""}};
@@ -112,13 +117,14 @@ function show(what,inPage){open=what;page=what==="keys"&&inPage?"page":"";
  if(what==="keys"){shift=set=0;typed=inPage?"":host(active()[2])?active()[2]:"";all=true;keys();$("keys").querySelectorAll(".k")[15]?.classList.add("on")}
  draw();
  if(list)shownKeys($("sheet"))[0]?.classList.add("on");
- say("view",list?0:BAR,list?0:what==="keys"?FULL-KEYS:FULL-BAR,what||"-")}
+ say("view",list||bare?0:BAR,list?0:what==="keys"?FULL-KEYS:bare?FULL:FULL-BAR,what||"-")}
 $("field").onclick=()=>show(open==="keys"&&!page?"":"keys");
 $("star").onclick=()=>{const [,title,u]=active(),i=marks.findIndex(m=>m[1]===u);i<0?marks.unshift([title,u]):marks.splice(i,1);keep();draw()};
 $("back").onclick=()=>{show("");say("back")};$("forward").onclick=()=>{show("");say("forward")};$("home").onclick=()=>{show("");say("home")};
 $("marks").onclick=()=>show(open==="marks"?"":"marks");$("tabs").onclick=()=>show(open==="tabs"?"":"tabs");$("new").onclick=()=>{say("new");show("")};
 
 const ui={
+ bare(on){bare=on;document.documentElement.classList.toggle("bare",on);show("")},
  state(s){const other=s.active!==now.active;now=s;if(other&&page)show("");draw()},
  marks(m){if(Array.isArray(m))marks=m.filter(x=>Array.isArray(x)&&typeof x[0]==="string"&&typeof x[1]==="string"&&host(x[1]));draw()},
  address(){show("keys")},

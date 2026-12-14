@@ -10,8 +10,8 @@
 //!   `pauselayout`'s keys) are answered here ([`text`]).
 //! - A focus gained by a widget ([`message`]) whose text below is labelled with one of ours says
 //!   that row is picked; a focus lost by it, that none is.
-//! - The phone's browser (`crate::phonelayout`) is told apart the same way: the focus on its
-//!   screen opens it, the focus lost closes it (`crate::browser::focus`).
+//! - The phone's apps of ours (`crate::phonelayout`) are told apart the same way: the focus on
+//!   one's screen opens it, the focus lost closes it (`crate::browser::focus`).
 //! - The A press while one of ours is picked ([`routing`]) opens the settings menu or closes
 //!   the game, and is not given to the title (our rows have no flow link of their own).
 //!
@@ -61,10 +61,12 @@ pub struct Addresses {
 }
 
 static AT: OnceLock<Addresses> = OnceLock::new();
-/// The text on the browser's screen.
-const BROWSER: u32 = joaat(crate::phonelayout::OPENING_KEY);
+/// The text on the browser's screen, and on Spotify's.
+const BROWSER: u32 = joaat(crate::phonelayout::BROWSER.opening_key);
+const SPOTIFY: u32 = joaat(crate::phonelayout::SPOTIFY.opening_key);
 
-/// The widget of ours picked, and which: 0 none, 1 Options, 2 Exit Game, 3 the browser's screen.
+/// The widget of ours picked, and which: 0 none, 1 Options, 2 Exit Game, 3 the browser's screen,
+/// 4 Spotify's.
 static FOCUSED_WIDGET: AtomicUsize = AtomicUsize::new(0);
 static FOCUSED: AtomicU8 = AtomicU8::new(0);
 
@@ -122,17 +124,19 @@ extern "system" fn entry_other(_: *const TextEntry, _: i32, _: *mut u8) -> bool 
 }
 
 static ENTRY_VTABLE: OnceLock<[usize; 6]> = OnceLock::new();
-static ENTRIES: OnceLock<[TextEntry; 4]> = OnceLock::new();
+static ENTRIES: OnceLock<[TextEntry; TEXTS.len()]> = OnceLock::new();
 
 /// Our texts in the title's screens: their label, and their key in our catalogs.
-const TEXTS: [(u32, &str); 4] = [
+const TEXTS: [(u32, &str); 6] = [
     (OPTIONS, "pause.options"),
     (EXIT, "pause.exit_game"),
-    (joaat(crate::phonelayout::NAME_KEY), "phone.browser"),
+    (joaat(crate::phonelayout::BROWSER.name_key), "phone.browser"),
     (BROWSER, "phone.opening"),
+    (joaat(crate::phonelayout::SPOTIFY.name_key), "phone.spotify"),
+    (SPOTIFY, "phone.opening_spotify"),
 ];
 
-fn entries() -> &'static [TextEntry; 4] {
+fn entries() -> &'static [TextEntry; TEXTS.len()] {
     ENTRIES.get_or_init(|| {
         let other = entry_other as *const () as usize;
         let vtable = ENTRY_VTABLE.get_or_init(|| [other, entry_get as *const () as usize, other, other, other, other]);
@@ -165,9 +169,9 @@ fn children(node: usize) -> Option<Vec<usize>> {
 }
 
 /// Which of our labels the text widgets under `node` carry: 1 Options, 2 Exit Game, 3 the
-/// browser's screen, 0 none (or several, as a list holding both rows would).
+/// browser's screen, 4 Spotify's, 0 none (or several, as a list holding both rows would).
 fn ours_below(at: &Addresses, node: usize) -> u8 {
-    fn visit(at: &Addresses, node: usize, depth: usize, found: &mut [bool; 3], texts: &mut usize) {
+    fn visit(at: &Addresses, node: usize, depth: usize, found: &mut [bool; 4], texts: &mut usize) {
         if node == 0 || depth > LABEL_DEPTH {
             return;
         }
@@ -177,6 +181,7 @@ fn ours_below(at: &Addresses, node: usize) -> u8 {
                 Some(OPTIONS) => found[0] = true,
                 Some(EXIT) => found[1] = true,
                 Some(BROWSER) => found[2] = true,
+                Some(SPOTIFY) => found[3] = true,
                 _ => {}
             }
         }
@@ -184,13 +189,14 @@ fn ours_below(at: &Addresses, node: usize) -> u8 {
             visit(at, c, depth + 1, found, texts);
         }
     }
-    let (mut found, mut texts) = ([false; 3], 0);
+    let (mut found, mut texts) = ([false; 4], 0);
     visit(at, node, 0, &mut found, &mut texts);
     match found {
-        [true, false, false] => 1,
-        [false, true, false] => 2,
+        [true, false, false, false] => 1,
+        [false, true, false, false] => 2,
         // (The only text there: the whole phone screen holds it too, open or not.)
-        [false, false, true] if texts == 1 => 3,
+        [false, false, true, false] if texts == 1 => 3,
+        [false, false, false, true] if texts == 1 => 4,
         _ => 0,
     }
 }
@@ -198,15 +204,26 @@ fn ours_below(at: &Addresses, node: usize) -> u8 {
 /// Which of ours is picked, or 0, with the widget it is.
 fn picked(widget: usize, row: u8) {
     FOCUSED_WIDGET.store(widget, Ordering::Release);
-    if (FOCUSED.swap(row, Ordering::AcqRel) == 3) != (row == 3) {
-        crate::browser::focus(row == 3);
+    if app(FOCUSED.swap(row, Ordering::AcqRel)) != app(row) {
+        crate::browser::focus(app(row));
     }
 }
 
-/// Whether the browser's screen is still the one picked, by its widget as it is now: one taken
-/// down without its focus lost is not.
-pub fn browser_there() -> bool {
-    FOCUSED.load(Ordering::Acquire) == 3 && AT.get().is_some_and(|at| ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) == 3)
+/// The app whose screen is `row`.
+fn app(row: u8) -> Option<crate::browser::App> {
+    match row {
+        3 => Some(crate::browser::App::Web),
+        4 => Some(crate::browser::App::Spotify),
+        _ => None,
+    }
+}
+
+/// The app whose screen is still the one picked, by its widget as it is now: one taken down
+/// without its focus lost is not.
+pub fn app_there() -> Option<crate::browser::App> {
+    let row = FOCUSED.load(Ordering::Acquire);
+    let there = AT.get().is_some_and(|at| ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) == row);
+    app(row).filter(|_| there)
 }
 
 /// A message to `widget`: a focus gained by one of our rows picks it; a focus lost by the one
@@ -234,7 +251,7 @@ pub unsafe fn message(widget: usize, message: usize) {
     if row != 0 {
         static SEEN: AtomicUsize = AtomicUsize::new(0);
         if SEEN.fetch_add(1, Ordering::Relaxed) < 4 {
-            tracing::info!(row, "pause menu: a row of ours (3: the phone's browser) has the focus");
+            tracing::info!(row, "pause menu: a row of ours (3: the phone's browser, 4: its Spotify) has the focus");
         }
         picked(widget, row);
     } else if FOCUSED.load(Ordering::Acquire) != 0 && ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) == 0 {
@@ -258,7 +275,7 @@ pub unsafe fn routing(event: usize) -> bool {
     }
     let row = FOCUSED.load(Ordering::Acquire);
     // The row picked must still be ours (its widget not reused for another since).
-    if row == 0 || row == 3 || ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) != row {
+    if !matches!(row, 1 | 2) || ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) != row {
         return false;
     }
     if row == 2 {

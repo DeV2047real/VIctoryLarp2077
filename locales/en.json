@@ -123,6 +123,8 @@
     "phone.browser_space": "space",
     "phone.browser_tabs": "Tabs",
     "phone.opening": "Opening Microsoft Edge…",
+    "phone.opening_spotify": "Opening Spotify…",
+    "phone.spotify": "Spotify",
     "perf.01pct_low": "0.1% low",
     "perf.1pct_low": "1% low",
     "perf.compiling": "compiling",

@@ -1,7 +1,8 @@
-//! [nvfix] The web browser in the title's phone.
+//! [nvfix] The web browser in the title's phone, and the apps that are a web page of their own
+//! ([`App`]).
 //!
-//! The phone's home screen has an icon of ours whose screen shows one of the title's textures
-//! (`crate::phonelayout`). While that screen has the focus ([`focus`], from
+//! The phone's home screen has icons of ours whose screens show one of the title's textures
+//! (`crate::phonelayout`). While such a screen has the focus ([`focus`], from
 //! `crate::pausemenu`), a thread here shows its own picture there (`larp_gpu::live`): web pages,
 //! drawn with no window by the Microsoft Edge of the player's ([`edge`]), between bars of our
 //! own (`bars.html`, a page of the same program), with the pointer over them ([`paint`]).
@@ -12,6 +13,10 @@
 //! and after. With the keyboard up: the cross and A pick keys, X erases, Y is the space, the
 //! right trigger Enter, the left stick's press Shift, B closes it.
 //!
+//! Spotify is the same program with the same sign-ins, its page over the whole screen with no
+//! bars; Y goes to its search. The page is Spotify's remote: what plays is the Spotify program
+//! on this PC, which the car's radio can have (`third_party/vi_radio`).
+//!
 //! The program runs on a profile in `%LOCALAPPDATA%\larp\browser`, starts when the browser is
 //! first opened and ends with the runner, or once the browser was closed for [`LET_GO`].
 //! `LARP_BROWSER_HOME` names the first page.
@@ -21,7 +26,7 @@ mod json;
 mod paint;
 mod process;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -42,6 +47,7 @@ const BAR: u32 = 56;
 
 const HOME: &str = "https://duckduckgo.com/";
 const FIND: &str = "https://duckduckgo.com/?q=";
+const SPOTIFY: &str = "https://open.spotify.com/";
 /// How long after its closing the program is let go.
 const LET_GO: Duration = Duration::from_secs(600);
 /// How long after Back went to the title the screen must be gone: kept longer, the pad is given
@@ -53,8 +59,38 @@ const TABS_LIMIT: usize = 12;
 
 // --- What the title's side says ----------------------------------------------------------------
 
-/// The browser's screen has the title's focus.
-static FOCUS: AtomicBool = AtomicBool::new(false);
+/// The apps of ours on the phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum App {
+    /// The browser: pages in tabs between the bars.
+    Web,
+    /// Spotify's page, and those it opens, with no bars.
+    Spotify,
+}
+
+impl App {
+    /// The rows its pages have, in the pages' pixels.
+    fn rows(self) -> (u32, u32) {
+        match self {
+            App::Web => (BAR, HIGH - BAR),
+            App::Spotify => (0, HIGH),
+        }
+    }
+
+    fn high(self) -> u32 {
+        self.rows().1 - self.rows().0
+    }
+
+    fn home(self) -> String {
+        match self {
+            App::Web => home(),
+            App::Spotify => SPOTIFY.to_string(),
+        }
+    }
+}
+
+/// The app whose screen has the title's focus: 0 none, else its number and 1.
+static FOCUS: AtomicU8 = AtomicU8::new(0);
 /// Its bars are drawn: the pad is the browser's from here on.
 static READY: AtomicBool = AtomicBool::new(false);
 /// What is over the page: 0 nothing, 1 a list, 2 the keyboard.
@@ -69,15 +105,21 @@ enum Event {
 
 static EVENTS: Mutex<Option<Sender<Event>>> = Mutex::new(None);
 
-/// The browser's screen took the focus, or lost it. On the title's thread: nothing here waits.
-pub fn focus(on: bool) {
-    if FOCUS.swap(on, Ordering::AcqRel) == on {
+fn focused() -> Option<App> {
+    [App::Web, App::Spotify].into_iter().find(|&a| FOCUS.load(Ordering::Acquire) == a as u8 + 1)
+}
+
+/// The screen of `app` took the focus, or none of ours has it. On the title's thread: nothing
+/// here waits.
+pub fn focus(app: Option<App>) {
+    let now = app.map_or(0, |a| a as u8 + 1);
+    if FOCUS.swap(now, Ordering::AcqRel) == now {
         return;
     }
-    tracing::info!(on, "browser: its screen on the phone has the focus");
-    larp_gpu::live::show(on);
+    tracing::info!(?app, "browser: its screen on the phone has the focus");
+    larp_gpu::live::show(app.is_some());
     let mut events = lock(&EVENTS);
-    if events.is_none() && on {
+    if events.is_none() && app.is_some() {
         let (to, from) = channel();
         let again = to.clone();
         if std::thread::Builder::new().name("browser".into()).spawn(move || Browser::new(again).run(&from)).is_ok() {
@@ -92,7 +134,7 @@ pub fn focus(on: bool) {
 /// Whether the pad is the browser's: its screen is up, drawn, and no menu of the title's is over
 /// it. (The phone itself may count as the last of the causes.)
 fn active() -> bool {
-    FOCUS.load(Ordering::Acquire)
+    FOCUS.load(Ordering::Acquire) != 0
         && READY.load(Ordering::Acquire)
         && matches!(crate::mousehook::menu_or_paused_cause(), None | Some("extra_pause"))
 }
@@ -147,7 +189,7 @@ pub enum Share {
 pub fn pad(held: u32, sticks: [f32; 4]) -> Share {
     share(&mut lock(&PAD), held, sticks, active(), OVER.load(Ordering::Acquire) != 0, Instant::now()).unwrap_or_else(|| {
         tracing::info!("browser: still up after Back; the pad is the title's again");
-        focus(false);
+        focus(None);
         Share::All
     })
 }
@@ -189,9 +231,12 @@ enum Asked {
     History(String),
     /// Whether what a click picked takes text.
     Editable,
+    /// A new page.
+    Made,
 }
 
 struct Tab {
+    app: App,
     target: String,
     session: String,
     title: String,
@@ -214,8 +259,13 @@ struct Browser {
     /// The page of the bars: its target and session.
     bars: Option<(String, String)>,
     tabs: Vec<Tab>,
-    /// The tab shown, by its target.
-    shown: String,
+    /// The apps new pages were asked for, until they are there (they come in that order).
+    made: VecDeque<App>,
+    /// Each app's tab that is shown, by its target.
+    shown: [String; 2],
+    /// The app that is open, or was last; and the one the bars are set for.
+    app: App,
+    bars_for: App,
     decoder: Option<paint::Decoder>,
     bars_image: Image,
     page_image: Image,
@@ -230,9 +280,11 @@ struct Browser {
     wheel: f32,
     /// The cross held with something over the page: when it next repeats.
     repeat: Option<Instant>,
-    /// When to ask what the last click picked.
+    /// When to ask what the last click picked, and how often again while that takes no text: a
+    /// page may put a field there only after it.
     look: Option<Instant>,
-    open: bool,
+    looks: u8,
+    open: Option<App>,
     closed_at: Instant,
     checked: Instant,
 }
@@ -256,6 +308,8 @@ fn web(url: &str) -> bool {
 const EDITABLE: &str = "(()=>{let e=document.activeElement;while(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;\
     const t=!!e&&(e.isContentEditable||e.tagName==='TEXTAREA'||(e.tagName==='INPUT'&&!/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/.test(e.type)));\
     if(t)e.scrollIntoView({block:'center'});return t})()";
+/// Spotify's search, by its own link where the page has one: what plays in the page goes on then.
+const SEARCH: &str = "(()=>{const a=document.querySelector('a[href=\"/search\"]');if(a)a.click();else location.href='/search'})()";
 const QUIET: &str = "document.querySelectorAll('video,audio').forEach(m=>m.pause())";
 
 /// The page of the bars, its words in the player's language.
@@ -286,7 +340,10 @@ impl Browser {
             asked: HashMap::new(),
             bars: None,
             tabs: Vec::new(),
-            shown: String::new(),
+            made: VecDeque::new(),
+            shown: [String::new(), String::new()],
+            app: App::Web,
+            bars_for: App::Web,
             decoder: paint::Decoder::new(),
             bars_image: Image::default(),
             page_image: Image::default(),
@@ -300,7 +357,8 @@ impl Browser {
             wheel: 0.0,
             repeat: None,
             look: None,
-            open: false,
+            looks: 0,
+            open: None,
             closed_at: now,
             checked: now,
         }
@@ -309,7 +367,7 @@ impl Browser {
     fn run(mut self, events: &Receiver<Event>) {
         clear();
         loop {
-            let wait = Duration::from_millis(if self.open { 7 } else { 500 });
+            let wait = Duration::from_millis(if self.open.is_some() { 7 } else { 500 });
             match events.recv_timeout(wait) {
                 Ok(e) => {
                     self.event(e);
@@ -327,12 +385,18 @@ impl Browser {
     /// One turn: the program kept or let go, the pad, the picture.
     fn turn(&mut self) {
         let now = Instant::now();
-        let open = FOCUS.load(Ordering::Acquire);
+        let open = focused();
         if open != self.open {
+            if self.open.is_some() {
+                self.opened(false);
+            }
             self.open = open;
-            self.opened(open);
+            if let Some(app) = open {
+                self.app = app;
+                self.opened(true);
+            }
         }
-        if !open {
+        if open.is_none() {
             if self.edge.is_some() && self.closed_at.elapsed() > LET_GO {
                 tracing::info!("browser: closed for a while; its program is let go");
                 self.gone();
@@ -341,8 +405,8 @@ impl Browser {
         }
         if now - self.checked > Duration::from_millis(500) {
             self.checked = now;
-            if !crate::pausemenu::browser_there() {
-                focus(false);
+            if crate::pausemenu::app_there() != open {
+                focus(None);
                 return;
             }
         }
@@ -392,13 +456,15 @@ impl Browser {
         self.edge = None;
         self.bars = None;
         self.tabs.clear();
-        self.shown.clear();
+        self.made.clear();
+        self.shown = [String::new(), String::new()];
         self.asked.clear();
         (self.bars_image, self.page_image) = (Image::default(), Image::default());
-        self.view = (BAR, HIGH - BAR);
+        self.view = self.app.rows();
     }
 
-    /// The browser came up or went: the pictures start or stop, and what plays stops with them.
+    /// The app came up or went: the pictures start or stop, and what plays stops with them. (What
+    /// the Spotify program plays does not: the page only says what.)
     fn opened(&mut self, open: bool) {
         self.closed_at = Instant::now();
         self.stepped = self.closed_at;
@@ -412,6 +478,19 @@ impl Browser {
         let page = self.page_session();
         if open {
             self.dirty = true;
+            if self.bars_for != self.app {
+                // Nothing of the other app is shown, or gets the pad, until this one's bars are there.
+                self.bars_for = self.app;
+                READY.store(false, Ordering::Release);
+                OVER.store(0, Ordering::Release);
+                clear();
+                (self.bars_image, self.page_image) = (Image::default(), Image::default());
+                self.view = self.app.rows();
+                self.look = None;
+                self.bars_do(&format!("ui.bare({})", self.app == App::Spotify));
+                self.state();
+            }
+            self.first();
             self.cast_bars();
             self.cast_page();
         } else {
@@ -445,8 +524,13 @@ impl Browser {
         }
     }
 
+    /// The target of the open app's page that is shown.
+    fn shown(&self) -> &str {
+        &self.shown[self.app as usize]
+    }
+
     fn page(&self) -> Option<&Tab> {
-        self.tabs.iter().find(|t| t.target == self.shown)
+        self.tabs.iter().find(|t| t.target == self.shown())
     }
 
     fn page_session(&self) -> Option<String> {
@@ -467,7 +551,7 @@ impl Browser {
 
     fn cast_page(&mut self) {
         if let Some(session) = self.page_session() {
-            let high = (HIGH - 2 * BAR) * SCALE;
+            let high = self.app.high() * SCALE;
             self.ask(&session, "Page.startScreencast", &format!("\"format\":\"jpeg\",\"quality\":90,\"maxWidth\":{WIDTH},\"maxHeight\":{high}"));
         }
     }
@@ -481,8 +565,19 @@ impl Browser {
     }
 
     fn new_tab(&mut self) {
-        if self.tabs.len() < TABS_LIMIT {
-            self.ask("", "Target.createTarget", &format!("\"url\":{},\"newWindow\":true", quote(&home())));
+        if self.tabs.iter().filter(|t| t.app == self.app).count() < TABS_LIMIT {
+            self.made.push_back(self.app);
+            // (Empty at first: its address is asked for once it is set up as a phone's, or the first
+            // page is the one for computers.)
+            let id = self.ask("", "Target.createTarget", "\"url\":\"about:blank\",\"newWindow\":true");
+            self.asked.insert(id, Asked::Made);
+        }
+    }
+
+    /// The open app's first page, where it has none and the program can be asked for it.
+    fn first(&mut self) {
+        if self.bars.is_some() && !self.tabs.iter().any(|t| t.app == self.app) && !self.made.contains(&self.app) {
+            self.new_tab();
         }
     }
 
@@ -495,18 +590,24 @@ impl Browser {
     }
 
     fn pick(&mut self, target: &str) {
-        if target == self.shown || !self.tabs.iter().any(|t| t.target == target) {
+        let Some(app) = self.tabs.iter().find(|t| t.target == target).map(|t| t.app) else { return };
+        if target == self.shown[app as usize] {
+            return;
+        }
+        if app != self.app {
+            // (Of an app closed meanwhile: shown when that is opened again.)
+            self.shown[app as usize] = target.to_string();
             return;
         }
         if let Some(old) = self.page_session() {
             self.ask(&old, "Page.stopScreencast", "");
             self.evaluate(&old, QUIET);
         }
-        self.shown = target.to_string();
+        self.shown[app as usize] = target.to_string();
         self.page_image = Image::default();
         self.dirty = true;
         self.ask("", "Target.activateTarget", &format!("\"targetId\":{}", quote(target)));
-        if self.open {
+        if self.open.is_some() {
             self.cast_page();
         }
         self.state();
@@ -515,12 +616,12 @@ impl Browser {
     /// Says the tabs to the bars.
     fn state(&mut self) {
         let tabs: Vec<String> =
-            self.tabs.iter().map(|t| format!("[{},{},{}]", quote(&t.target), quote(&t.title), quote(&t.url))).collect();
+            self.tabs.iter().filter(|t| t.app == self.app).map(|t| format!("[{},{},{}]", quote(&t.target), quote(&t.title), quote(&t.url))).collect();
         let (back, forward, loading) = self.page().map_or((false, false, true), |t| (t.back, t.forward, t.loading));
         let script = format!(
             "ui.state({{tabs:[{}],active:{},back:{back},forward:{forward},loading:{loading}}})",
             tabs.join(","),
-            quote(&self.shown)
+            quote(self.shown())
         );
         self.bars_do(&script);
     }
@@ -565,14 +666,16 @@ impl Browser {
             method @ ("Page.frameStartedLoading" | "Page.frameStoppedLoading") => {
                 // (A page's main frame has its target's number.)
                 let frame = p.at("frameId").text();
+                let shown = self.shown().to_string();
                 let Some(t) = self.tabs.iter_mut().find(|t| t.session == session && t.target == frame) else { return };
                 t.loading = method == "Page.frameStartedLoading";
-                let (session, left) = (t.session.clone(), t.loading && t.target == self.shown);
+                let (session, shown) = (t.session.clone(), t.target == shown);
                 self.history(session);
                 self.state();
-                if left {
-                    // What was typed into is gone with its page.
-                    self.bars_do("ui.page(false)");
+                if shown && OVER.load(Ordering::Acquire) == 2 {
+                    // What is typed into may be gone with its page, or not: one that only changes
+                    // its address (Spotify's search) says this too.
+                    self.look = Some(Instant::now() + Duration::from_millis(300));
                 }
             }
             "Page.javascriptDialogOpening" => {
@@ -614,8 +717,18 @@ impl Browser {
             }
             Some(Asked::Editable) => {
                 let takes = m.at("result.result.value").is_true();
+                if !takes && self.looks > 0 {
+                    self.looks -= 1;
+                    self.look = Some(Instant::now() + Duration::from_millis(350));
+                }
                 self.bars_do(&format!("ui.page({takes})"));
             }
+            Some(Asked::Made) if !m.at("error.message").text().is_empty() => {
+                // (Those asked for before it are there already.)
+                self.made.pop_front();
+                tracing::warn!(error = m.at("error.message").text(), "browser: no new page");
+            }
+            Some(Asked::Made) => {}
             None => {
                 let error = m.at("error.message").text();
                 if !error.is_empty() {
@@ -647,16 +760,22 @@ impl Browser {
             self.ask(&session, "Runtime.addBinding", "\"name\":\"larp\"");
             self.ask(&session, "Runtime.runIfWaitingForDebugger", "");
             self.evaluate(&session, &format!("document.open();document.write({});document.close()", quote(&bars_page())));
-            if self.open {
+            self.bars_for = self.app;
+            self.evaluate(&session, &format!("ui.bare({})", self.app == App::Spotify));
+            if self.open.is_some() {
                 self.cast_bars();
             }
-            self.new_tab();
+            self.first();
             return;
         }
         if self.tabs.iter().any(|t| t.target == target) {
             return;
         }
-        self.size(&session, HIGH - 2 * BAR, true);
+        // One a page opened is of that page's app.
+        let opener = info.at("openerId").text();
+        let made = if opener.is_empty() { self.made.pop_front() } else { None };
+        let app = made.or_else(|| self.tabs.iter().find(|t| t.target == opener).map(|t| t.app)).unwrap_or(App::Web);
+        self.size(&session, app.high(), true);
         // The pages' phone form, as the program's own device view asks for it.
         let version = if self.version.is_empty() { "120" } else { &self.version };
         let agent = format!(
@@ -664,7 +783,11 @@ impl Browser {
         );
         self.ask(&session, "Emulation.setUserAgentOverride", &format!("\"userAgent\":{},\"platform\":\"Android\"", quote(&agent)));
         self.ask(&session, "Runtime.runIfWaitingForDebugger", "");
+        if made.is_some() {
+            self.ask(&session, "Page.navigate", &format!("\"url\":{}", quote(&app.home())));
+        }
         self.tabs.push(Tab {
+            app,
             url: info.at("url").text().to_string(),
             title: info.at("title").text().to_string(),
             target: target.clone(),
@@ -679,18 +802,27 @@ impl Browser {
     /// The tabs `which` picks are gone; the last one's place is taken by a new one.
     fn left(&mut self, which: impl Fn(&Tab) -> bool) {
         let before = self.tabs.len();
-        let at = self.tabs.iter().position(|t| t.target == self.shown).unwrap_or(0);
+        let at = self.tabs.iter().filter(|t| t.app == self.app).position(|t| t.target == self.shown()).unwrap_or(0);
         self.tabs.retain(|t| !which(t));
         if self.tabs.len() == before {
             return;
         }
-        if self.tabs.is_empty() {
-            self.page_image = Image::default();
-            self.dirty = true;
-            self.new_tab();
-        } else if self.page().is_none() {
-            let next = self.tabs[at.min(self.tabs.len() - 1)].target.clone();
-            self.pick(&next);
+        for app in [App::Web, App::Spotify] {
+            let left: Vec<&Tab> = self.tabs.iter().filter(|t| t.app == app).collect();
+            if left.iter().any(|t| t.target == self.shown[app as usize]) {
+                continue;
+            }
+            let next = left.get(at.min(left.len().saturating_sub(1))).map(|t| t.target.clone());
+            match next {
+                Some(next) => self.pick(&next),
+                None if app == self.app => {
+                    self.page_image = Image::default();
+                    self.dirty = true;
+                    self.first();
+                }
+                // (Its first page comes when it is opened.)
+                None => self.shown[app as usize].clear(),
+            }
         }
         self.state();
     }
@@ -759,6 +891,7 @@ impl Browser {
                 self.ask(&page, "Input.dispatchKeyEvent", &format!("\"type\":\"{down}\",{key}{text}"));
                 self.ask(&page, "Input.dispatchKeyEvent", &format!("\"type\":\"keyUp\",{key}"));
                 if rest == "Enter" {
+                    self.looks = 0;
                     self.look = Some(Instant::now() + Duration::from_millis(500));
                 }
             }
@@ -782,7 +915,7 @@ impl Browser {
     /// A pointer's act where the pointer is.
     fn mouse(&mut self, kind: &str, more: &str) {
         let (x, y) = self.pointer;
-        let (session, y) = if self.on_page() { (self.page_session(), y - BAR as f32) } else { (self.bars_session(), y) };
+        let (session, y) = if self.on_page() { (self.page_session(), y - self.app.rows().0 as f32) } else { (self.bars_session(), y) };
         if let Some(session) = session {
             self.ask(&session, "Input.dispatchMouseEvent", &format!("\"type\":\"{kind}\",\"x\":{x:.1},\"y\":{y:.1}{more}"));
         }
@@ -837,7 +970,7 @@ impl Browser {
             // (Over the page wherever the pointer is, or over the list that is up.)
             let session = if over == 1 { self.bars_session() } else { self.page_session() };
             if let Some(session) = session {
-                let (x, y) = (self.pointer.0, (self.pointer.1 - BAR as f32).clamp(100.0, 400.0));
+                let (x, y) = (self.pointer.0, (self.pointer.1 - self.app.rows().0 as f32).clamp(100.0, 400.0));
                 let at = format!("\"type\":\"mouseWheel\",\"x\":{x:.1},\"y\":{y:.1},\"deltaX\":0,\"deltaY\":{by:.1}");
                 self.ask(&session, "Input.dispatchMouseEvent", &at);
             }
@@ -860,15 +993,31 @@ impl Browser {
             }
             return;
         }
-        if pressed & FOURTH != 0 {
+        if pressed & FOURTH != 0 && self.app == App::Web {
             self.bars_do("ui.address()");
             (self.pointing, self.dirty) = (false, true);
         }
         if over != 0 {
             return;
         }
+        if self.app == App::Spotify {
+            if pressed & FOURTH != 0 {
+                self.page_do(SEARCH);
+            }
+            // With no bars, a page Spotify opened beside its own (a sign-in's) is left by the bumper.
+            if pressed & BEFORE != 0
+                && let Some(t) = self.page().filter(|t| !t.back)
+                && self.tabs.iter().filter(|o| o.app == App::Spotify).count() > 1
+            {
+                let close = format!("\"targetId\":{}", quote(&t.target));
+                self.ask("", "Target.closeTarget", &close);
+                return;
+            }
+        }
+        // (Not back to the empty page a tab starts on.)
+        let back = self.page().is_some_and(|t| t.back);
         for (button, script) in [(THIRD, "location.reload()"), (BEFORE, "history.back()"), (AFTER, "history.forward()")] {
-            if pressed & button != 0 {
+            if pressed & button != 0 && (button != BEFORE || back) {
                 self.page_do(script);
             }
         }
@@ -897,7 +1046,7 @@ impl Browser {
         self.mouse("mousePressed", ",\"button\":\"left\",\"buttons\":1,\"clickCount\":1");
         self.mouse("mouseReleased", ",\"button\":\"left\",\"clickCount\":1");
         if self.on_page() {
-            self.look = Some(Instant::now() + Duration::from_millis(180));
+            (self.look, self.looks) = (Some(Instant::now() + Duration::from_millis(180)), 4);
         }
     }
 
@@ -912,9 +1061,11 @@ impl Browser {
 
     fn compose(&mut self) {
         let s = SCALE as usize;
-        let rows = self.view.0 as usize * s..self.view.1 as usize * s;
+        // (An app's ground, and not white, until its page has a picture.)
+        let bare = self.app == App::Spotify && self.page_image.bgra.is_empty();
+        let rows = if bare { 0..0 } else { self.view.0 as usize * s..self.view.1 as usize * s };
         let pointer = self.pointing.then_some(self.pointer);
-        paint::together(&mut self.out, &self.bars_image, &self.page_image, BAR as usize * s, rows, pointer);
+        paint::together(&mut self.out, &self.bars_image, &self.page_image, self.app.rows().0 as usize * s, rows, pointer);
     }
 }
 

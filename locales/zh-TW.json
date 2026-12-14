@@ -123,6 +123,8 @@
     "phone.browser_space": "空格",
     "phone.browser_tabs": "分頁",
     "phone.opening": "正在開啟 Microsoft Edge…",
+    "phone.opening_spotify": "正在開啟 Spotify…",
+    "phone.spotify": "Spotify",
     "perf.01pct_low": "0.1% 低幀",
     "perf.1pct_low": "1% 低幀",
     "perf.compiling": "編譯中",

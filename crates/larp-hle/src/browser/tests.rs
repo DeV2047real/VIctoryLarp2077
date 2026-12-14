@@ -48,7 +48,7 @@ fn a_page_is_drawn_and_typed_into() {
     let out = PathBuf::from(std::env::var_os("LARP_BROWSER_TEST").expect("LARP_BROWSER_TEST"));
     let (to, from) = channel();
     let mut b = Browser::new(to);
-    FOCUS.store(true, Ordering::Release);
+    FOCUS.store(1, Ordering::Release);
     let start = Instant::now();
     // `turn` without the title's parts: the widget check is the title's.
     let go = |b: &mut Browser, secs: f32, pad: (u32, u32, [f32; 4])| {
@@ -124,6 +124,32 @@ fn a_page_is_drawn_and_typed_into() {
     b.bars_do("document.getElementById('marks').click()");
     go(&mut b, 0.6, none);
     save(&mut b, "9-bookmarks");
+    // Spotify: its page alone, over the whole screen; then the browser again as it was left.
+    let web = b.shown[0].clone();
+    FOCUS.store(2, Ordering::Release);
+    go(&mut b, 9.0, none);
+    save(&mut b, "10-spotify");
+    assert!(READY.load(Ordering::Acquire) && b.view == (0, HIGH));
+    assert_eq!(b.page().map(|t| (t.app, t.url.starts_with(SPOTIFY))), Some((App::Spotify, true)));
+    assert_eq!((b.tabs.iter().filter(|t| t.app == App::Web).count(), &b.shown[0]), (2, &web));
+    go(&mut b, 4.0, press(FOURTH));
+    save(&mut b, "11-spotify-search");
+    assert!(b.page().unwrap().url.contains("/search"));
+    // Its field, by the keyboard: that is over the page's foot, and the page is under the rest.
+    b.pointer = (216.0, 115.0);
+    go(&mut b, 1.5, press(CLICK));
+    save(&mut b, "12-spotify-keys");
+    assert_eq!(OVER.load(Ordering::Acquire), 2);
+    b.bars_do("ui.type('miami')");
+    go(&mut b, 2.5, none);
+    save(&mut b, "12b-spotify-typed");
+    b.bars_do("ui.hide()");
+    FOCUS.store(0, Ordering::Release);
+    go(&mut b, 0.5, none);
+    FOCUS.store(1, Ordering::Release);
+    go(&mut b, 2.0, none);
+    save(&mut b, "13-browser-again");
+    assert_eq!((b.view, b.shown(), b.tabs.len()), ((BAR, HIGH - BAR), web.as_str(), 3));
     b.gone();
-    FOCUS.store(false, Ordering::Release);
+    FOCUS.store(0, Ordering::Release);
 }
