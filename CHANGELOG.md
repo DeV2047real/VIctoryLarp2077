@@ -19,6 +19,9 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   now always started with the player's plain rights, and with the player's plain environment: the launcher's
   "run as administrator" setting otherwise reached Edge through the game in `__COMPAT_LAYER`. Should it still end at
   once, the next try writes what Edge says of it to the log.)
+* **Reused texture memory is cleared on cards with little memory**, from LarpCity v1.4-rc.1 (#6271): where the
+  game's textures share memory (cards with under 10 GB free for the game), one taken into use for shaders starts at
+  zero instead of showing what the last one left. Cards with more memory do not share it and are unchanged.
 * **Textures are made before they are needed**, from LarpCity v1.4-rc.1 (#6457): when the game changes how much
   detail a texture has, a thread of its own makes the new one, instead of the thread that sends the frame's work.
 * **DLSS preset K by default on RTX 20 and 30 cards**, as in LarpCity v1.4-rc.1 (#6611): those cards run it faster
