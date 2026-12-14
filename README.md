@@ -124,6 +124,9 @@ It goes to `%LOCALAPPDATA%\larp\mods\vi_radio.asi`, which the runner loads at ev
 This copy is built without the mod's self-update: it never downloads or replaces itself. Delete the file to
 remove the station; `LARP_NO_MODS=1` turns all mods off.
 
+It plays 4 dB louder than the game's own stations. `louder_db = 6` in a text file `vi_radio.toml` beside it sets
+another value (0 to 12; 0 is as loud as the game's).
+
 ## Something goes wrong?
 
 | Symptom | What to do |
