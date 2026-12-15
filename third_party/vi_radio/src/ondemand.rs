@@ -114,6 +114,8 @@ unsafe fn watch(image: usize, r: usize) {
     let mut pointers = [0usize; POINTERS.len()];
     let mut streams = [0usize; 32];
     let mut ticks = 0u32;
+    let mut names_at: Option<f32> = None;
+    let mut names_done = false;
     log(&format!("ondemand: watching the ON DEMAND station {st:#x} and the radio object (open ON DEMAND, browse shows and episodes, play, scrub)"));
     while !crate::QUIT.load(std::sync::atomic::Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(250));
@@ -136,6 +138,12 @@ unsafe fn watch(image: usize, r: usize) {
         }
         let cur = current_station(r);
         if cur == st && ticks % 4 == 0 { log(&position_line(st, t)); }
+        // the names search, once, 15 s after ON DEMAND first plays (its menu and lists are loaded by then)
+        if cur == st && names_at.is_none() { names_at = Some(t + 15.0); }
+        if names_at.is_some_and(|at| t >= at) && !names_done {
+            names_done = true;
+            let _ = std::thread::Builder::new().name("odnames".into()).spawn(crate::odnames::run);
+        }
         if cur != last_cur {
             let idx = (0..station_count(r) as usize).find(|&i| station_at(r, i) == cur);
             log(&format!("ondemand: {:.1} s: current station {cur:#x} (index {idx:?}), radio on {}",
