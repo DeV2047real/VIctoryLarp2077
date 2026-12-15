@@ -1052,17 +1052,23 @@ pub(crate) fn with_alternates(
     for copy in &copies {
         abc.sprite_asset(&copy.class).ok_or(Refusal::Unreadable)?;
     }
-    // A live class for each icon some look has; a look without it shows the
-    // first look that has it.
-    let any = exported.iter().fold(0, |all, look| all | look.numbers);
+    // A live class for each icon a controller look (the title's own or the
+    // PlayStation one) has; a look without it shows the first controller look
+    // that has it. [nvfix] An icon only the key caps could copy (the right
+    // stick's up/down, whose shapes the title shares with other icons) keeps
+    // the title's own picture instead: a pad never shows a key cap ("Mouse").
+    let pad_looks = exported
+        .iter()
+        .filter(|look| look.style != Some(Style::KeyCaps))
+        .fold(0, |all, look| all | look.numbers);
     let key_icons = exported.iter().find(|look| look.style == Some(Style::KeyCaps))
         .map_or(0, |look| look.numbers);
     let live: Vec<_> = (0..u64::BITS)
-        .filter(|number| any & (1 << number) != 0)
+        .filter(|number| pad_looks & (1 << number) != 0)
         .map(|number| {
             let first = exported
                 .iter()
-                .find(|look| look.numbers & (1 << number) != 0)
+                .find(|look| look.style != Some(Style::KeyCaps) && look.numbers & (1 << number) != 0)
                 .map_or(None, |look| look.style);
             let class = |style: Option<Style>| {
                 let has = exported
