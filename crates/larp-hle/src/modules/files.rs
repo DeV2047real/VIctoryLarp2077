@@ -565,10 +565,30 @@ pub extern "system" fn ReadFile(
         }
     }
     larp_gpu::kernel_wrote(buffer as usize, len as usize);
+    if done != 0 && super::findbytes::on() && !read.is_null() {
+        find_in_read(file, buffer, unsafe { *read });
+    }
     // The title reads the read's own error, not one of the telling's.
     // SAFETY: plain call.
     unsafe { SetLastError(error) };
     done
+}
+
+/// Research (`LARP_FIND_BYTES`): a synchronous read's bytes, with the file's name and the offset they were read from.
+fn find_in_read(file: *mut c_void, buffer: *mut u8, n: u32) {
+    use windows_sys::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, SetFilePointerEx, FILE_CURRENT};
+    if buffer.is_null() || n == 0 {
+        return;
+    }
+    let mut name = [0u16; 512];
+    // SAFETY: plain calls on the title's handle; the buffer holds the `n` bytes just read.
+    let len = unsafe { GetFinalPathNameByHandleW(file, name.as_mut_ptr(), name.len() as u32, 0) } as usize;
+    let path = String::from_utf16_lossy(&name[..len.min(name.len())]);
+    let mut at = 0i64;
+    unsafe { SetFilePointerEx(file, 0, &mut at, FILE_CURRENT) };
+    let bytes = unsafe { std::slice::from_raw_parts(buffer, n as usize) };
+    let base = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+    super::findbytes::search("read", &base, (at as u64).saturating_sub(n as u64), bytes);
 }
 
 /// The host CRT reads large requests straight into the caller's buffer

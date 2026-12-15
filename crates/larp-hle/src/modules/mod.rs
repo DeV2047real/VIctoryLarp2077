@@ -15,6 +15,7 @@ pub mod display;
 pub mod dsp;
 pub mod dstorage;
 pub mod files;
+pub mod findbytes;
 pub mod gameinput;
 pub mod kernel;
 pub mod lifecycle;
