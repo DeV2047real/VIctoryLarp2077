@@ -288,6 +288,9 @@ unsafe fn capture_with(pid: u32, proc_h: usize, ev: usize, dsp: &mut Dsp) -> Res
     client.Start().map_err(|e| format!("Start: {e}"))?;
     let _ready = CaptureReady::new(&CAPTURE_READY); // cleared on errors, normal exit and panic
     let mut res = Ok(());
+    // above the game's busy threads: a late capture is a late block for the car's radio
+    windows_sys::Win32::System::Threading::SetThreadPriority(
+        windows_sys::Win32::System::Threading::GetCurrentThread(), windows_sys::Win32::System::Threading::THREAD_PRIORITY_HIGHEST);
     let mut mono: Vec<f32> = Vec::with_capacity(4096);
     let mut stereo: Vec<f32> = Vec::with_capacity(8192);
     while !STOP.load(Ordering::SeqCst) {
@@ -301,6 +304,8 @@ unsafe fn capture_with(pid: u32, proc_h: usize, ev: usize, dsp: &mut Dsp) -> Res
             mono.clear();
             let comp = crate::inject::capture_gain(); // 1, or 1/V_LOW while Spotify is lowered
             let now = now_s();
+            let silent = flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data.is_null();
+            crate::inject::note_source(silent, flags & (AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32) != 0);
             if flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data.is_null() {
                 mono.resize(frames as usize, 0.0);
                 crate::inject::push(None, frames as usize, now);
