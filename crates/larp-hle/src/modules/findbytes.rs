@@ -1,5 +1,6 @@
-//! Research: which file and offset a byte pattern is read from. `LARP_FIND_BYTES` holds hex patterns, comma-separated
-//! (e.g. `4a20294208a27864,392c1610`); every DirectStorage destination (decoded) and every `ReadFile` buffer (as read)
+//! Research: which file and offset a byte pattern is read from. `LARP_FIND_BYTES`, or the file
+//! `%LOCALAPPDATA%\larp\find-bytes.txt` (the launcher does not pass every variable on), holds hex patterns,
+//! comma-separated (e.g. `4a20294208a27864,392c1610`); every DirectStorage destination (decoded) and every `ReadFile` buffer (as read)
 //! is searched for them, and each hit goes to `%LOCALAPPDATA%\larp\find-bytes.log` with the file, the offset of the
 //! read, the size and the bytes around it (at most 40 hits a pattern). Unset, nothing is searched.
 use std::io::Write as _;
@@ -26,7 +27,14 @@ fn parse(list: &str) -> Vec<Vec<u8>> {
 fn finder() -> Option<&'static Finder> {
     static F: OnceLock<Option<Finder>> = OnceLock::new();
     F.get_or_init(|| {
-        let patterns = parse(&std::env::var("LARP_FIND_BYTES").ok()?);
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("USERPROFILE").map(|h| std::path::PathBuf::from(h).join("AppData").join("Local")))?;
+        let dir = local.join("larp");
+        let list = std::env::var("LARP_FIND_BYTES")
+            .ok()
+            .or_else(|| std::fs::read_to_string(dir.join("find-bytes.txt")).ok())?;
+        let patterns = parse(&list);
         if patterns.is_empty() {
             return None;
         }
@@ -34,7 +42,7 @@ fn finder() -> Option<&'static Finder> {
         for p in &patterns {
             first[p[0] as usize] = true;
         }
-        let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("larp").join("find-bytes.log");
+        let path = dir.join("find-bytes.log");
         let log = std::fs::File::create(&path).ok();
         tracing::info!(patterns = patterns.len(), log = %path.display(), "find-bytes: searching every read");
         Some(Finder { hits: patterns.iter().map(|_| AtomicU32::new(0)).collect(), patterns, first, log: Mutex::new(log) })
