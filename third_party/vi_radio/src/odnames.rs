@@ -179,39 +179,47 @@ fn describe(what: &str, p: usize) {
     }
 }
 
-/// Episode id -> (show key it should have, offset to change, new value, what it tests).
-const CHANGES: [(u32, u32, usize, u32, &str); 2] = [
-    (0x6478a208, 0x4229204a, 16, 0x94934b51, "A: Drunk Kings' episode gets the title of Vice City True Stories #047"),
-    (0x10162c39, 0xe7c61ca5, 8, 0x8ed8dc4e, "B: The Safe Trap's episode moves to Final Act"),
+/// Episode id, its show key, its title key, which of the two to change (true = title), the new value, what it tests.
+const CHANGES: [(u32, u32, u32, bool, u32, &str); 2] = [
+    (0x6478a208, 0x4229204a, 0x38485e07, true, 0x94934b51, "A: Drunk Kings' episode gets the title of Vice City True Stories #047"),
+    (0x10162c39, 0xe7c61ca5, 0xdc1b415b, false, 0x8ed8dc4e, "B: The Safe Trap's episode moves to Final Act"),
 ];
+
+/// Every copy of each {show, id, title} triple (any layout around it): change it. Returns how many changed.
+fn change_all(full: bool, round: u32) -> usize {
+    let ids: Vec<u32> = CHANGES.iter().map(|c| c.0).collect();
+    let found = if full { find_u32s(&ids, 400) } else { find_u32s_in(&ids, 400, 0x2_0000_0000, 0x3_0000_0000) };
+    let mut changed = 0;
+    for &(id, show, title, set_title, new, what) in &CHANGES {
+        let mut copies = 0;
+        for &a in found.get(&id).map(Vec::as_slice).unwrap_or(&[]) {
+            if rd32(a - 4) != Some(show) && !(rd32(a - 4) == Some(new) && !set_title) { continue; }
+            if rd32(a + 4) != Some(title) && !(rd32(a + 4) == Some(new) && set_title) { continue; }
+            copies += 1;
+            let at = if set_title { a + 4 } else { a - 4 };
+            if rd32(at) == Some(new) { continue; }
+            let (_, _, kind, prot) = region_of(at);
+            if prot & 0x04 == 0 { log(&format!("odexp: round {round}: {what}: copy {a:#x} not writable ({kind} {prot:#x})")); continue; }
+            unsafe { core::ptr::write_volatile(at as *mut u32, new); }
+            changed += 1;
+            log(&format!("odexp: round {round}: {what}: changed the copy at {a:#x} ({}):{}", region_text(a), hex_around(a, 0x20, 0x40)));
+        }
+        log(&format!("odexp: round {round}{}: {what}: {copies} copies", if full { " (all memory)" } else { "" }));
+    }
+    changed
+}
 
 pub fn experiment() {
     if !enabled() { return; }
     let t0 = std::time::Instant::now();
-    log("odexp: od_experiment = true: changing two ON DEMAND episode records (restart the game to undo)");
-    let ids: Vec<u32> = CHANGES.iter().map(|c| c.0).collect();
-    // the game's data may still be loading: try for about two minutes
-    let mut found = HashMap::new();
-    for _ in 0..6 {
-        found = find_u32s_in(&ids, 50, 0x2_0000_0000, 0x3_0000_0000);
-        if found.values().all(Vec::is_empty) { found = find_u32s(&ids, 50); }
-        if found.values().any(|v| v.iter().any(|&a| rd32(a + 8) == Some(1))) { break; }
-        std::thread::sleep(std::time::Duration::from_secs(20));
-    }
-    log(&format!("odexp: searched in {:.0} s", t0.elapsed().as_secs_f32()));
-    let mut described = HashSet::new();
-    for &(id, show, off, new, what) in &CHANGES {
-        let rec = found.get(&id).into_iter().flatten().map(|&a| a - 12)
-            .find(|&r| r % 8 == 0 && rd32(r + 8) == Some(show) && rd32(r + 20) == Some(1) && rq(r) > 0x1_0000_0000);
-        let Some(r) = rec else { log(&format!("odexp: {what}: record not found, nothing changed")); continue; };
-        let (base, _, kind, prot) = region_of(r);
-        if base == 0 || kind != "private" || prot & 0x04 == 0 { log(&format!("odexp: {what}: {r:#x} not writable ({kind} {prot:#x})")); continue; }
-        let before = rd32(r + off);
-        unsafe { core::ptr::write_volatile((r + off) as *mut u32, new); }
-        log(&format!("odexp: {what}: record {r:#x} +{off} {:#010x} -> {:#010x}", before.unwrap_or(0), rd32(r + off).unwrap_or(0)));
-        for (label, t) in [("record type", rq(r)), ("list type before the records", rq(r - 0x20))] {
-            if t > 0x1_0000_0000 && described.insert(t) { describe(label, t); }
-        }
+    log("odexp: od_experiment = true: changing every copy of two ON DEMAND episode records, again and again for 8 minutes (restart the game to undo)");
+    let mut round = 0;
+    for wait in [15u64, 30, 45, 60, 60, 90, 180] {
+        std::thread::sleep(std::time::Duration::from_secs(wait));
+        if crate::QUIT.load(std::sync::atomic::Ordering::SeqCst) { return; }
+        round += 1;
+        let n = change_all(round == 2 || round == 5, round);
+        log(&format!("odexp: round {round} at {:.0} s: {n} changed", t0.elapsed().as_secs_f32()));
     }
     log("odexp: done: open ON DEMAND and look at Drunk Kings' episode title, Final Act's episodes and The Safe Trap");
 }
