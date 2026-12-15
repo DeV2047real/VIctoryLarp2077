@@ -686,6 +686,14 @@ unsafe extern "system" fn apply_hook(
     result
 }
 
+/// `LARP_PAD_EFFECTS_LOG=1`: log each change of a trigger's effect (and of the R2 notch).
+#[cfg(windows)]
+fn effects_log() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| matches!(std::env::var("LARP_PAD_EFFECTS_LOG").as_deref().map(str::trim), Ok("1")));
+    *ON
+}
+
 /// Logs each effect kind and target the first time the title sends it.
 #[cfg(windows)]
 fn note_target(ty: i32, target: u32) {
@@ -769,7 +777,12 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
         };
         // A release is no effect: the pad loop sends the pad its release.
         let bytes = super::ps5_trigger::encode(effect);
-        *slot = if bytes[0] == 0x05 { [0; 11] } else { bytes };
+        let bytes = if bytes[0] == 0x05 { [0; 11] } else { bytes };
+        // [nvfix] As xmem's VICTORY_PAD_EFFECTS_LOG: each change of a trigger's effect.
+        if *slot != bytes && effects_log() {
+            tracing::info!(trigger = if target == 2 { "L2" } else { "R2" }, ?effect, "pad effect: trigger changed");
+        }
+        *slot = bytes;
     }
     // Always process lightbar events above, even with feedback muted.
     let mut hooked = HOOKED

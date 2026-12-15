@@ -6,6 +6,8 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **`LARP_PAD_EFFECTS_LOG=1` logs each change of a DualSense trigger's effect**, as the xmem runner's
+  `VICTORY_PAD_EFFECTS_LOG` does (it logged only the R2 notch before).
 * **The Spotify icon is drawn after Spotify's own logo** (its three waves as they are, not hand-drawn ones).
 * **Bluetooth station: steadier while driving.** Spotify runs above normal priority while the station plays (normal
   again when it stops), and the mod's capture of it runs above the game's busy threads. The mod's log now counts the
