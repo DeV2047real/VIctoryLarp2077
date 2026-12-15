@@ -748,7 +748,45 @@ fn menu_input(
             }
             larp_gpu::framewarp::record_stick(pad.right_x, pad.right_y);
         }
-        (pad, keys)
+        browser_input(pad, keys)
+    }
+}
+
+/// [nvfix] The phone's browser (`crate::browser`): while it is up the pad and the keys are its
+/// own, and the title gets its pause and map buttons, and Back where that closes the browser.
+fn browser_input(pad: PadState, keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
+    use crate::browser as web;
+    const BUTTONS: [(u32, u32); 11] = [
+        (UP, web::UP),
+        (DOWN, web::DOWN),
+        (LEFT, web::LEFT),
+        (RIGHT, web::RIGHT),
+        (A, web::CLICK),
+        (B, web::BACK),
+        (X, web::THIRD),
+        (Y, web::FOURTH),
+        (LEFT_SHOULDER, web::BEFORE),
+        (RIGHT_SHOULDER, web::AFTER),
+        (LEFT_STICK, web::SHIFT),
+    ];
+    // The arrows, Enter, Escape.
+    const KEYS: [(u8, u32); 6] =
+        [(0x26, web::UP), (0x28, web::DOWN), (0x25, web::LEFT), (0x27, web::RIGHT), (0x0D, web::CLICK), (0x1B, web::BACK)];
+    let mut held = KEYS.iter().filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk)).fold(0, |all, (_, b)| all | b);
+    held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, b)| all | b);
+    if pad.right_trigger > 0.5 {
+        held |= web::ENTER;
+    }
+    let sticks = [pad.left_x, pad.left_y, pad.right_x, pad.right_y];
+    match web::pad(held, sticks) {
+        web::Share::All => (pad, keys),
+        web::Share::Little { back } => {
+            let passed = MENU | VIEW | if back { B } else { 0 };
+            (
+                PadState { buttons: pad.buttons & passed, ..Default::default() },
+                keys.into_iter().filter(|k| back && k.virtual_key == 0x1B).collect(),
+            )
+        }
     }
 }
 
@@ -2911,6 +2949,13 @@ mod host {
         }
     }
 
+    /// [nvfix] A key for the host's browser, sound, media or programs (Browser Back to Launch App 2):
+    /// nothing of the title's. A program or a headset may leave one down for good (Play/Pause was
+    /// seen so), and it then counted as something held at every poll.
+    pub(super) fn host_key(vk: u8) -> bool {
+        (0xA6..=0xB7).contains(&vk)
+    }
+
     /// Keys held down while our process has focus, none without it.
     pub(super) fn keys() -> Vec<KeyState> {
         if !focused() {
@@ -2918,7 +2963,7 @@ mod host {
         }
         // Left/right modifier keys only, as devices report them; no mouse buttons (below 0x08).
         let held = (0x08..=0xFE_u8)
-            .filter(|vk| !(0x10..=0x12).contains(vk))
+            .filter(|vk| !(0x10..=0x12).contains(vk) && !host_key(*vk))
             // SAFETY: plain queries.
             .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0);
         key_states(held)
@@ -3128,6 +3173,14 @@ mod guide_tests {
         assert_eq!(as_xinput(A | B | UP | LEFT_SHOULDER | MENU | VIEW, false), 0x1000 | 0x2000 | 0x0001 | 0x0100 | 0x0010 | 0x0020);
         assert_eq!(as_xinput(0, true), 0x0400);
         assert_eq!(as_xinput(GUIDE | CREATE, false), 0, "the host's own buttons are not XInput's");
+    }
+
+    #[test]
+    fn the_hosts_media_keys_are_not_the_titles() {
+        // Play/Pause, volume up, Browser Back.
+        assert!([0xB3, 0xAF, 0xA6].into_iter().all(host::host_key));
+        // Right Alt, ";" and the letters are.
+        assert!(![0xA5, 0xBA, b'W', 0x1B].into_iter().any(host::host_key));
     }
 
     /// One test, in order: [`guide_tap`] keeps its state in statics. A tap is the menu's (at the

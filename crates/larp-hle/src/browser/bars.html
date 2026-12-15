@@ -1,0 +1,144 @@
+<!doctype html><meta charset="utf-8"><title>bars</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-user-select:none;cursor:none}
+:root{--ground:#262626;--raised:#3a3a3a;--line:#4a4a4a;--text:#fff;--soft:#b4b4b4;--pick:#ff8fb8}
+html,body{width:432px;height:768px;overflow:hidden;background:var(--ground);color:var(--text);font:500 15px "Segoe UI",Roboto,sans-serif}
+svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;display:block}
+button{font:inherit;color:inherit;background:none;border:0;display:flex;align-items:center;justify-content:center;outline:0}
+button:disabled{color:#6a6a6a}
+.k:hover:enabled,.k.on{box-shadow:inset 0 0 0 2px var(--pick)}
+#top{position:absolute;inset:0 0 auto;height:56px;display:flex;gap:4px;align-items:center;padding:0 6px 0 12px}
+#field{flex:1;min-width:0;height:38px;border-radius:19px;background:var(--raised);justify-content:flex-start;padding:0 14px;white-space:nowrap;overflow:hidden}
+#field span{overflow:hidden;text-overflow:ellipsis}
+#field.typing{box-shadow:inset 0 0 0 2px var(--pick);justify-content:flex-end}
+#field.typing.short{justify-content:flex-start}
+#field.typing span{overflow:visible;text-overflow:clip}
+#field.typing span::after{content:"";display:inline-block;width:2px;height:18px;background:var(--pick);margin-left:1px;vertical-align:-3px}
+#field.all span{background:#6d3f52}
+#field .soft{color:var(--soft)}
+#star{width:44px;height:44px;border-radius:22px}
+#star.is svg{fill:var(--pick);stroke:var(--pick)}
+#load{position:absolute;top:53px;left:0;height:3px;width:100%;background:var(--pick);display:none}
+#bottom{position:absolute;inset:auto 0 0;height:56px;display:flex}
+#bottom button{flex:1;margin:4px;border-radius:12px}
+#count{min-width:24px;height:24px;border:2px solid currentColor;border-radius:6px;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 3px}
+#sheet{position:absolute;inset:56px 0 56px;display:none;flex-direction:column;background:var(--ground);padding:10px 12px;gap:8px;overflow:hidden}
+#sheet h1{font-size:20px;font-weight:600;padding:4px 4px 6px}
+#list{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;min-height:0;padding:2px}
+#list .none{color:var(--soft);padding:24px 4px}
+.row{display:flex;gap:6px;flex:none}
+.row .k:first-child{flex:1;min-width:0;height:60px;border-radius:12px;background:var(--raised);flex-direction:column;align-items:flex-start;padding:0 14px}
+.row.is .k:first-child{background:#553646}
+.row .k:last-child{width:52px;height:60px;border-radius:12px;background:var(--raised)}
+.row b,.row i{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-style:normal}
+.row b{font-weight:600}.row i{font-size:12px;color:var(--soft)}
+#new{height:48px;border-radius:12px;background:var(--raised);gap:8px;flex:none}
+#keys{position:absolute;inset:auto 0 0;height:268px;background:#1c1c1c;display:none;flex-direction:column;gap:6px;padding:8px 6px;border-top:1px solid var(--line)}
+#keys div{flex:1;display:flex;gap:5px;justify-content:center}
+#keys button{flex:1;max-width:38px;border-radius:7px;background:var(--raised);font-size:19px}
+#keys button.w{max-width:58px;flex:1.5;background:#2c2c2c;font-size:15px}
+#keys button.s{max-width:none;flex:5;font-size:14px;color:var(--soft)}
+#keys button.held{background:#6d3f52}
+/* An app's page has the whole screen: of all this only the keyboard, and the line until it is there. */
+.bare{--ground:#121212;--pick:#1ed760}
+.bare #top,.bare #bottom{display:none}
+.bare #load{top:0}
+.bare #keys button.held{background:#14582e}
+</style>
+<div id="top"><button id="field" class="k"><span></span></button><button id="star" class="k"><svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.300-4.100 5.900-.8z"/></svg></button></div>
+<div id="load"></div>
+<div id="bottom">
+<button id="back" class="k"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+<button id="forward" class="k"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+<button id="home" class="k"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg></button>
+<button id="marks" class="k"><svg viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4.500-6 4.500z"/></svg></button>
+<button id="tabs" class="k"><span id="count">1</span></button></div>
+<div id="sheet"><h1></h1><div id="list"></div><button id="new" class="k"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span></span></button></div>
+<div id="keys"></div>
+<script>
+"use strict";
+// The bars, the keyboard and the lists. What is done goes to the runner as "word<tab>argument";
+// what the pages do comes back through ui. Page titles and addresses are only ever put in as text.
+const $=id=>document.getElementById(id);
+const say=(word,...rest)=>larp([word,...rest].join("\t"));
+const W=/*WORDS*/{};
+let now={tabs:[],active:"",back:false,forward:false,loading:false},marks=[],open="",typed="",all=false,page="",shift=0,set=0,bare=false;
+const BAR=56,KEYS=268,FULL=768;
+const active=()=>now.tabs.find(t=>t[0]===now.active)||["","",""];
+const host=u=>{try{const x=new URL(u);return x.protocol.startsWith("http")?x.host.replace(/^www\./,""):""}catch{return ""}};
+
+function field(){const f=$("field"),s=f.firstChild,edit=open==="keys"&&!page;
+ f.classList.toggle("typing",edit);f.classList.toggle("all",edit&&all&&typed!=="");
+ s.textContent=edit?typed:host(active()[2])||W.search;s.className=!edit&&!host(active()[2])?"soft":"";
+ f.classList.toggle("short",s.offsetWidth<f.clientWidth-30)}
+function draw(){field();const u=active()[2];
+ $("star").classList.toggle("is",marks.some(m=>m[1]===u));$("star").disabled=!host(u);
+ $("back").disabled=!now.back;$("forward").disabled=!now.forward;$("count").textContent=now.tabs.length||1;
+ $("load").style.display=now.loading?"block":"none";
+ if(open==="tabs"||open==="marks")sheet()}
+function sheet(){const tabs=open==="tabs",list=$("list"),at=[...document.querySelectorAll("#sheet .k")].findIndex(k=>k.classList.contains("on"));
+ $("sheet").firstChild.textContent=tabs?W.tabs:W.bookmarks;$("new").style.display=tabs?"flex":"none";$("new").lastChild.textContent=W.new_tab;
+ list.textContent="";$("new").classList.remove("on");
+ const rows=tabs?now.tabs.map(t=>[t[1]||host(t[2])||W.new_tab,host(t[2]),()=>{say("tab",t[0]);show("")},()=>say("close",t[0]),t[0]===now.active])
+  :marks.map((m,i)=>[m[0]||host(m[1]),host(m[1]),()=>{say("go",m[1]);show("")},()=>{marks.splice(i,1);keep();draw()},false]);
+ for(const [title,sub,pick,drop,is] of rows){const r=document.createElement("div");r.className="row"+(is?" is":"");
+  const a=document.createElement("button"),x=document.createElement("button"),b=document.createElement("b"),i=document.createElement("i");
+  a.className=x.className="k";b.textContent=title;i.textContent=sub;a.append(b,i);x.innerHTML='<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  a.onclick=pick;x.onclick=drop;r.append(a,x);list.append(r)}
+ if(!rows.length){const n=document.createElement("div");n.className="none";n.textContent=W.no_bookmarks;list.append(n)}
+ if(at>=0){const k=shownKeys($("sheet"));k[Math.min(at,k.length-1)]?.classList.add("on")}}
+const shownKeys=box=>[...box.querySelectorAll(".k")].filter(e=>e.offsetParent);
+function keep(){say("keep",JSON.stringify(marks))}
+
+const ROWS=[["1234567890","qwertyuiop","asdfghjkl","zxcvbnm"],["1234567890","@#$%&*-+=/","()[]{}<>\\|","!?\"':;_~"]];
+const UP='<svg viewBox="0 0 24 24"><path d="M12 5l7 8h-4v6H9v-6H5z"/></svg>',DEL='<svg viewBox="0 0 24 24"><path d="M9 6h11v12H9l-6-6zM12 10l4 4M16 10l-4 4"/></svg>',
+ GO='<svg viewBox="0 0 24 24"><path d="M19 6v7H6M10 9l-4 4 4 4"/></svg>',DOWN='<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>';
+function keys(){const box=$("keys"),at=[...box.querySelectorAll(".k")].findIndex(k=>k.classList.contains("on"));box.textContent="";
+ const key=(row,face,cls,act,icon)=>{const b=document.createElement("button");b.className="k "+cls;if(icon)b.innerHTML=face;else b.textContent=face;b.onclick=act;row.append(b)};
+ ROWS[set].forEach((r,n)=>{const row=document.createElement("div");
+  if(n===3)key(row,UP,"w"+(shift?" held":""),()=>ui.shift(),true);
+  for(const c of r){const t=shift&&!set?c.toUpperCase():c;key(row,t,"",()=>type(t))}
+  if(n===3)key(row,DEL,"w",erase,true);box.append(row)});
+ const row=document.createElement("div");
+ key(row,set?"abc":"#+=","w",()=>{set=1-set;keys()});key(row,".","",()=>type("."));key(row,W.space,"s",()=>type(" "));key(row,".com","w",()=>type(".com"));
+ key(row,DOWN,"w",()=>show(""),true);key(row,GO,"w",enter,true);box.append(row);
+ const k=[...box.querySelectorAll(".k")];if(at>=0)(k[at]||k[0]).classList.add("on")}
+function type(t){if(page)say("type",t);else{typed=all?t:typed+t;all=false;field()}if(shift===1){shift=0;keys()}}
+function erase(){if(page)say("key","Backspace");else{typed=all?"":typed.slice(0,-1);all=false;field()}}
+function enter(){if(page){say("key","Enter");return}
+ const t=typed.trim();show("");if(!t)return;
+ const url=/^https?:\/\//i.test(t)?t:/^[^\s\/]+\.[a-z0-9-]{2,}([:\/?#]\S*)?$/i.test(t)?"https://"+t:W.find+encodeURIComponent(t);
+ say("go",url)}
+
+function show(what,inPage){open=what;page=what==="keys"&&inPage?"page":"";
+ for(const k of document.querySelectorAll(".k.on"))k.classList.remove("on");
+ const list=what==="tabs"||what==="marks";
+ $("sheet").style.display=list?"flex":"none";$("keys").style.display=what==="keys"?"flex":"none";
+ if(what==="keys"){shift=set=0;typed=inPage?"":host(active()[2])?active()[2]:"";all=true;keys();$("keys").querySelectorAll(".k")[15]?.classList.add("on")}
+ draw();
+ if(list)shownKeys($("sheet"))[0]?.classList.add("on");
+ say("view",list||bare?0:BAR,list?0:what==="keys"?FULL-KEYS:bare?FULL:FULL-BAR,what||"-")}
+$("field").onclick=()=>show(open==="keys"&&!page?"":"keys");
+$("star").onclick=()=>{const [,title,u]=active(),i=marks.findIndex(m=>m[1]===u);i<0?marks.unshift([title,u]):marks.splice(i,1);keep();draw()};
+$("back").onclick=()=>{show("");say("back")};$("forward").onclick=()=>{show("");say("forward")};$("home").onclick=()=>{show("");say("home")};
+$("marks").onclick=()=>show(open==="marks"?"":"marks");$("tabs").onclick=()=>show(open==="tabs"?"":"tabs");$("new").onclick=()=>{say("new");show("")};
+
+const ui={
+ bare(on){bare=on;document.documentElement.classList.toggle("bare",on);show("")},
+ state(s){const other=s.active!==now.active;now=s;if(other&&page)show("");draw()},
+ marks(m){if(Array.isArray(m))marks=m.filter(x=>Array.isArray(x)&&typeof x[0]==="string"&&typeof x[1]==="string"&&host(x[1]));draw()},
+ address(){show("keys")},
+ page(editable){if(editable&&open!=="keys")show("keys",true);else if(!editable&&page)show("")},
+ hide(){show("")},type,erase,enter,
+ shift(){shift=(shift+1)%3;keys()},
+ // The pad's cross: to the nearest key or row that way.
+ move(dx,dy){const k=shownKeys(open==="keys"?$("keys"):$("sheet"));if(!k.length)return;
+  const from=k.find(e=>e.classList.contains("on"));if(!from){k[0].classList.add("on");return}
+  const c=e=>{const r=e.getBoundingClientRect();return[(r.left+r.right)/2,(r.top+r.bottom)/2,r]},[x,y,f]=c(from);let best,least=1e9;
+  for(const e of k){if(e===from)continue;const [a,b,r]=c(e);
+   const along=dx?(a-x)*dx:(b-y)*dy,off=dx?Math.abs(b-y):Math.max(0,r.left-x,x-r.right)+Math.abs(a-x)*.05;
+   if(along<4||(dx&&off>f.height*.6))continue;const d=along+off*3;if(d<least){least=d;best=e}}
+  if(best){from.classList.remove("on");best.classList.add("on");best.scrollIntoView({block:"nearest"})}},
+ press(){document.querySelector((open==="keys"?"#keys":"#sheet")+" .k.on")?.click()}};
+show("");say("ready");
+</script>

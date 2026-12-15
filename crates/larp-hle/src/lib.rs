@@ -19,6 +19,8 @@ pub mod mouselook;
 pub mod native_actions;
 pub mod pauselayout;
 pub mod pausemenu;
+pub mod phonelayout;
+pub mod browser;
 pub mod population;
 mod registry;
 pub mod rainrange;
@@ -56,6 +58,8 @@ pub use larp_gpu::descriptor::view_slot_freed;
 pub use larp_gpu::descriptor::view_slot_freeing;
 pub use larp_gpu::heapfeed;
 pub use larp_gpu::mips;
+pub use larp_gpu::pictures;
+pub use larp_gpu::live;
 pub use larp_gpu::slotfree;
 #[cfg(feature = "diagnostics")]
 pub use larp_gpu::tableslots;
