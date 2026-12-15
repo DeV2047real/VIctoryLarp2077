@@ -17,6 +17,7 @@ fn fixture(aliases: usize, loaded: bool) -> (Mips, Arc<Hosted>, Vec<u64>) {
         let range = Range {
             kind: Kind::Whole,
             texinfo: 0,
+            name: 0,
             class: 0,
             desc: key,
             first: 0,

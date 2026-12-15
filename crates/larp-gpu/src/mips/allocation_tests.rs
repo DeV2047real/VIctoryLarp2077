@@ -14,6 +14,7 @@ fn texture_2d() -> Record {
         range: Range {
             kind: Kind::InPlace,
             texinfo: 0,
+            name: 0,
             class: 0,
             desc: key,
             first: BASE.first,

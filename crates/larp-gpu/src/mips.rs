@@ -305,6 +305,9 @@ pub struct Range {
     pub kind: Kind,
     /// The title's texinfo (its address: a name for the diagnostics).
     pub texinfo: usize,
+    /// The texinfo's name hash (0: none known), for a picture of the player's in its place
+    /// (`crate::pictures`).
+    pub name: u64,
     /// The class's key (the class table entry's first qword).
     pub class: u64,
     /// The console description of the class's full texture, as the title's
@@ -682,13 +685,16 @@ pub(crate) enum Op {
     /// this go ahead of the submission whose drain has it, and the slots
     /// showing the handle are made again after them.
     Shows { handle: u64, hosted: Arc<Hosted> },
+    /// The slots showing the handle are made again after what was queued
+    /// before this (`crate::live`: its texture or the runner's picture).
+    Again { handle: u64 },
 }
 // SAFETY: D3D12 resources are free-threaded.
 unsafe impl Send for Op {}
 
 static OPS: Mutex<Vec<Op>> = Mutex::new(Vec::new());
 
-fn queue(ops: impl IntoIterator<Item = Op>) {
+pub(crate) fn queue(ops: impl IntoIterator<Item = Op>) {
     OPS.lock().unwrap_or_else(|e| e.into_inner()).extend(ops);
 }
 
@@ -1225,7 +1231,16 @@ pub fn landed(into: Destination, ok: bool) {
     // The buffer, once all its bytes have landed, with what its change
     // needs for the detiling (or, a read for the check, the found texture).
     enum Work {
-        Change { id: u64, shape: Arc<Shape>, hosted: Arc<Hosted>, new: (u32, u32), cpu: bool, image: Image, origin: (Kind, bool) },
+        Change {
+            id: u64,
+            shape: Arc<Shape>,
+            hosted: Arc<Hosted>,
+            new: (u32, u32),
+            cpu: bool,
+            image: Image,
+            origin: (Kind, bool),
+            picture: Option<Arc<crate::pictures::Picture>>,
+        },
         Check(Box<Check>, Image),
     }
     type Image = Option<(Option<larp_formats::texture::Layout>, u32)>;
@@ -1291,7 +1306,8 @@ pub fn landed(into: Destination, ok: bool) {
         if let (Some(shape), Some(hosted), false) = (c.shape.clone(), c.hosted.clone(), b.failed) {
             let image = (r.range.shifted && c.first > 0).then(|| (shifted_layout(&r.key, c.first), c.first));
             let new = read_levels(r, c, &shape, b.offset, b.memory.len);
-            return Some((b, Work::Change { id, shape, hosted, new, cpu, image, origin }));
+            let picture = crate::pictures::of(r.range.name);
+            return Some((b, Work::Change { id, shape, hosted, new, cpu, image, origin, picture }));
         }
         // (Nothing to detile: the change goes on without it.)
         r.changes[pos].open -= 1;
@@ -1324,9 +1340,15 @@ pub fn landed(into: Destination, ok: bool) {
             compare(&check, handle, &d.hashes);
             return;
         }
-        Work::Change { id, shape, hosted, new, cpu, image, origin } => {
+        Work::Change { id, shape, hosted, new, cpu, image, origin, picture } => {
             let image = shifted_image(image);
-            let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check(), true);
+            // [nvfix] A picture of the player's in its place is painted into the upload: detiled here.
+            let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check(), picture.is_none());
+            if let (Some(p), Some(Op::Upload { copies, .. })) = (&picture, &d.upload) {
+                // SAFETY: the upload memory of this detiling, not queued yet; the footprints' offsets
+                // are from its base.
+                unsafe { p.paint(d.base.cast_mut(), copies.iter().map(|(_, f)| f)) };
+            }
             if d.upload.is_some() || !d.gpu.is_empty() {
                 made_ahead(&hosted);
             }
@@ -1403,6 +1425,7 @@ pub(crate) fn prepare_burst(ops: &[Op]) {
             }
             Op::GpuUpload { into, .. } | Op::Upload { into, .. } => note(into),
             Op::Shows { hosted, .. } => note(hosted),
+            Op::Again { .. } => {}
         }
     }
     if pending.len() < MIN_BATCH {
@@ -1645,7 +1668,7 @@ fn subresource(shape: &Shape, hosted: &Hosted, level: u32, slice: u32) -> Option
 
 /// The footprint of subresource `sub` of a texture of description `d`, its
 /// rows, the bytes of a row with no padding, and its bytes.
-fn footprint(d: &D3D12_RESOURCE_DESC, sub: u32) -> Option<(D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64, u64)> {
+pub(crate) fn footprint(d: &D3D12_RESOURCE_DESC, sub: u32) -> Option<(D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64, u64)> {
     let host = crate::host::host()?;
     let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
     let (mut rows, mut row_bytes, mut bytes) = (0u32, 0u64, 0u64);
@@ -2142,6 +2165,7 @@ fn complete(
 /// sent them (`crate::texevents::handle_shows`, `handles_sent`): that drain
 /// finds it waiting, as the registry has it before the ops are queued.
 fn exchange(handle: u64, r: &Record, first: u32, shape: Arc<Shape>, hosted: Arc<Hosted>, mut ops: Vec<Op>) {
+    crate::live::shown(r.range.name, handle, &hosted);
     ops.push(Op::Shows { handle, hosted: hosted.clone() });
     add(EXCHANGED, 1);
     let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
@@ -2829,6 +2853,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
     let range = Range {
         kind: Kind::Whole,
         texinfo: l.texture,
+        name: 0,
         class: 0,
         desc: l.desc,
         first: 0,

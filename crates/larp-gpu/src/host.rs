@@ -8901,6 +8901,7 @@ impl Host {
         let mut seen: Vec<Seen> = Vec::new();
         let mut seen_idx: FastMap<usize, usize> = FastMap::default();
         let mut shows = Vec::new();
+        let mut again = Vec::new();
         let mut buffers = Vec::new();
         let mut gpu_holds = Vec::new();
         // Pre-resolve every op's texture index once in O(1) so wave-batched
@@ -8939,6 +8940,7 @@ impl Host {
                     let _ = find(&mut seen, &mut seen_idx, hosted);
                     shows.push((*handle, hosted.clone()));
                 }
+                Op::Again { handle } => again.push(*handle),
             }
         }
         // SAFETY: the list's last submission finished; live textures and
@@ -9123,6 +9125,12 @@ impl Host {
         drop(seen);
         drop(ops);
         drop(shows);
+        // [nvfix] The runner's live picture (`crate::live`): views of these handles changed.
+        for &handle in &again {
+            crate::texevents::view_changed(handle);
+        }
+        let mut handles = handles;
+        handles.extend(again);
         let slots = crate::texevents::slots_showing_batch(&handles);
         crate::mips::remade(slots.len() as u64);
         for slot in slots {

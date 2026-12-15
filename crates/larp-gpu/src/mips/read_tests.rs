@@ -25,6 +25,7 @@ fn open_volume() -> u64 {
         range: Range {
             kind: Kind::InPlace,
             texinfo: 0,
+            name: 0,
             class: 0,
             desc: key,
             first: 0,

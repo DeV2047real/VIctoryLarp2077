@@ -14,6 +14,7 @@ mod inspect;
 mod mips;
 mod mods;
 mod nvprofile;
+mod padpicture;
 mod pieces;
 mod play;
 mod run;

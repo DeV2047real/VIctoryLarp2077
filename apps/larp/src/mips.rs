@@ -533,6 +533,7 @@ fn hand_out(t: &At, kind: Kind, texinfo: usize, class: Class, first: u32, size: 
     let range = Range {
         kind,
         texinfo,
+        name: hash,
         // SAFETY: the class entry's first qword.
         class: unsafe { get(class.0) },
         desc: std::array::from_fn(|i| desc.get32(4 * i)),

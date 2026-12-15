@@ -10,6 +10,8 @@
 //!   `pauselayout`'s keys) are answered here ([`text`]).
 //! - A focus gained by a widget ([`message`]) whose text below is labelled with one of ours says
 //!   that row is picked; a focus lost by it, that none is.
+//! - The phone's apps of ours (`crate::phonelayout`) are told apart the same way: the focus on
+//!   one's screen opens it, the focus lost closes it (`crate::browser::focus`).
 //! - The A press while one of ours is picked ([`routing`]) opens the settings menu or closes
 //!   the game, and is not given to the title (our rows have no flow link of their own).
 //!
@@ -59,14 +61,19 @@ pub struct Addresses {
 }
 
 static AT: OnceLock<Addresses> = OnceLock::new();
-/// The widget of ours picked, and which: 0 none, 1 Options, 2 Exit Game.
+/// The text on the browser's screen, and on Spotify's.
+const BROWSER: u32 = joaat(crate::phonelayout::BROWSER.opening_key);
+const SPOTIFY: u32 = joaat(crate::phonelayout::SPOTIFY.opening_key);
+
+/// The widget of ours picked, and which: 0 none, 1 Options, 2 Exit Game, 3 the browser's screen,
+/// 4 Spotify's.
 static FOCUSED_WIDGET: AtomicUsize = AtomicUsize::new(0);
 static FOCUSED: AtomicU8 = AtomicU8::new(0);
 
 /// The hooks are in: the layout gets our rows from now.
 pub fn install(at: Addresses) {
     let _ = AT.set(at);
-    tracing::info!("pause menu: Options and Exit Game rows on");
+    tracing::info!("pause menu: Runner Options and Exit Game rows on");
 }
 
 /// Whether our rows' text, focus and press are handled (the layout gets them only then).
@@ -117,9 +124,19 @@ extern "system" fn entry_other(_: *const TextEntry, _: i32, _: *mut u8) -> bool 
 }
 
 static ENTRY_VTABLE: OnceLock<[usize; 6]> = OnceLock::new();
-static ENTRIES: OnceLock<[TextEntry; 2]> = OnceLock::new();
+static ENTRIES: OnceLock<[TextEntry; TEXTS.len()]> = OnceLock::new();
 
-fn entries() -> &'static [TextEntry; 2] {
+/// Our texts in the title's screens: their label, and their key in our catalogs.
+const TEXTS: [(u32, &str); 6] = [
+    (OPTIONS, "pause.options"),
+    (EXIT, "pause.exit_game"),
+    (joaat(crate::phonelayout::BROWSER.name_key), "phone.browser"),
+    (BROWSER, "phone.opening"),
+    (joaat(crate::phonelayout::SPOTIFY.name_key), "phone.spotify"),
+    (SPOTIFY, "phone.opening_spotify"),
+];
+
+fn entries() -> &'static [TextEntry; TEXTS.len()] {
     ENTRIES.get_or_init(|| {
         let other = entry_other as *const () as usize;
         let vtable = ENTRY_VTABLE.get_or_init(|| [other, entry_get as *const () as usize, other, other, other, other]);
@@ -127,20 +144,13 @@ fn entries() -> &'static [TextEntry; 2] {
             let text = std::ffi::CString::new(larp_core::i18n::text(key)).unwrap_or_default();
             Box::leak(text.into_boxed_c_str()).as_ptr().cast::<u8>()
         };
-        [
-            TextEntry { vtable, text: leak("pause.options") },
-            TextEntry { vtable, text: leak("pause.exit_game") },
-        ]
+        TEXTS.map(|(_, key)| TextEntry { vtable, text: leak(key) })
     })
 }
 
 /// The title looks up text label `hash`: ours, or `None` for the title's own.
 pub fn text(hash: u32) -> Option<*const c_void> {
-    let slot = match hash {
-        OPTIONS => 0,
-        EXIT => 1,
-        _ => return None,
-    };
+    let slot = TEXTS.iter().position(|t| t.0 == hash)?;
     if !on() {
         return None;
     }
@@ -158,31 +168,62 @@ fn children(node: usize) -> Option<Vec<usize>> {
     (0..count as usize).map(|i| read::<usize>(array + i * size_of::<usize>())).collect()
 }
 
-/// Which of our labels the text widgets under `node` carry: 1 Options, 2 Exit Game, 0 neither
-/// (or both, as a list holding both rows would).
+/// Which of our labels the text widgets under `node` carry: 1 Options, 2 Exit Game, 3 the
+/// browser's screen, 4 Spotify's, 0 none (or several, as a list holding both rows would).
 fn ours_below(at: &Addresses, node: usize) -> u8 {
-    fn visit(at: &Addresses, node: usize, depth: usize, found: &mut [bool; 2]) {
+    fn visit(at: &Addresses, node: usize, depth: usize, found: &mut [bool; 4], texts: &mut usize) {
         if node == 0 || depth > LABEL_DEPTH {
             return;
         }
         if read::<usize>(node).is_some_and(|v| at.text_vtables.contains(&v)) {
+            *texts += 1;
             match read::<u32>(node + TEXT_LABEL) {
                 Some(OPTIONS) => found[0] = true,
                 Some(EXIT) => found[1] = true,
+                Some(BROWSER) => found[2] = true,
+                Some(SPOTIFY) => found[3] = true,
                 _ => {}
             }
         }
         for c in children(node).unwrap_or_default() {
-            visit(at, c, depth + 1, found);
+            visit(at, c, depth + 1, found, texts);
         }
     }
-    let mut found = [false; 2];
-    visit(at, node, 0, &mut found);
+    let (mut found, mut texts) = ([false; 4], 0);
+    visit(at, node, 0, &mut found, &mut texts);
     match found {
-        [true, false] => 1,
-        [false, true] => 2,
+        [true, false, false, false] => 1,
+        [false, true, false, false] => 2,
+        // (The only text there: the whole phone screen holds it too, open or not.)
+        [false, false, true, false] if texts == 1 => 3,
+        [false, false, false, true] if texts == 1 => 4,
         _ => 0,
     }
+}
+
+/// Which of ours is picked, or 0, with the widget it is.
+fn picked(widget: usize, row: u8) {
+    FOCUSED_WIDGET.store(widget, Ordering::Release);
+    if app(FOCUSED.swap(row, Ordering::AcqRel)) != app(row) {
+        crate::browser::focus(app(row));
+    }
+}
+
+/// The app whose screen is `row`.
+fn app(row: u8) -> Option<crate::browser::App> {
+    match row {
+        3 => Some(crate::browser::App::Web),
+        4 => Some(crate::browser::App::Spotify),
+        _ => None,
+    }
+}
+
+/// The app whose screen is still the one picked, by its widget as it is now: one taken down
+/// without its focus lost is not.
+pub fn app_there() -> Option<crate::browser::App> {
+    let row = FOCUSED.load(Ordering::Acquire);
+    let there = AT.get().is_some_and(|at| ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) == row);
+    app(row).filter(|_| there)
 }
 
 /// A message to `widget`: a focus gained by one of our rows picks it; a focus lost by the one
@@ -198,8 +239,8 @@ pub unsafe fn message(widget: usize, message: usize) {
     // SAFETY: the caller's message.
     let vtable = unsafe { (message as *const usize).read_unaligned() };
     if vtable == at.focus_lost {
-        if FOCUSED_WIDGET.compare_exchange(widget, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
-            FOCUSED.store(0, Ordering::Release);
+        if FOCUSED_WIDGET.load(Ordering::Acquire) == widget {
+            picked(0, 0);
         }
         return;
     }
@@ -210,14 +251,12 @@ pub unsafe fn message(widget: usize, message: usize) {
     if row != 0 {
         static SEEN: AtomicUsize = AtomicUsize::new(0);
         if SEEN.fetch_add(1, Ordering::Relaxed) < 4 {
-            tracing::info!(row, "pause menu: a row of ours has the focus");
+            tracing::info!(row, "pause menu: a row of ours (3: the phone's browser, 4: its Spotify) has the focus");
         }
-        FOCUSED_WIDGET.store(widget, Ordering::Release);
-        FOCUSED.store(row, Ordering::Release);
+        picked(widget, row);
     } else if FOCUSED.load(Ordering::Acquire) != 0 && ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) == 0 {
         // Ours was taken down without its focus lost (the menu closed): nothing is picked.
-        FOCUSED_WIDGET.store(0, Ordering::Release);
-        FOCUSED.store(0, Ordering::Release);
+        picked(0, 0);
     }
 }
 
@@ -236,7 +275,7 @@ pub unsafe fn routing(event: usize) -> bool {
     }
     let row = FOCUSED.load(Ordering::Acquire);
     // The row picked must still be ours (its widget not reused for another since).
-    if row == 0 || ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) != row {
+    if !matches!(row, 1 | 2) || ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) != row {
         return false;
     }
     if row == 2 {
@@ -247,7 +286,7 @@ pub unsafe fn routing(event: usize) -> bool {
             std::thread::spawn(crate::modules::lifecycle::exit_game);
         }
     } else {
-        tracing::info!("pause menu: Options pressed");
+        tracing::info!("pause menu: Runner Options pressed");
         crate::settings::open_from_pause(false);
     }
     true

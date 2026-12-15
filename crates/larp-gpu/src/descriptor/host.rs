@@ -4540,6 +4540,16 @@ fn make_event_found(
         return None;
     };
     let mut desc = srv_desc(&words);
+    // [nvfix] The runner's live picture, where the title's texture is the one it borrows.
+    if let Some((texture, desc)) = crate::live::instead(&hosted, &desc) {
+        #[cfg(feature = "diagnostics")]
+        crate::nullviews::made(0);
+        // SAFETY: a live texture and a slot of our heap.
+        unsafe { host.device.CreateShaderResourceView(&texture, Some(&desc), at) };
+        crate::shows::wrote(at, Some(&texture), "as the runner's live picture");
+        let shape = srv_desc_shape(Some(&desc), Some(&texture));
+        return Some((Some(texture), hosted, shape));
+    }
     // SAFETY: the hosted texture stays live through descriptor construction.
     let shape = unsafe { texture.GetDesc() };
     if !fits(&shape, Some(&mut desc.Format), false, &[]) || !in_texture_desc(&shape, &view_words(&desc), 4, false) {

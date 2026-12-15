@@ -209,6 +209,9 @@ pub fn run(
                     } else {
                         None
                     };
+                    if at_start == Some(Style::PlayStation) {
+                        crate::padpicture::show();
+                    }
                     let pick: larp_game::prompts::hook::Pick = Box::new(move || {
                         use larp_hle::modules::gameinput::LastInput;
                         match larp_hle::modules::gameinput::last_input() {
@@ -236,6 +239,9 @@ pub fn run(
                         Style::PlayStation => "PlayStation symbols",
                         Style::KeyCaps => "Keyboard key caps",
                     };
+                    if style == Style::PlayStation {
+                        crate::padpicture::show();
+                    }
                     let pick: larp_game::prompts::hook::Pick = Box::new(move || Some(style));
                     // SAFETY: image is mapped and no title threads run yet.
                     match unsafe {

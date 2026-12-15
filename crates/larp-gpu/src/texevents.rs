@@ -710,6 +710,54 @@ impl Hosted {
         Some(Arc::new(hosted))
     }
 
+    /// [nvfix] A texture of the runner's own (`crate::live`), of one level, made at once and
+    /// filled by the mip handles' uploads (`Host::mips_send`). `None`: no memory for it.
+    pub(crate) fn plain(width: u32, height: u32, format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) -> Option<Arc<Hosted>> {
+        let host = crate::host::host()?;
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(width),
+            Height: height,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: format,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+        let mut texture: Option<ID3D12Resource> = None;
+        // SAFETY: plain creation of a texture, in the state a texture no drain has sent is in.
+        let bytes = unsafe {
+            host.device
+                .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut texture)
+                .ok()?;
+            host.device.GetResourceAllocationInfo(0, &[desc]).SizeInBytes
+        };
+        let texture = texture?;
+        ALIVE[0].fetch_add(1, Relaxed);
+        ALIVE[1].fetch_add(bytes, Relaxed);
+        let sized = &ALIVE_BY[size_class(bytes)];
+        sized[0].fetch_add(1, Relaxed);
+        sized[1].fetch_add(bytes, Relaxed);
+        MADE[MIP_HANDLE].fetch_add(1, Relaxed);
+        Some(Arc::new(Hosted {
+            desc,
+            title: [0; 14],
+            made: OnceLock::from(Some((texture, bytes))),
+            kind: MIP_HANDLE,
+            ready: AtomicBool::new(false),
+            sent: AtomicU64::new(0),
+            queued: Default::default(),
+            left: AtomicBool::new(false),
+            entries: Default::default(),
+            early: Early::new(),
+            early_state: Default::default(),
+            rest: SHADER_READ,
+            heap: AtomicU64::new(0),
+            present: std::sync::atomic::AtomicU32::new(NEVER_READ),
+        }))
+    }
+
     /// The state each drain leaves it in ([`Hosted::rest`]).
     pub(crate) fn rest(&self) -> D3D12_RESOURCE_STATES {
         self.rest
@@ -3191,6 +3239,12 @@ fn handle_sent_in(r: &mut Registry, handle: u64, hosted: &Arc<Hosted>) -> bool {
     std::mem::replace(shown, entry).hosted.leave();
     add(HANDLE_SENT, 1);
     true
+}
+
+/// [nvfix] What a view of the mip handle `handle` shows has changed with its texture the same
+/// (`crate::live`): a staged view of it is made again at its next use.
+pub(crate) fn view_changed(handle: u64) {
+    told(handle);
 }
 
 /// Collects every distinct title slot showing a texture at any of `addresses`,
