@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::Win32::System::Memory::{VirtualAlloc, VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_PRIVATE, MEM_RESERVE,
     PAGE_GUARD, PAGE_NOACCESS, PAGE_READWRITE};
 
+/// [VIctoryLarp2077] The station's name on the wheel (upstream: "Spotify"). What it plays is the Spotify app's, whose own
+/// app is on the phone (the runner's `phonelayout.rs`), as a car plays a phone's music over Bluetooth.
+pub const NAME: &str = "Bluetooth";
 pub const RC_HASH: u32 = 0xF60CF1EA;   // joaat("vip_radio_custom")
 pub const TEMPLATE: u32 = 0xa7e557a1;  // VCRR
 pub const NAME_DONOR: u32 = 0xFD094486; // UI table row we repurpose (off-wheel station here)
@@ -127,7 +130,7 @@ unsafe fn text_at_known(key: u32) -> Option<usize> {
         let obj = rq(KNOWN_ENTRY + 8);
         if obj > 0x10000 && readable_q(obj) { let sp = rq(obj + 8); if sp > 0x10000 && readable_q(sp) {
             let s = std::slice::from_raw_parts(sp as *const u8, 10);
-            if s.starts_with(b"The Vault") || s.starts_with(b"Spotify") { return Some(obj); }
+            if s.starts_with(b"The Vault") || s.starts_with(NAME.as_bytes()) { return Some(obj); }
         } }
     }
     None
@@ -154,7 +157,7 @@ unsafe fn find_text_scan(key: u32) -> Option<usize> {
                         let sp = rq(obj + 8);
                         if sp > 0x10000 && readable(sp) {
                             let s = std::slice::from_raw_parts(sp as *const u8, 10);
-                            if s == b"The Vault\0" || s.starts_with(b"Spotify") { return Some(obj); }
+                            if s == b"The Vault\0" || s.starts_with(NAME.as_bytes()) { return Some(obj); }
                         }
                     }
                 }

@@ -78,6 +78,16 @@ static COMP: AtomicU32 = AtomicU32::new(0x3f80_0000);
 static HOLD_UNTIL: AtomicU64 = AtomicU64::new(0);
 /// Output gain (f32 bits), vi_inject_gain.
 static GAIN: AtomicU32 = AtomicU32::new(0x3f80_0000);
+/// [VIctoryLarp2077] How much louder than the game's stations ours plays (dB, f32 bits; vi_radio.toml `louder_db`).
+static LOUDER_DB: AtomicU32 = AtomicU32::new(0);
+pub const LOUDER_DB_DEFAULT: f32 = 4.0;
+pub const LOUDER_DB_MAX: f32 = 12.0;
+/// The limiter's gain at the end of the last block (f32 bits): see limit().
+static LIMIT: AtomicU32 = AtomicU32::new(0x3f80_0000);
+/// No sample made louder goes over this: a song mastered to full scale is held there instead of clipped.
+const CEILING: f32 = 0.97;
+/// How much of its gain the limiter gives back in a block: 20 dB/s.
+const RELEASE: f32 = 1.012_35;
 /// A local file's loudness gain as applied now (dB, f32 bits), ramping to loud::target_db().
 static NORM_DB: AtomicU32 = AtomicU32::new(0);
 /// Headroom of the carrier song last written over (f32 bits, NaN = none yet), for the log.
@@ -109,6 +119,32 @@ pub static SPINS_LOST: AtomicU64 = AtomicU64::new(0);
 pub static GATED: AtomicU64 = AtomicU64::new(0);
 
 #[inline] fn f(bits: &AtomicU32) -> f32 { f32::from_bits(bits.load(Ordering::Relaxed)) }
+
+/// `louder_db` of vi_radio.toml: 0 (as loud as the game's stations) to LOUDER_DB_MAX.
+pub fn set_louder(db: f32) {
+    let db = if db.is_finite() { db.clamp(0.0, LOUDER_DB_MAX) } else { LOUDER_DB_DEFAULT };
+    LOUDER_DB.store(db.to_bits(), Ordering::Relaxed);
+    log(&format!("inject: our station plays {db:.1} dB louder than the game's"));
+}
+
+/// The limiter's gain at a block's start and end, from the last block's end, this block's highest sample and the next
+/// one's (both at the wanted gain). Going down it is there before the peak is, as the next block is looked at first;
+/// in between it is a straight line, so nothing is bent as a clipper would.
+fn limit(last: f32, here: f32, next: f32) -> (f32, f32) {
+    let need = |peak: f32| if peak > CEILING { CEILING / peak } else { 1.0 };
+    let from = last.min(need(here));
+    (from, (from * RELEASE).min(need(here)).min(need(next)))
+}
+
+/// The highest sample of the block that starts at ring frame `r`.
+fn peak(r: u32) -> f32 {
+    let mut top = 0f32;
+    for k in 0..FRAMES {
+        let at = ((r as usize + k) & (NFR - 1)) * 2;
+        top = top.max(f(&RING[at]).abs()).max(f(&RING[at + 1]).abs());
+    }
+    top
+}
 
 pub fn installed() -> bool { INSTALLED.load(Ordering::SeqCst) }
 pub fn feeding() -> bool { FEED.load(Ordering::Relaxed) }
@@ -179,11 +215,22 @@ unsafe fn build(blk: &mut [f32; FRAMES * 3]) {
         let step = crate::loud::RAMP_DB_PER_S * FRAMES as f32 / SR as f32;
         let next = if want > cur { (cur + step).min(want) } else { (cur - step).max(want) };
         NORM_DB.store(next.to_bits(), Ordering::Relaxed);
-        let g = f(&GAIN);
+        let louder = f(&LOUDER_DB);
+        let g = f(&GAIN) * 10f32.powf(louder / 20.0);
         let g0 = g * 10f32.powf(cur / 20.0);
-        let dg = (g * 10f32.powf(next / 20.0) - g0) / FRAMES as f32;
+        let g1 = g * 10f32.powf(next / 20.0);
+        let dg = (g1 - g0) / FRAMES as f32;
+        // made louder: held under full scale (at 0 dB our audio is left exactly as it was)
+        let (l0, l1) = if louder > 0.0 {
+            let top = g0.max(g1);
+            let here = peak(r) * top;
+            let ahead = if avail >= 2 * FRAMES as u32 { peak(r.wrapping_add(FRAMES as u32)) * top } else { here };
+            limit(f(&LIMIT), here, ahead)
+        } else { (1.0, 1.0) };
+        LIMIT.store(l1.to_bits(), Ordering::Relaxed);
+        let dl = (l1 - l0) / FRAMES as f32;
         for k in 0..FRAMES {
-            let gk = g0 + dg * k as f32;
+            let gk = (g0 + dg * k as f32) * (l0 + dl * k as f32);
             let at = ((r as usize + k) & (NFR - 1)) * 2;
             let (l, rr) = (f32::from_bits(RING[at].load(Ordering::Relaxed)) * gk, f32::from_bits(RING[at + 1].load(Ordering::Relaxed)) * gk);
             blk[k] = l; blk[FRAMES + k] = rr; blk[2 * FRAMES + k] = (l + rr) * 0.5;
@@ -193,6 +240,7 @@ unsafe fn build(blk: &mut [f32; FRAMES * 3]) {
     } else {
         blk.fill(0.0);
         NORM_DB.store(want.to_bits(), Ordering::Relaxed); // nothing playing: no ramp to hear
+        LIMIT.store(1f32.to_bits(), Ordering::Relaxed);
     }
     R.store(r, Ordering::Relaxed);
     let q = w.wrapping_sub(r).min(NFR as u32);
@@ -548,7 +596,39 @@ fn parse_saved(t: &str) -> (f32, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_saved, saved_owner};
+    use super::*;
+
+    /// Blocks of a song at the station's gain, through the limiter as build() runs it.
+    fn played(song: &[f32], gain: f32) -> Vec<f32> {
+        let top = |b: &[f32]| b.iter().fold(0f32, |m, x| m.max(x.abs())) * gain;
+        let blocks: Vec<&[f32]> = song.chunks_exact(FRAMES).collect();
+        let (mut last, mut out) = (1.0, Vec::new());
+        for (i, b) in blocks.iter().enumerate() {
+            let (l0, l1) = limit(last, top(b), blocks.get(i + 1).map_or(top(b), |n| top(n)));
+            for (k, x) in b.iter().enumerate() { out.push(x * gain * (l0 + (l1 - l0) * k as f32 / FRAMES as f32)); }
+            last = l1;
+        }
+        out
+    }
+
+    #[test]
+    fn louder_never_clips_and_leaves_what_fits_alone() {
+        let gain = 10f32.powf(LOUDER_DB_DEFAULT / 20.0);
+        let tone = |level: f32, n: usize| (0..n).map(|i| level * (i as f32 * 0.13).sin()).collect::<Vec<_>>();
+        // Room enough: exactly the gain.
+        let quiet = tone(0.5, FRAMES * 40);
+        assert!(played(&quiet, gain).iter().zip(&quiet).all(|(o, i)| (o - i * gain).abs() < 1e-6));
+        // Full scale all at once in the middle: never over the ceiling, no jump bigger than the song's own, and the
+        // gain is back within a second of the loud part's end.
+        let mut song = quiet.clone();
+        song.extend(tone(1.0, FRAMES * 40));
+        song.extend(tone(0.5, FRAMES * 190));
+        let out = played(&song, gain);
+        assert!(out.iter().all(|x| x.abs() <= CEILING + 1e-4));
+        let (o, i) = (&out[FRAMES * 269..], &song[FRAMES * 269..]);
+        assert!(o.iter().zip(i).all(|(o, i)| (o - i * gain).abs() < 1e-3));
+    }
+
 
     #[test]
     fn saved_volume_legacy_and_muted() {
