@@ -6,6 +6,14 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **The Spotify icon is drawn after Spotify's own logo** (its three waves as they are, not hand-drawn ones).
+* **Bluetooth station: steadier while driving.** Spotify runs above normal priority while the station plays (normal
+  again when it stops), and the mod's capture of it runs above the game's busy threads. The mod's log now counts the
+  times Windows says Spotify's own output came late ("Spotify's output: glitches"), to tell those from the game's.
+* **A DualSense keeps its PlayStation prompts, and Create switches the view again.** With no `LARP_DUALSENSE` set (VI
+  Launcher sets none), the pad is now read directly and alone while it is connected (`native`). A virtual Xbox copy
+  of it (Steam Input, a pad bridge) put the Xbox prompts back at its presses and made Create the map's button.
+  `LARP_DUALSENSE=auto` gives VODKA's old mixing back. An Xbox pad still works whenever no PlayStation pad is there.
 * **Spotify on the game's phone**: an icon beside the Browser's opens Spotify's own page over the whole screen, with
   no browser bars. It uses the browser's program and sign-ins, so one sign-in does for both. It is a remote: pick the
   PC as the device in Spotify, and the Bluetooth station plays it. Y goes to the search; the rest of the pad is as in

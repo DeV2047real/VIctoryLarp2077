@@ -1082,7 +1082,12 @@ pub(super) enum Mode {
 
 fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
     let Some(val) = raw.map(str::trim) else {
-        return Mode::Auto;
+        // [nvfix] Unset: the PlayStation pad read directly, alone while it is there. A launcher that
+        // sets nothing (VI Launcher) may run the game with a virtual Xbox copy of the pad (Steam
+        // Input, a pad bridge); in Auto its presses count as an Xbox pad's, which put the Xbox
+        // prompts back and turned Create into the map's View. A real Xbox pad still works when no
+        // PlayStation pad is connected.
+        return Mode::Native;
     };
     if val == "0"
         || val.eq_ignore_ascii_case("off")
@@ -2522,7 +2527,8 @@ mod tests {
         assert_eq!(parse_trigger_setting(Some("2 ")), TriggerSetting::Test);
         assert_eq!(parse_trigger_setting(Some(" 3 ")), TriggerSetting::Demo);
 
-        assert_eq!(parse_dualsense_mode(None), Mode::Auto);
+        assert_eq!(parse_dualsense_mode(None), Mode::Native);
+        assert_eq!(parse_dualsense_mode(Some(" auto ")), Mode::Auto);
         assert_eq!(parse_dualsense_mode(Some("0 ")), Mode::Off);
         assert_eq!(parse_dualsense_mode(Some(" off ")), Mode::Off);
         assert_eq!(parse_dualsense_mode(Some("1 ")), Mode::Both);
