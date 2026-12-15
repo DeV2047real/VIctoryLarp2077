@@ -6,6 +6,12 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Rebased on VODKA 0.7.3** (from 0.5.5): its renderer, pipelines, Frame Warp, Neural Rendering, first-person
+  FOV, panel scale, save files and input are VODKA's now. The runner's settings menu keeps its look and tabs, with
+  VODKA's new options on them (Frame Warp, Neural Rendering and its scale, first-person FOV), and VODKA's handling of
+  a closing press (each pad's B on its own, the title kept from the press that closed the menu for at most two
+  seconds). VODKA's own audio-mix and spatial-audio fixes and its save files replace the copies this fork carried.
+  Still not carried over: VODKA's mouse and keyboard page (key rebinding, sensitivity).
 * **Blocks of old surface on cars, walls and pumps (the mosaic): the features that reorder the card's work are off
   by default.** In the blocks the colour is right and the surface detail is what was there before (the ground's on a
   petrol pump). VODKA's asynchronous compute, deferred lists, early sends and folded waits are what it has and

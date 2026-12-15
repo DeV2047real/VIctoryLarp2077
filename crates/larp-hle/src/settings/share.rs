@@ -21,7 +21,7 @@ use std::sync::Mutex;
 
 use larp_game::settings::{SETTINGS, When};
 
-use super::{Pick, State, look, menu, parse as parse_choice, save};
+use super::{Pick, State, look, menu, parse as parse_choice};
 
 /// The columns a note has in the classic panel's one line.
 const NOTE_COLUMNS: usize = 74;
@@ -409,7 +409,7 @@ pub(super) fn export_path(s: &State) -> PathBuf {
 pub(super) fn export(s: &State) -> String {
     let entries = snapshot(s);
     let path = export_path(s);
-    match save(&path, &render(&entries)) {
+    match super::write_file(&path, &render(&entries)) {
         Ok(()) => {
             let full = absolute_clean(&path);
             println!("settings       export: {} values written to {}", entries.len(), full.display());

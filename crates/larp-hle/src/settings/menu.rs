@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use larp_game::settings::{Page, Target, When};
 use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
-use super::{Pick, QUEUED, State, file, save, state};
+use super::{Pick, QUEUED, State, file, save_choice, state, write_file};
 
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
@@ -25,9 +25,22 @@ pub const TOGGLE: u32 = 0x100;
 /// Not the menu's: F7 switches the `first_person` option, menu open or not.
 pub const FIRST_PERSON: u32 = 0x200;
 /// [nvfix] The row picked back to its default in the new look (X on a pad, Space).
-pub const RESET: u32 = 0x400;
+pub const RESET: u32 = 0x10000;
 /// [nvfix] Every option of the new look's tab back to its default, asked first (Y on a pad, F).
-pub const RESET_ALL: u32 = 0x800;
+pub const RESET_ALL: u32 = 0x20000;
+/// Keep each host slot and the selected HID input distinct from Escape
+/// until we compute navigation edges. Only the closing sources get a hold.
+pub(crate) const PAD_BACK: u32 = 0x400;
+pub(crate) const BACK_PADS: usize = 5;
+pub(crate) const SCRIPT_BACK: u32 = PAD_BACK << BACK_PADS;
+const BACK_SOURCES: u32 = BACK | SCRIPT_BACK | (((1 << BACK_PADS) - 1) * PAD_BACK);
+const _: () = assert!(SCRIPT_BACK < RESET, "the back sources stay below the new look's reset bits");
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct BackPads {
+    pub held: u32,
+    pub ids: [u64; BACK_PADS],
+}
 
 /// [nvfix] Whether the last press came from a pad (the new look shows its buttons), and whether
 /// that pad is a PlayStation one (its shapes, not Xbox letters).
@@ -44,6 +57,15 @@ const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 /// A direction held repeats after this, then this often.
 const REPEAT_AFTER: Duration = Duration::from_millis(350);
 const REPEAT_EVERY: Duration = Duration::from_millis(90);
+/// Bound the wait for neutral input after closing (VODKA #1078, #1118).
+const SWALLOW_MAX: Duration = Duration::from_secs(2);
+
+/// What the title is kept from after the menu closed: only closing buttons held continuously
+/// since the close can outlast the deadline.
+struct CloseHold {
+    sources: u32,
+    deadline: Instant,
+}
 
 const COLUMNS: u16 = 76;
 /// Options shown at once; the list scrolls past them.
@@ -70,8 +92,10 @@ pub(super) struct Menu {
     held: u32,
     /// The direction repeating and when it repeats next.
     repeat: Option<(u32, Instant)>,
-    /// Closed, and the title gets nothing until all is let go.
-    swallow: bool,
+    /// The connections of the pads whose B is a back source, at the last poll.
+    back_ids: [u64; BACK_PADS],
+    /// Closed, and the title gets nothing until the closing press is let go (or briefly).
+    swallow: Option<CloseHold>,
     /// A line for the next panel (a refused change).
     pub(super) note: Option<String>,
     /// [nvfix] The Exit game row was confirmed once: the next confirm ends the game.
@@ -105,7 +129,7 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     };
     let text: String = v.iter().map(|(k, x)| format!("{k} = {x}\n")).collect();
     s.menu.values = Some(v);
-    if let Err(e) = save(&super::menu_path(&s.path), &text) {
+    if let Err(e) = write_file(&super::menu_path(&s.path), &text) {
         println!("settings       menu: menu file not written ({e})");
     }
 }
@@ -170,11 +194,12 @@ fn tab_of(def: &larp_game::settings::Setting) -> usize {
     let key = def.key;
     match def.page {
         Page::Picture => match key {
-            "first_person" | "darner_mouse" => 1,
+            "first_person" | "first_person_fov" | "darner_mouse" => 1,
             "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "upscaler_sharpener" | "ray_reconstruction"
-            | "scaling_mode" | "taa"
+            | "scaling_mode" | "taa" | "neural_rendering" | "neural_rendering_scale"
             | "texture_detail" => 2,
-            "frame_generation" | "frame_generator" | "reflex" | "antilag2" => 3,
+            // [nvfix] Frame Warp is listed here too (VODKA keeps it to settings.ini).
+            "frame_generation" | "frame_generator" | "reflex" | "frame_warp" | "antilag2" => 3,
             _ if key.starts_with("motion_blur") => 3,
             _ => 0,
         },
@@ -243,6 +268,27 @@ pub(super) fn pick(index: usize) -> Pick {
     index.checked_sub(1)
 }
 
+/// Hide Native when the active profile, output or backend cannot use it.
+/// Recheck on confirmation too, in case the backend changed while editing.
+pub(super) fn hidden(def: &larp_game::settings::Setting, index: usize) -> bool {
+    matches!(def.target, Target::UpscalerScale)
+        && pick(index).is_some_and(|i| def.choices[i].value == 1.0)
+        && !larp_gpu::dlss::native_available()
+}
+
+/// The next choice from `from` by `step` (1 or `n - 1`) of `n`, past those
+/// the menu leaves out.
+pub(super) fn step_choice(def: &larp_game::settings::Setting, from: usize, step: usize, n: usize) -> usize {
+    let mut at = from;
+    for _ in 0..n {
+        at = (at + step) % n;
+        if !hidden(def, at) {
+            break;
+        }
+    }
+    at
+}
+
 /// [nvfix] A row of ours in the title's pause menu was pressed (`crate::pausemenu`): the menu
 /// opens over the paused title; for Exit Game at its Exit game row, asking for the press
 /// that ends the game. Closing it goes back to the pause menu.
@@ -253,7 +299,7 @@ pub fn open_from_pause(exit: bool) {
         return;
     }
     s.menu.open = true;
-    s.menu.swallow = false;
+    s.menu.swallow = None;
     if exit {
         s.menu.page = 0;
         s.menu.cursor[0] = on_page(s, 0).len().saturating_sub(1);
@@ -299,10 +345,35 @@ pub fn is_open() -> bool {
 /// and whether anything at all is pressed. True if the title is to get no
 /// input from this poll.
 pub fn input(held: u32, anything: bool) -> bool {
+    input_with_keys(held, anything, &[])
+}
+
+/// [`input`] with the keyboard's held virtual keys.
+pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+    input_with_pad_ids(held, anything, raw_vks, [0; BACK_PADS]).0
+}
+
+/// Return full capture and the individual closing presses still hidden
+/// from gameplay together, using the same poll and connection identities.
+pub(crate) fn input_with_pad_ids(held: u32, anything: bool, _raw_vks: &[u8], ids: [u64; BACK_PADS]) -> (bool, u32) {
     let mut guard = state();
     let Some(s) = guard.as_mut() else {
-        return false;
+        return (false, 0);
     };
+    // Retire a replaced connection permanently, even if it returns during grace.
+    if let Some(hold) = &mut s.menu.swallow {
+        for (slot, (&old, &new)) in s.menu.back_ids.iter().zip(&ids).enumerate() {
+            if old != new {
+                hold.sources &= !(PAD_BACK << slot);
+            }
+        }
+    }
+    s.menu.back_ids = ids;
+    let taken = poll(s, held, anything);
+    (taken, s.menu.swallow.as_ref().map_or(0, |hold| hold.sources))
+}
+
+fn poll(s: &mut State, held: u32, anything: bool) -> bool {
     // [nvfix] The settings import's file dialog runs on a thread of its own: take its result,
     // and give the title and the menu nothing while it is open.
     if let Some(result) = super::share::take_picked() {
@@ -317,7 +388,11 @@ pub fn input(held: u32, anything: bool) -> bool {
         s.menu.held = held;
         return true;
     }
-    let pressed = held & !s.menu.held;
+    // Switching between Escape and B without releasing both is still one Back action.
+    let mut pressed = held & !s.menu.held & !BACK_SOURCES;
+    if held & BACK_SOURCES != 0 && s.menu.held & BACK_SOURCES == 0 {
+        pressed |= BACK;
+    }
     s.menu.held = held;
     if pressed & FIRST_PERSON != 0
         && let Some(o) = s.opts.iter().position(|o| o.def.target == Target::FirstPerson)
@@ -330,10 +405,10 @@ pub fn input(held: u32, anything: bool) -> bool {
     }
     if pressed & TOGGLE != 0 {
         if s.menu.open {
-            close(s);
+            close_with(s, TOGGLE);
         } else {
             s.menu.open = true;
-            s.menu.swallow = false;
+            s.menu.swallow = None;
             // [nvfix] The new look opened in play pauses the title under it, so closing the menu
             // leaves its pause menu up; the classic panel leaves the title running.
             if !classic(s) && (crate::mouselook::installed() && crate::mouselook::menu_or_paused().is_none()) {
@@ -345,10 +420,17 @@ pub fn input(held: u32, anything: bool) -> bool {
         return true;
     }
     if !s.menu.open {
-        if s.menu.swallow && anything {
-            return true;
+        if let Some(hold) = &mut s.menu.swallow {
+            hold.sources &= held;
+            if anything && Instant::now() < hold.deadline {
+                return true;
+            }
+            // The grace period is bounded even if Escape, F10 or a single
+            // pad's B never comes up. GameInput filters just those sources.
+            if hold.sources == 0 {
+                s.menu.swallow = None;
+            }
         }
-        s.menu.swallow = false;
         return false;
     }
     let now = Instant::now();
@@ -375,12 +457,16 @@ pub fn input(held: u32, anything: bool) -> bool {
 }
 
 pub(super) fn close(s: &mut State) {
+    close_with(s, BACK_SOURCES);
+}
+
+fn close_with(s: &mut State, sources: u32) {
     s.menu.open = false;
     s.menu.edit = None;
     s.menu.look.choosing = None;
     s.menu.repeat = None;
     s.menu.note = None;
-    s.menu.swallow = true;
+    s.menu.swallow = Some(CloseHold { sources: s.menu.held & sources, deadline: Instant::now() + SWALLOW_MAX });
     overlay::hide();
 }
 
@@ -418,14 +504,17 @@ fn act_on(s: &mut State, act: u32) {
         return;
     }
     if let Some(e) = s.menu.edit {
-        let n = s.opts[o].def.choices.len() + 1;
+        let def = s.opts[o].def;
+        let n = def.choices.len() + 1;
         if act & (UP | LEFT) != 0 {
-            s.menu.edit = Some((e + n - 1) % n);
+            s.menu.edit = Some(step_choice(def, e, n - 1, n));
         } else if act & (DOWN | RIGHT) != 0 {
-            s.menu.edit = Some((e + 1) % n);
+            s.menu.edit = Some(step_choice(def, e, 1, n));
         } else if act & CONFIRM != 0 {
             s.menu.edit = None;
-            change(s, o, pick(e));
+            if !hidden(def, e) {
+                change(s, o, pick(e));
+            }
         } else if act & BACK != 0 {
             s.menu.edit = None;
         }
@@ -495,8 +584,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     let (was, def) = (opt.text(opt.wanted), opt.def);
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
-    s.file.set(def.key, text, def.page);
-    let saved = match save(&s.path, &s.file.text()) {
+    let saved = match save_choice(&s.path, &mut s.file, def, text) {
         Ok(()) => format!("written to {}", s.path.display()),
         Err(e) => format!("not written to {} ({e})", s.path.display()),
     };
