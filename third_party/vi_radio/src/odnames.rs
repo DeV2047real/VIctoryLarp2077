@@ -1,34 +1,53 @@
-//! Research (read-only, part of `dump_on_demand`): where the ON DEMAND shows and episodes are listed. Browsing them
-//! leaves the radio object alone (second log, 2026-12-15), so this follows their names instead, once, 15 s after the
-//! ON DEMAND station first plays:
-//! 1. the shows' and episodes' names in memory (UTF-8 and UTF-16);
-//! 2. the text objects whose +8 points at a name, and the text-table entries {key u32, 0 u32, object} that hold those
-//!    objects (the layout setup.rs uses for The Vault): each name's text key;
-//! 3. every other place each key is stored, with the bytes around it: the show and episode list should be among them.
+//! Research (read-only, part of `dump_on_demand`): where the ON DEMAND shows and episodes are listed, once, 15 s after
+//! the ON DEMAND station first plays. The fourth log (2026-12-15) gave the text keys of a show and its episodes; the
+//! menu's script copies them into script values, and the game's own data holds them in records like
+//! {show key, episode key, u32, 1, ptr, ptr}. This pass:
+//! 1. finds every 4-aligned copy of those keys in all readable memory, with its region (base, size, kind) and the bytes
+//!    around it;
+//! 2. for regions holding several of the keys (the catalog, not one script value), the qwords pointing at or just
+//!    before each copy: the array or object that lists the shows and episodes, and its count;
+//! 3. dumps what the station's +0x5f8 object (changes per show) and +0x360 asset point at, with their regions.
 //! All reads go through ReadProcessMemory on our own process, so memory freed meanwhile fails the read instead of the
 //! game.
 use crate::log;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-use windows_sys::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_IMAGE, PAGE_GUARD, PAGE_NOACCESS};
+use windows_sys::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, PAGE_GUARD, PAGE_NOACCESS};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 /// As the radio menu and the episode list showed them (2026-12-15 screenshots).
-const NAMES: [&str; 8] = ["Vice City True Stories", "VICE CITY TRUE STORIES", "Drunk Kings", "Final Act", "The Safe Trap",
-                          "Camila Fuentes", "The Last Front", "Fatal Incursion"];
+/// Text keys from the fourth log, and two keys stored beside the show's in the game's data.
+const KEYS: [(u32, &str); 9] = [(0x167d345f, "show Vice City True Stories"), (0xd95e4942, "episode Fatal Incursion"),
+    (0xa4aa3661, "episode Drunk Kings"), (0x0e4dacc7, "episode The Safe Trap"), (0x83b15aab, "Camila Fuentes"),
+    (0x75787adf, "Camila Fuentes"), (0xedbd5cf7, "beside the show"), (0xe7c61ca5, "beside the show"),
+    (0x48548c26, "ON DEMAND station")];
+const MOST_KEY_HITS: usize = 60;
 const CHUNK: usize = 16 << 20;
-const MOST_HITS: usize = 12;
+const MOST_PARENTS: usize = 12;
 
+/// Region of `a`: (base, size, kind, protect).
+fn region_of(a: usize) -> (usize, usize, &'static str, u32) {
+    unsafe {
+        let mut m: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+        if VirtualQuery(a as *const _, &mut m, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) == 0 { return (0, 0, "?", 0); }
+        let kind = match m.Type { MEM_IMAGE => "image", MEM_MAPPED => "mapped", MEM_PRIVATE => "private", _ => "?" };
+        (m.BaseAddress as usize, m.RegionSize, kind, m.Protect)
+    }
+}
+
+/// Readable committed regions up to 2 GB, game image included, ours left out.
 fn regions() -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut a = 0x10000usize;
     unsafe {
         let mut m: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+        VirtualQuery(regions as *const core::ffi::c_void, &mut m, std::mem::size_of::<MEMORY_BASIC_INFORMATION>());
+        let ours = m.AllocationBase as usize;
         while a < 0x7fff_ffff_0000 && VirtualQuery(a as *const _, &mut m, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) != 0 {
             let (base, size) = (m.BaseAddress as usize, m.RegionSize);
-            if m.State == MEM_COMMIT && m.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0 && m.Protect != 0 && size <= 1 << 28
-                && m.Type != MEM_IMAGE {
+            if m.State == MEM_COMMIT && m.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0 && m.Protect != 0 && size <= 1 << 31
+                && m.AllocationBase as usize != ours {
                 out.push((base, size));
             }
             a = base + size.max(0x1000);
@@ -42,65 +61,54 @@ fn read(a: usize, buf: &mut [u8]) -> bool {
     unsafe { ReadProcessMemory(GetCurrentProcess(), a as *const _, buf.as_mut_ptr().cast(), buf.len(), &mut got) != 0 && got == buf.len() }
 }
 
-/// Every region in chunks that overlap by `overlap` bytes: (address of chunk, bytes).
-fn each_chunk(overlap: usize, mut f: impl FnMut(usize, &[u8])) {
-    let mut buf = vec![0u8; CHUNK + overlap];
+fn rq(a: usize) -> usize {
+    let mut b = [0u8; 8];
+    if read(a, &mut b) { u64::from_le_bytes(b) as usize } else { 0 }
+}
+
+/// Every region in chunks: (address of chunk, bytes).
+fn each_chunk(mut f: impl FnMut(usize, &[u8])) {
+    let mut buf = vec![0u8; CHUNK];
     for (base, size) in regions() {
         let mut off = 0;
         while off < size {
-            let n = (size - off).min(CHUNK + overlap);
+            let n = (size - off).min(CHUNK);
             if read(base + off, &mut buf[..n]) { f(base + off, &buf[..n]); }
             off += CHUNK;
         }
     }
 }
 
-fn find_bytes(needles: &[Vec<u8>]) -> Vec<Vec<usize>> {
-    let mut hits = vec![Vec::new(); needles.len()];
-    let longest = needles.iter().map(Vec::len).max().unwrap_or(1);
-    let mut first = [false; 256];
-    for n in needles { if let Some(&c) = n.first() { first[c as usize] = true; } }
-    each_chunk(longest, |at, b| {
-        let end = b.len().min(CHUNK);
-        for s in 0..end {
-            if !first[b[s] as usize] { continue; }
-            for (k, n) in needles.iter().enumerate() {
-                if n[0] == b[s] && hits[k].len() < MOST_HITS && s + n.len() <= b.len() && &b[s..s + n.len()] == n.as_slice() {
-                    hits[k].push(at + s);
-                }
-            }
-        }
-    });
-    hits
-}
-
-/// 8-aligned qwords equal to any of `values`: value -> where.
-fn find_qwords(values: &HashSet<u64>) -> HashMap<u64, Vec<usize>> {
-    let mut out: HashMap<u64, Vec<usize>> = HashMap::new();
-    if values.is_empty() { return out; }
-    let (lo, hi) = (*values.iter().min().unwrap(), *values.iter().max().unwrap());
-    each_chunk(0, |at, b| {
-        for (i, q) in b.chunks_exact(8).enumerate() {
-            let v = u64::from_le_bytes(q.try_into().unwrap());
-            if v >= lo && v <= hi && values.contains(&v) {
+/// 4-aligned u32s equal to any of `keys`: key -> where (at most MOST_KEY_HITS each).
+fn find_u32s(keys: &[u32]) -> HashMap<u32, Vec<usize>> {
+    let mut out: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut low = vec![false; 1 << 16];
+    for &k in keys { low[(k & 0xffff) as usize] = true; }
+    each_chunk(|at, b| {
+        for (i, q) in b.chunks_exact(4).enumerate() {
+            let v = u32::from_le_bytes(q.try_into().unwrap());
+            if low[(v & 0xffff) as usize] && keys.contains(&v) {
                 let e = out.entry(v).or_default();
-                if e.len() < MOST_HITS { e.push(at + 8 * i); }
+                if e.len() < MOST_KEY_HITS { e.push(at + 4 * i); }
             }
         }
     });
     out
 }
 
-/// 4-aligned u32s equal to any of `keys`: key -> where.
-fn find_u32s(keys: &HashSet<u32>) -> HashMap<u32, Vec<usize>> {
-    let mut out: HashMap<u32, Vec<usize>> = HashMap::new();
-    if keys.is_empty() { return out; }
-    each_chunk(0, |at, b| {
-        for (i, q) in b.chunks_exact(4).enumerate() {
-            let v = u32::from_le_bytes(q.try_into().unwrap());
-            if keys.contains(&v) {
-                let e = out.entry(v).or_default();
-                if e.len() < 40 { e.push(at + 4 * i); }
+/// 8-aligned qwords inside any of `ranges` (inclusive, sorted by start): range index -> where.
+fn find_pointers_into(ranges: &[(usize, usize)]) -> HashMap<usize, Vec<usize>> {
+    let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
+    if ranges.is_empty() { return out; }
+    let (lo, hi) = (ranges[0].0, ranges.iter().map(|r| r.1).max().unwrap());
+    each_chunk(|at, b| {
+        for (i, q) in b.chunks_exact(8).enumerate() {
+            let v = u64::from_le_bytes(q.try_into().unwrap()) as usize;
+            if v < lo || v > hi { continue; }
+            let k = ranges.partition_point(|r| r.0 <= v);
+            if k > 0 && v <= ranges[k - 1].1 {
+                let e = out.entry(k - 1).or_default();
+                if e.len() < MOST_PARENTS { e.push(at + 8 * i); }
             }
         }
     });
@@ -115,60 +123,56 @@ fn hex_around(a: usize, before: usize, len: usize) -> String {
     s
 }
 
-pub fn run() {
+fn region_text(a: usize) -> String {
+    let (base, size, kind, prot) = region_of(a);
+    format!("region {base:#x} +{size:#x} {kind} prot {prot:#x}")
+}
+
+fn dump_ptr(what: &str, p: usize, len: usize) {
+    if p == 0 { log(&format!("odcat: {what}: null")); return; }
+    log(&format!("odcat: {what} -> {p:#x} ({}):{}", region_text(p), hex_around(p, 0, len)));
+}
+
+pub fn run(st: usize) {
     let t0 = std::time::Instant::now();
-    log("odnames: looking for the shows' and episodes' names, their text keys and where the keys are kept (takes a while)");
-    let mut needles: Vec<Vec<u8>> = NAMES.iter().map(|n| n.as_bytes().to_vec()).collect();
-    needles.extend(NAMES.iter().map(|n| n.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()));
-    let hits = find_bytes(&needles);
-    let mut strings: HashMap<u64, String> = HashMap::new();
-    for (k, h) in hits.iter().enumerate() {
-        let name = format!("{}{}", NAMES[k % NAMES.len()], if k >= NAMES.len() { " (UTF-16)" } else { "" });
-        log(&format!("odnames: \"{name}\": {} found at {:x?}", h.len(), h));
-        for &a in h {
-            // the string's start: back up over printable text (an episode's "Episode #047 - " prefix)
-            let mut start = a;
-            let mut b = [0u8; 1];
-            if k < NAMES.len() {
-                while start > a.saturating_sub(64) && read(start - 1, &mut b) && b[0] >= 0x20 && b[0] < 0x7f { start -= 1; }
-            }
-            strings.insert(start as u64, name.clone());
-            if start != a { strings.insert(a as u64, name.clone()); }
+    log("odcat: looking for the ON DEMAND catalog: the shows' and episodes' keys, the records holding them and what points at those (takes a few minutes)");
+    // 3 first, while the episode plays
+    let asset = rq(st + 0x360);
+    dump_ptr("station +0x360 (asset)", asset, 0x200);
+    let cur = rq(st + 0x5f8);
+    dump_ptr("station +0x5f8 (playing)", cur, 0x100);
+    if cur != 0 {
+        for o in [0usize, 8, 0x18] { dump_ptr(&format!("station +0x5f8 object +{o:#x}"), rq(cur + o), 0x200); }
+    }
+    let keys: Vec<u32> = KEYS.iter().map(|k| k.0).collect();
+    let found = find_u32s(&keys);
+    log(&format!("odcat: keys searched in {:.0} s", t0.elapsed().as_secs_f32()));
+    // which regions hold several different keys
+    let mut per_region: HashMap<usize, HashSet<u32>> = HashMap::new();
+    for (k, at) in &found { for &a in at { per_region.entry(region_of(a).0).or_default().insert(*k); } }
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for &(key, what) in &KEYS {
+        let at = found.get(&key).cloned().unwrap_or_default();
+        log(&format!("odcat: key {key:#010x} ({what}) at {} places", at.len()));
+        for a in at {
+            let (base, ..) = region_of(a);
+            let several = per_region.get(&base).map_or(0, HashSet::len);
+            log(&format!("  {a:#x} ({}, {several} keys there):{}", region_text(a), hex_around(a, 0x40, 0xc0)));
+            if several >= 2 && ranges.len() < 400 { ranges.push(((a & !7).saturating_sub(0x80), a + 4)); }
         }
     }
-    log(&format!("odnames: names searched in {:.0} s; the bytes around each:", t0.elapsed().as_secs_f32()));
+    ranges.sort();
+    ranges.dedup();
+    let parents = find_pointers_into(&ranges);
+    log(&format!("odcat: pointers searched by {:.0} s", t0.elapsed().as_secs_f32()));
     let mut shown = HashSet::new();
-    for (k, h) in hits.iter().enumerate().take(NAMES.len()) {
-        for &a in h {
-            if !shown.insert(a & !0xff) { continue; }
-            log(&format!("  around \"{}\" at {a:#x}:{}", NAMES[k], hex_around(a, 0x80, 0x180)));
+    for (k, at) in &parents {
+        let (lo, hi) = ranges[*k];
+        for &p in at {
+            let target = rq(p);
+            log(&format!("odcat: {p:#x} ({}) points at {target:#x} (in {lo:#x}..{hi:#x})", region_text(p)));
+            if shown.insert(p & !0x3f) { log(&format!("  around it:{}", hex_around(p, 0x60, 0x100))); }
         }
     }
-    let objects = find_qwords(&strings.keys().copied().collect());
-    let mut objs: HashMap<u64, String> = HashMap::new();
-    for (s, at) in &objects {
-        log(&format!("odnames: {:#x} (\"{}\") is pointed at from {:x?}", s, strings[s], at));
-        for &p in at { objs.insert((p - 8) as u64, strings[s].clone()); }
-    }
-    log(&format!("odnames: pointers to the names searched by {:.0} s", t0.elapsed().as_secs_f32()));
-    for (o, n) in &objs { log(&format!("  object {o:#x} (\"{n}\"):{}", hex_around(*o as usize, 0x40, 0xc0))); }
-    let entries = find_qwords(&objs.keys().copied().collect());
-    let mut keys: HashMap<u32, String> = HashMap::new();
-    for (o, at) in &entries {
-        for &e in at {
-            let mut kb = [0u8; 8];
-            if !read(e - 8, &mut kb) { continue; }
-            let key = u32::from_le_bytes(kb[..4].try_into().unwrap());
-            let zero = u32::from_le_bytes(kb[4..].try_into().unwrap());
-            log(&format!("odnames: text object {o:#x} (\"{}\") held at {e:#x}: before it {key:#010x} {zero:#x}{}", objs[o],
-                         if zero == 0 { " <- a text key" } else { "" }));
-            if zero == 0 && key != 0 { keys.insert(key, objs[o].clone()); }
-        }
-    }
-    let found = find_u32s(&keys.keys().copied().collect());
-    for (key, at) in &found {
-        log(&format!("odnames: key {key:#010x} (\"{}\") stored at {} places:", keys[key], at.len()));
-        for &a in at { log(&format!("    {a:#x}:{}", hex_around(a, 0x30, 0x70))); }
-    }
-    log(&format!("odnames: done in {:.0} s", t0.elapsed().as_secs_f32()));
+    log(&format!("odcat: done in {:.0} s", t0.elapsed().as_secs_f32()));
 }
