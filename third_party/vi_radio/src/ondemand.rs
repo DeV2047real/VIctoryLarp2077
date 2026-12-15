@@ -24,6 +24,7 @@ fn enabled() -> bool {
 
 pub fn start(image: usize, r: usize) {
     let _ = std::thread::Builder::new().name("odexp".into()).spawn(crate::odnames::experiment);
+    let _ = std::thread::Builder::new().name("odcat2".into()).spawn(crate::odnames::catalog);
     if !enabled() { return; }
     unsafe { survey(image, r); }
     let _ = std::thread::Builder::new().name("ondemand".into()).spawn(move || unsafe { watch(image, r) });

@@ -223,3 +223,102 @@ pub fn experiment() {
     }
     log("odexp: done: open ON DEMAND and look at Drunk Kings' episode title, Final Act's episodes and The Safe Trap");
 }
+
+fn catalog_enabled() -> bool {
+    let toml = std::fs::read_to_string(crate::our_dir().join("vi_radio.toml")).unwrap_or_default();
+    crate::link::toml_bool(&toml, "od_catalog").unwrap_or(false)
+}
+
+/// (episode id, show key, title key, name)
+const EPISODES: [(u32, u32, u32, &str); 7] = [
+    (0xedbd5cf7, 0x167d345f, 0x94934b51, "VCTS #047 Camila Fuentes"),
+    (0xa36c4852, 0x167d345f, 0x00339f40, "VCTS #048 The Last Frontier"),
+    (0x10162c39, 0xe7c61ca5, 0xdc1b415b, "Safe Trap #021"),
+    (0x4ab68b88, 0x52f89b7a, 0xb1e2c9e9, "FMM Eddie Low"),
+    (0x89b9a10b, 0x8ed8dc4e, 0x2d329083, "Final Act Titty Bar"),
+    (0x5c7cc68e, 0x8ed8dc4e, 0x397e2a72, "Final Act Dog Turds"),
+    (0x6478a208, 0x4229204a, 0x38485e07, "Drunk Kings #402"),
+];
+
+/// A sorted {hash, offset} index around `hit`: (start, count).
+fn index_around(hit: usize) -> (usize, usize) {
+    let mut s = hit;
+    while let (Some(a), Some(b)) = (rd32(s - 8), rd32(s)) { if a >= b || s < hit - 8 * 200_000 { break; } s -= 8; }
+    let mut e = hit;
+    while let (Some(a), Some(b)) = (rd32(e), rd32(e + 8)) { if b <= a || e > hit + 8 * 200_000 { break; } e += 8; }
+    (s, (e - s) / 8 + 1)
+}
+
+/// The offset an index gives `id`, by binary search.
+fn offset_in(start: usize, count: usize, id: u32) -> Option<u32> {
+    let (mut lo, mut hi) = (0usize, count);
+    while lo < hi {
+        let m = (lo + hi) / 2;
+        let h = rd32(start + 8 * m)?;
+        if h == id { return rd32(start + 8 * m + 4); }
+        if h < id { lo = m + 1; } else { hi = m; }
+    }
+    None
+}
+
+fn contains_u32(at: usize, len: usize, v: u32) -> Option<usize> {
+    let mut b = vec![0u8; len];
+    if !read(at, &mut b) { return None; }
+    b.chunks_exact(4).position(|c| u32::from_le_bytes(c.try_into().unwrap()) == v).map(|i| 4 * i)
+}
+
+pub fn catalog() {
+    if !catalog_enabled() { return; }
+    std::thread::sleep(std::time::Duration::from_secs(60));
+    let t0 = std::time::Instant::now();
+    log("odcat2: looking for the audio metadata index holding the ON DEMAND episode ids (read-only)");
+    let ids: Vec<u32> = EPISODES.iter().map(|e| e.0).collect();
+    let found = find_u32s(&ids, 400);
+    log(&format!("odcat2: ids searched in {:.0} s", t0.elapsed().as_secs_f32()));
+    // index hits: the id, then an offset below 16 MB, with sorted neighbours
+    let mut indexes: Vec<(usize, usize)> = Vec::new();
+    for (&id, at) in &found {
+        for &a in at {
+            let (Some(off), Some(prev), Some(next)) = (rd32(a + 4), rd32(a - 8), rd32(a + 8)) else { continue };
+            if off >= 0x0100_0000 || prev >= id || next <= id { continue; }
+            let (s, n) = index_around(a);
+            if n < 50 || indexes.iter().any(|&(x, _)| x == s) { continue; }
+            indexes.push((s, n));
+            log(&format!("odcat2: index at {s:#x}, {n} entries ({}); header:{}", region_text(s), hex_around(s, 0x40, 0x60)));
+        }
+    }
+    for &(start, count) in &indexes {
+        let offs: Vec<Option<u32>> = EPISODES.iter().map(|e| offset_in(start, count, e.0)).collect();
+        log(&format!("odcat2: index {start:#x}: episode offsets {:x?}", offs));
+        // the data's start: the Safe Trap object (offset o) holds its show or title key in its first 0x100 bytes,
+        // and Drunk Kings' likewise; candidates from every copy of the Safe Trap keys
+        let (Some(o_st), Some(o_dk)) = (offs[2], offs[6]) else { continue };
+        let keys = find_u32s(&[0xe7c61ca5, 0xdc1b415b], 400);
+        let mut bases = HashSet::new();
+        for &c in keys.values().flatten() {
+            for k in (0..0x100usize).step_by(4) {
+                let Some(base) = c.checked_sub(k + o_st as usize) else { continue };
+                let dk = base + o_dk as usize;
+                if contains_u32(dk, 0x100, 0x4229204a).is_some() || contains_u32(dk, 0x100, 0x38485e07).is_some() {
+                    bases.insert(base);
+                }
+            }
+        }
+        log(&format!("odcat2: index {start:#x}: data starts at {:x?}", bases));
+        if bases.is_empty() {
+            // a guess to look at: the data right after a header at the start of the index's allocation
+            let (rb, ..) = region_of(start);
+            for b in [rb, rb + 8, rb + 0x10] { bases.insert(b); }
+            log(&format!("odcat2: index {start:#x}: no start found by the keys; trying the region start {rb:#x}"));
+        }
+        for &base in bases.iter().take(3) {
+            log(&format!("odcat2: data {base:#x} ({}); before it:{}", region_text(base), hex_around(base, 0x40, 0x80)));
+            for (e, off) in EPISODES.iter().zip(&offs) {
+                let Some(off) = off else { continue };
+                let o = base + *off as usize;
+                log(&format!("odcat2: {} (id {:#010x}) object at +{off:#x} = {o:#x}:{}", e.3, e.0, hex_around(o, 0x20, 0x140)));
+            }
+        }
+    }
+    log(&format!("odcat2: done in {:.0} s", t0.elapsed().as_secs_f32()));
+}
