@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 pub const ON_DEMAND_INDEX: usize = 140;
 const ST_WATCH: usize = 0x670;  // the station struct (setup::ST_SIZE)
 const R_WATCH: usize = 0x1100;  // the radio object, past O_ON
-const NOISY_AFTER: u32 = 40;    // a field that changed this often is a clock or counter: logged no more
+const NOISY_AFTER: u32 = 20;    // a field that changed this often is a clock or counter: logged no more
 const LINES_PER_TICK: usize = 60;
 
 fn enabled() -> bool {
@@ -37,7 +37,7 @@ unsafe fn survey(image: usize, r: usize) {
         if st == 0 || !readable(st, ST_WATCH) { log(&format!("  [{i}] {st:#x} (not readable)")); continue; }
         log(&format!("  [{i}] {st:#x} hash {:#010x} streams {}", station_hash(st), rd(st + 0x14)));
     }
-    let st = station_at(r, ON_DEMAND_INDEX);
+    let st = on_demand_station(r);
     if st == 0 || !readable(st, ST_WATCH) { log("ondemand: station 140 not readable"); return; }
     dump(image, st, ST_WATCH, "ondemand: station 140");
     let asset = rq(st + ST_ASSET);
@@ -82,17 +82,60 @@ impl Watched {
 
 unsafe fn snapshot(base: usize, len: usize) -> Vec<u8> { std::slice::from_raw_parts(base as *const u8, len).to_vec() }
 
-unsafe fn watch(_image: usize, r: usize) {
-    let st = station_at(r, ON_DEMAND_INDEX);
+/// The ON DEMAND station's name hash (seen 2026-12-15; its list index moves when the Bluetooth station goes in).
+pub const ON_DEMAND_HASH: u32 = 0x48548c26;
+/// Pointer fields of the station that filled in when an episode played (first log, 2026-12-15): what they point at is
+/// dumped each time they change.
+const POINTERS: [usize; 6] = [0x1a8, 0x370, 0x378, 0x5f8, 0x3b8, 0x3d0];
+
+fn on_demand_station(r: usize) -> usize {
+    (0..station_count(r) as usize).map(|i| station_at(r, i)).find(|&s| s != 0 && station_hash(s) == ON_DEMAND_HASH)
+        .unwrap_or_else(|| station_at(r, ON_DEMAND_INDEX))
+}
+
+/// The fields that change all the time, once a second while the ON DEMAND station is current: which is the episode's
+/// play position (it should jump on L2/R2 and stand still while paused)?
+unsafe fn position_line(st: usize, t: f32) -> String {
+    let f64at = |o: usize| f64::from_bits(core::ptr::read_unaligned((st + o) as *const u64));
+    let f32at = |o: usize| f32::from_bits(rd(st + o));
+    format!("ondemand: {t:.1} s: pos f64 +390 {:.3} +398 {:.3} +3a0 {:.3} | u32 +600 {} +604 {} +60c {} +610 {} +61c {} | \
+             f32 +3ac {:.3} +624 {:.3} +634 {:.3} +640 {:.3} | streams {}",
+            f64at(0x390), f64at(0x398), f64at(0x3a0), rd(st + 0x600), rd(st + 0x604), rd(st + 0x60c), rd(st + 0x610),
+            rd(st + 0x61c), f32at(0x3ac), f32at(0x624), f32at(0x634), f32at(0x640), rd(st + 0x14))
+}
+
+unsafe fn watch(image: usize, r: usize) {
+    let st = on_demand_station(r);
     if st == 0 || !readable(st, ST_WATCH) || !readable(r, R_WATCH) { return; }
     let mut station = Watched::new("ondemand: station 140", st, ST_WATCH);
     let mut radio = Watched::new("ondemand: radio", r, R_WATCH);
     let mut last_cur = usize::MAX;
     let started = Instant::now();
-    log("ondemand: watching station 140 and the radio object (open ON DEMAND, browse shows and episodes, play, scrub)");
+    let mut pointers = [0usize; POINTERS.len()];
+    let mut streams = [0usize; 32];
+    let mut ticks = 0u32;
+    log(&format!("ondemand: watching the ON DEMAND station {st:#x} and the radio object (open ON DEMAND, browse shows and episodes, play, scrub)"));
     while !crate::QUIT.load(std::sync::atomic::Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(250));
+        ticks += 1;
+        let t = started.elapsed().as_secs_f32();
+        for (k, &off) in POINTERS.iter().enumerate() {
+            let p = rq(st + off);
+            if p == pointers[k] { continue; }
+            pointers[k] = p;
+            if readable(p, 0x100) { dump(image, p, 0x100, &format!("ondemand: {t:.1} s: +{off:#x} now ->")); }
+            else { log(&format!("ondemand: {t:.1} s: +{off:#x} now {p:#x}")); }
+        }
+        // the stream list (+0x20, 8 bytes each, count at +0x14): each new stream object once
+        let n = (rd(st + 0x14) as usize).min(streams.len());
+        for i in 0..streams.len() {
+            let p = if i < n { rq(st + 0x20 + 8 * i) } else { 0 };
+            if p == streams[i] { continue; }
+            streams[i] = p;
+            if readable(p, 0x200) { dump(image, p, 0x200, &format!("ondemand: {t:.1} s: stream {i} ->")); }
+        }
         let cur = current_station(r);
+        if cur == st && ticks % 4 == 0 { log(&position_line(st, t)); }
         if cur != last_cur {
             let idx = (0..station_count(r) as usize).find(|&i| station_at(r, i) == cur);
             log(&format!("ondemand: {:.1} s: current station {cur:#x} (index {idx:?}), radio on {}",
