@@ -238,8 +238,9 @@ enum Command {
     /// Put NVIDIA's shader heap setting into this program's driver profile
     /// (`larp-gpu` `nvprofile.rs`). Exit code 0 set, 1 failed, 2 needs
     /// administrator rights, 3 nothing to do here.
-    // VILauncher reports the hyphenated spelling (#668).
-    #[command(visible_alias = "nv-profile")]
+    // VILauncher reports the hyphenated spelling (#668): here `nv-profile`
+    // is the fork's own command below, which shows the same setting with no
+    // arguments and sets it with `--mb`.
     Nvprofile,
     /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
     /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
@@ -480,9 +481,11 @@ mod tests {
 
     #[test]
     fn nvprofile_answers_to_nv_profile_too() {
+        let cli = Cli::try_parse_from(["vodka", "nvprofile"]).unwrap_or_else(|e| panic!("nvprofile: {e}"));
+        assert!(matches!(cli.command, Command::Nvprofile));
+        let cli = Cli::try_parse_from(["vodka", "nv-profile"]).unwrap_or_else(|e| panic!("nv-profile: {e}"));
+        assert!(matches!(cli.command, Command::NvProfile { .. }));
         for name in ["nvprofile", "nv-profile"] {
-            let cli = Cli::try_parse_from(["vodka", name]).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert!(matches!(cli.command, Command::Nvprofile), "{name}");
             let help = Cli::try_parse_from(["vodka", name, "--help"]).err().expect("subcommand help");
             assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{name}");
         }

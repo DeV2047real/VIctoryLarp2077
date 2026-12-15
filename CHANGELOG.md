@@ -47,6 +47,10 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   the runner, not taken from the game.
 * **The file log keeps every UI file** (`logs\files`): layouts and movies are now copied while the game loads too,
   each content once. The game's settings screen is read then, and was missing.
+* **Reflex 2 Frame Warp, build 21** (tomk134/vodka-fw v0.7.3-fw21, from its source): each frame is drawn with the
+  camera already turned ahead (`frame_warp_ahead`, 0.7), the warp turns up to `frame_warp_reach` degrees (1.9), a
+  truekeys option, and frame generation up to 6x. All in F10 > Picture and on Runner Options' Frames tab. It needs
+  NVIDIA's `nvngx_latewarp.dll` in `dlss\` or `streamline\`, which is not shipped here.
 * **Rebased on VODKA 0.7.3** (from 0.5.5): its renderer, pipelines, Frame Warp, Neural Rendering, first-person
   FOV, panel scale, save files and input are VODKA's now. The runner's settings menu keeps its look and tabs, with
   VODKA's new options on them (Frame Warp, Neural Rendering and its scale, first-person FOV), and VODKA's handling of

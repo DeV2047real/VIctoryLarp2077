@@ -248,8 +248,8 @@ fn replacements() {
             }
         }
     }
-    remove_leftovers(&sources, &out, &mut failed);
     compile_pending(jobs, &mut failed);
+    remove_leftovers(&sources, &out, &mut failed);
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
     stage_replacements(&out, &built);
 }

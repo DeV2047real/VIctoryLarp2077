@@ -1433,16 +1433,21 @@ mod tests {
             return;
         };
 
-        let path = std::env::temp_dir().join(format!("larp-panel-{}.ini", std::process::id()));
+        // [nvfix] A folder of its own: the menu's style file lies beside the settings file, and
+        // the fork's menu walks rows by tab only in the classic style.
+        let dir = std::env::temp_dir().join(format!("larp-panel-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.ini");
         let text = "[picture]\nfirst_person_fov = 91\npanel_scale = 75%\n";
         fs::write(&path, text).unwrap();
+        fs::write(menu_path(&path), "style = classic\n").unwrap();
         load(path.clone());
         let press = |action| {
             assert!(input(action, true));
             input(0, false);
         };
         let row = SETTINGS.iter()
-            .filter(|s| s.page == larp_game::settings::Page::Picture && !s.at_launch() && !s.ini_only())
+            .filter(|s| menu::tab_of(s) == 0)
             .position(|s| s.target == Target::PanelScale)
             .unwrap();
         press(TOGGLE);
@@ -1472,7 +1477,7 @@ mod tests {
         }
         press(TOGGLE);
         assert_eq!(first_person_fov(), Some(91.0));
-        fs::remove_file(path).unwrap();
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
