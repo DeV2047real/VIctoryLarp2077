@@ -389,7 +389,7 @@ fn input_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
 /// [`input_labels`] with the bound keys given: with them, a control shows
 /// the first of its keys that has a label; without, the stand-in pad's key.
 /// When KBM bindings are active and the right stick axes have no keyboard key
-/// (the mouse drives the right stick), right-stick prompts show `Mouse` / `M↑`
+/// (the mouse drives the right stick), a one-direction right-stick prompt shows `M↑`
 /// instead of the controller `(R)` stick icon.
 fn labels_for(
     bound: Option<&[(PadControl, Vec<u8>)]>,
@@ -437,7 +437,9 @@ fn right_stick_mouse_labels(controls: &[PadControl]) -> Option<Vec<&'static str>
         [PadControl::RightStickDown] => Some(vec!["M\u{2193}"]),
         [PadControl::RightStickLeft] => Some(vec!["M\u{2190}"]),
         [PadControl::RightStickRight] => Some(vec!["M\u{2192}"]),
-        _ => Some(vec!["Mouse"]),
+        // [nvfix] Two or more directions (the radio's VEHICLE / RADIO / ON DEMAND switch) keep the title's own
+        // (R) stick picture: the key caps look shows before a pad is first used, and "Mouse" read wrong there.
+        _ => None,
     }
 }
 
@@ -1659,8 +1661,8 @@ mod tests {
         assert_eq!(labels_for(Some(&bound), &[PadControl::A]), Some(vec!["Shift"]));
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightTrigger]), Some(vec!["LMB"]));
         assert_eq!(labels_for(Some(&bound), &[PadControl::X, PadControl::Y]), Some(vec!["Space", "5"]));
-        // Not bound to keyboard keys (the right stick is the mouse): show Mouse key caps
-        // instead of leaving the controller (R) stick icon.
+        // Not bound to keyboard keys (the right stick is the mouse): one direction shows a
+        // mouse key cap; several keep the controller (R) stick icon.
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightStickUp]), Some(vec!["M\u{2191}"]));
         assert_eq!(
             labels_for(
@@ -1672,7 +1674,7 @@ mod tests {
                     PadControl::RightStickRight,
                 ]
             ),
-            Some(vec!["Mouse"])
+            None
         );
         // Unbound non-stick control still keeps its gamepad picture.
         assert_eq!(labels_for(Some(&bound), &[PadControl::View]), None);
