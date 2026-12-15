@@ -94,8 +94,9 @@ use windows::core::Interface;
 use crate::host::{Host, HostList, transition};
 use crate::object::This;
 
-/// The most frames generated to one of the title's (a 4x rate).
-const MOST_GENERATED: u32 = 3;
+/// The most frames generated to one of the title's (a 6x rate; DLSS gives as many as the
+/// driver says, see [`most_for`]).
+const MOST_GENERATED: u32 = 5;
 
 /// The state our input copies are in between the lists that use them.
 const INPUT_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -1170,8 +1171,6 @@ struct Presenting {
     feature: Option<Arc<Feature>>,
     /// What a feature that could not be made was asked for: not asked again.
     refused: Option<Made>,
-    warp_field: Option<crate::framewarp::field::Field>,
-    field_refused: bool,
     /// Things lists of ours name, each until our fence passes its value.
     retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
     /// The pictures still to show of the title's last frame, with their times.
@@ -1211,8 +1210,6 @@ impl Presenting {
             pictures: None,
             feature: None,
             refused: None,
-            warp_field: None,
-            field_refused: false,
             retiring: Vec::new(),
             waiting: VecDeque::new(),
             last: None,
@@ -1917,17 +1914,6 @@ fn sl_stretched(side: &mut Presenting, window: [u32; 2], format: DXGI_FORMAT) ->
     Some(t)
 }
 
-// A field describes this frame's warp only. An unsuccessful warp can still
-// have recorded GPU work, but its output must never reach either picture.
-fn use_warped_picture(path: Option<crate::framewarp::WarpPath>, warped: bool, recorded: bool) -> bool {
-    use crate::framewarp::WarpPath;
-    warped && match path {
-        Some(WarpPath::FrameGeneration) => true,
-        Some(WarpPath::RotationField) => recorded,
-        _ => false,
-    }
-}
-
 /// The title presents a frame with DLSS chosen, `count` frames to be
 /// generated to each (0: off): its camera and inputs are given to Streamline
 /// for the present the caller then makes as it always does (false: the
@@ -2063,11 +2049,7 @@ fn streamline_frame(
     let stretch = size != window;
     let mut tagged = false;
     let mut warped_for_present: Option<ID3D12Resource> = None;
-    let path = crate::framewarp::generation_path(p.field_refused);
-    let mut work = crate::framewarp::WarpWork::default();
-    let mut field = p.warp_field.take();
-    let mut field_recorded = false;
-    let mut field_failed = false;
+    let mut distortion: Option<ID3D12Resource> = None;
     let ran = p.run(host, |list| {
         // SAFETY: an open list of ours; the title's picture read where its
         // layout holds a copy's read or bracketed to where one does; our
@@ -2082,7 +2064,9 @@ fn streamline_frame(
                     list.ResourceBarrier(&[transition(kept, D3D12_RESOURCE_STATE_RENDER_TARGET, PICTURE_REST)]);
                     crate::barriers::record_textures(list, &unread);
                 } else {
-                    let target = path.and_then(|path| {
+                    let (read, unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+                    crate::barriers::record_textures(list, &read);
+                    let fw_src = if crate::framewarp::with_fg_active() {
                         let fw_in = crate::framewarp::WarpFrameInputs {
                             depth: inputs.copies.depth.clone(),
                             depth_size: inputs.render,
@@ -2094,39 +2078,32 @@ fn streamline_frame(
                         crate::framewarp::record_warp(
                             host,
                             list,
-                            shown,
+                            &shown.texture,
+                            D3D12_RESOURCE_STATE_COPY_SOURCE,
                             window,
                             format,
                             &fw_in,
-                            path,
-                            &mut work,
+                            true,
                         )
-                    });
-                    // After the first warp explicitly write a zero field on
-                    // still frames. Never recycle the preceding rotation.
-                    if path == Some(crate::framewarp::WarpPath::RotationField) && (target.is_some() || field.is_some()) {
-                        match crate::framewarp::field::Field::ensure(&mut field, &host.device, window) {
-                            Ok(()) => {
-                                field_recorded = field.as_ref().is_some_and(|f| {
-                                    f.record(list, &view, &target.unwrap_or(view), constants.mvec_scale)
-                                });
-                                field_failed = !field_recorded;
-                            }
-                            Err(error) => {
-                                tracing::warn!(%error, "frame warp: could not create the DLSS-G distortion field");
-                                field_failed = true;
-                            }
-                        }
-                    }
-                    let fw_src = work.output.as_ref().filter(|_| use_warped_picture(path, target.is_some(), field_recorded));
-                    let (read, unread) = if fw_src.is_none() {
-                        crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE)
                     } else {
-                        Default::default()
+                        None
                     };
-                    crate::barriers::record_textures(list, &read);
+                    // The warp moved the picture and not the depth and the motion vectors:
+                    // DLSS-G is told by how much (zeros for a frame left unwarped).
+                    if crate::framewarp::with_fg_active() {
+                        distortion = crate::framewarp::record_distortion_field(
+                            host,
+                            list,
+                            &inputs.copies.depth,
+                            inputs.render,
+                            window,
+                            &view,
+                            constants.mvec_scale,
+                        );
+                    }
+                    let copy_from = fw_src.as_ref().unwrap_or(&shown.texture);
                     list.ResourceBarrier(&[transition(kept, PICTURE_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
-                    list.CopyResource(kept, fw_src.unwrap_or(&shown.texture));
+                    list.CopyResource(kept, copy_from);
                     list.ResourceBarrier(&[transition(kept, D3D12_RESOURCE_STATE_COPY_DEST, PICTURE_REST)]);
                     crate::barriers::record_textures(list, &unread);
                     if fw_src.is_some() {
@@ -2136,46 +2113,46 @@ fn streamline_frame(
             }
         }
         let extent = |w: u32, h: u32| crate::streamline::Extent { top: 0, left: 0, width: w, height: h };
-        tagged = crate::streamline::tag(
-            frame,
-            list,
-            crate::streamline::Tag {
-                texture: &inputs.copies.depth,
-                state: INPUT_REST.0 as u32,
-                extent: extent(inputs.render[0], inputs.render[1]),
-            },
-            crate::streamline::Tag {
-                texture: &inputs.copies.vectors,
-                state: INPUT_REST.0 as u32,
-                extent: extent(inputs.vectors_size[0], inputs.vectors_size[1]),
-            },
-            hudless.as_ref().map(|kept| crate::streamline::Tag {
-                texture: kept,
-                state: PICTURE_REST.0 as u32,
-                extent: extent(window[0], window[1]),
-            }),
-            field.as_ref().filter(|_| field_recorded).map(|f| crate::streamline::Tag {
-                texture: &f.texture,
-                state: crate::framewarp::field::REST.0 as u32,
-                extent: extent(f.size[0], f.size[1]),
-            }),
-        );
+        let tag_with = |field: Option<&ID3D12Resource>| {
+            crate::streamline::tag(
+                frame,
+                list,
+                crate::streamline::Tag {
+                    texture: &inputs.copies.depth,
+                    state: INPUT_REST.0 as u32,
+                    extent: extent(inputs.render[0], inputs.render[1]),
+                },
+                crate::streamline::Tag {
+                    texture: &inputs.copies.vectors,
+                    state: INPUT_REST.0 as u32,
+                    extent: extent(inputs.vectors_size[0], inputs.vectors_size[1]),
+                },
+                hudless.as_ref().map(|kept| crate::streamline::Tag {
+                    texture: kept,
+                    state: PICTURE_REST.0 as u32,
+                    extent: extent(window[0], window[1]),
+                }),
+                field.map(|field| crate::streamline::Tag {
+                    texture: field,
+                    state: INPUT_REST.0 as u32,
+                    extent: extent((window[0] / 2).max(1), (window[1] / 2).max(1)),
+                }),
+            )
+        };
+        tagged = tag_with(distortion.as_ref());
+        if !tagged && distortion.is_some() {
+            // Not at the cost of frame generation: once more without the field, and no more fields.
+            crate::framewarp::fg_field_refused();
+            distortion = None;
+            tagged = tag_with(None);
+        }
     });
     let has_hudless = hudless.is_some();
-    p.retire(Box::new((hudless, inputs.copies.clone())));
+    p.retire(Box::new((hudless, inputs.copies.clone(), distortion)));
     // NR can release its output on the very next present. Its own fence
     // covers evaluation, while this list has a later, independent fence.
     if shown.rest().is_some() {
         p.retire(Box::new(shown.texture.clone()));
-    }
-    if work.output.is_some() || field_recorded {
-        p.retire(Box::new((work, field.as_ref().filter(|_| field_recorded).cloned())));
-    }
-    if field_failed || (field_recorded && !tagged) {
-        p.field_refused = true;
-        tracing::warn!("frame warp: distortion field unavailable, leaving DLSS-G unwarped until resize");
-    } else {
-        p.warp_field = field;
     }
     if !ran || !tagged {
         *held(&SL_WARPED) = None;
@@ -2355,8 +2332,6 @@ pub(crate) fn before_resize() {
     if let Some(p) = held(&SL_SIDE).as_mut() {
         p.wait();
         p.reap();
-        p.warp_field = None;
-        p.field_refused = false;
     }
     let mut presenting = held(&PRESENTING);
     let Some(p) = presenting.as_mut() else { return };
@@ -2496,18 +2471,6 @@ mod tests {
             assert_eq!(super::read_nr(&mut slot, false, |i| Some(*i)), value);
             assert_eq!(slot, None);
             assert_eq!(super::read_nr(&mut slot, false, |i| Some(*i)), None);
-        }
-    }
-
-    #[test]
-    fn distortion_field_and_warped_picture_are_paired() {
-        use crate::framewarp::WarpPath::{FrameGeneration, RotationField};
-        for recorded in [false, true] {
-            assert!(!super::use_warped_picture(None, true, recorded));
-            assert!(!super::use_warped_picture(Some(RotationField), false, recorded));
-            assert!(!super::use_warped_picture(Some(FrameGeneration), false, recorded));
-            assert!(super::use_warped_picture(Some(FrameGeneration), true, recorded));
-            assert_eq!(super::use_warped_picture(Some(RotationField), true, recorded), recorded);
         }
     }
 

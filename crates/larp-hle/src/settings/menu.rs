@@ -190,7 +190,7 @@ const TABS: [(&str, Page); 8] = [
 ];
 
 /// [nvfix] The tab an option is shown on.
-fn tab_of(def: &larp_game::settings::Setting) -> usize {
+pub(super) fn tab_of(def: &larp_game::settings::Setting) -> usize {
     let key = def.key;
     match def.page {
         Page::Picture => match key {
@@ -198,8 +198,9 @@ fn tab_of(def: &larp_game::settings::Setting) -> usize {
             "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "upscaler_sharpener" | "ray_reconstruction"
             | "scaling_mode" | "taa" | "neural_rendering" | "neural_rendering_scale"
             | "texture_detail" => 2,
-            // [nvfix] Frame Warp is listed here too (VODKA keeps it to settings.ini).
-            "frame_generation" | "frame_generator" | "reflex" | "frame_warp" | "antilag2" => 3,
+            // [nvfix] Frame Warp and build 21's options for it.
+            "frame_generation" | "frame_generator" | "reflex" | "frame_warp" | "frame_warp_ahead" | "frame_warp_reach" | "frame_warp_truekeys"
+            | "antilag2" => 3,
             _ if key.starts_with("motion_blur") => 3,
             _ => 0,
         },
