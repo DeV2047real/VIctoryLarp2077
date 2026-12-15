@@ -117,6 +117,37 @@ pub static UNDERRUNS: AtomicU64 = AtomicU64::new(0);
 pub static SKIPS: AtomicU64 = AtomicU64::new(0);
 pub static SPINS_LOST: AtomicU64 = AtomicU64::new(0);
 pub static GATED: AtomicU64 = AtomicU64::new(0);
+/// While we feed: packets Windows marked as a glitch in Spotify's own output (its audio came late: what we pass on has
+/// a gap or a click, though our queue never runs dry), and silent packets (also a paused song).
+pub static SRC_GLITCHES: AtomicU64 = AtomicU64::new(0);
+pub static SRC_SILENT: AtomicU64 = AtomicU64::new(0);
+static BOOSTED: AtomicBool = AtomicBool::new(false);
+
+/// Capture thread: what Windows said of one packet of Spotify's output.
+pub fn note_source(silent: bool, glitch: bool) {
+    if !FEED.load(Ordering::Relaxed) { return; }
+    if silent { SRC_SILENT.fetch_add(1, Ordering::Relaxed); }
+    if glitch { SRC_GLITCHES.fetch_add(1, Ordering::Relaxed); }
+}
+
+/// While our station plays, Spotify's processes run above normal priority, so that a busy game (all cores at work
+/// while driving) does not make its audio late; back to normal when it stops. Only a class it has now is changed.
+fn spotify_priority(up: bool) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::*;
+    if BOOSTED.swap(up, Ordering::SeqCst) == up { return; }
+    let (from, to) = if up { (NORMAL_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS) } else { (ABOVE_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS) };
+    let mut changed = 0;
+    for pid in spotify_pids() {
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION, 0, pid);
+            if h.is_null() { continue; }
+            if GetPriorityClass(h) == from && SetPriorityClass(h, to) != 0 { changed += 1; }
+            CloseHandle(h);
+        }
+    }
+    log(&format!("inject: Spotify priority {} ({changed} processes)", if up { "above normal" } else { "normal again" }));
+}
 
 #[inline] fn f(bits: &AtomicU32) -> f32 { f32::from_bits(bits.load(Ordering::Relaxed)) }
 
@@ -373,10 +404,11 @@ pub unsafe extern "system" fn vi_inject_gain(p: *const u64) -> u32 {
 }
 
 pub fn stats() -> String {
-    format!("calls {} hits {} blocks {} underruns {} skips {} lost {} gated {} queued {:.0} ms local-file gain {:+.1} dB",
+    format!("calls {} hits {} blocks {} underruns {} skips {} lost {} gated {} queued {:.0} ms local-file gain {:+.1} dB; Spotify's output: glitches {} silent {}",
         CALLS.load(Ordering::Relaxed), HITS.load(Ordering::Relaxed), BLOCKS.load(Ordering::Relaxed), UNDERRUNS.load(Ordering::Relaxed),
         SKIPS.load(Ordering::Relaxed), SPINS_LOST.load(Ordering::Relaxed), GATED.load(Ordering::Relaxed),
-        QUEUED.load(Ordering::Relaxed) as f64 * 1000.0 / SR, f(&NORM_DB))
+        QUEUED.load(Ordering::Relaxed) as f64 * 1000.0 / SR, f(&NORM_DB),
+        SRC_GLITCHES.load(Ordering::Relaxed), SRC_SILENT.load(Ordering::Relaxed))
 }
 
 // ---- Spotify's own output (runs on the link thread; COM initialized there) ----
@@ -509,10 +541,12 @@ impl SpotifyVolume {
         }
         COMP.store((1.0 / V_LOW).to_bits(), Ordering::SeqCst);
         if !FEED.swap(true, Ordering::SeqCst) { log("inject: feeding on"); }
+        spotify_priority(true);
     }
 
     fn restore_now(&mut self) {
         FEED.store(false, Ordering::SeqCst);
+        spotify_priority(false);
         COMP.store(1f32.to_bits(), Ordering::SeqCst);
         let (v, muted) = self.saved.unwrap_or((1.0, false));
         let sess = unsafe { spotify_sessions() };
@@ -533,6 +567,7 @@ impl SpotifyVolume {
     /// Link thread exit (unload): put the volume back now.
     pub fn shutdown(&mut self) {
         FEED.store(false, Ordering::SeqCst);
+        spotify_priority(false);
         if self.saved.is_some() { self.restore_now(); }
     }
 }
