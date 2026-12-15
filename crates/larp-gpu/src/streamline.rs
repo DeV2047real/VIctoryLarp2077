@@ -75,7 +75,8 @@ const fn dlssg_result_ok(result: i32) -> bool {
 const BUFFER_DEPTH: u32 = 0;
 const BUFFER_MOTION_VECTORS: u32 = 1;
 const BUFFER_HUDLESS: u32 = 2;
-/// Streamline 2.14.16 sl_core_types.h, kBufferTypeBidirectionalDistortionField.
+/// `kBufferTypeBidirectionalDistortionField`: how the final colour was distorted after the depth and
+/// the motion vectors were made (RG distorted to undistorted, BA undistorted to distorted).
 const BUFFER_DISTORTION: u32 = 50;
 
 /// `ResourceLifecycle::eOnlyValidNow`: Streamline copies the resource on
@@ -1006,8 +1007,16 @@ pub(crate) struct Tag<'a> {
 
 /// Tags frame `frame`'s depth, motion vectors and (if there is one) its
 /// HUD-less picture on `list`, which runs before its present: Streamline
-/// copies each there.
-pub(crate) fn tag(frame: u64, list: &ID3D12GraphicsCommandList, depth: Tag, vectors: Tag, hudless: Option<Tag>, distortion: Option<Tag>) -> bool {
+/// copies each there. `distortion` is the distortion field of a picture
+/// warped after its depth and motion vectors were made (Frame Warp).
+pub(crate) fn tag(
+    frame: u64,
+    list: &ID3D12GraphicsCommandList,
+    depth: Tag,
+    vectors: Tag,
+    hudless: Option<Tag>,
+    distortion: Option<Tag>,
+) -> bool {
     let Some(api) = api() else { return false };
     let Some(token) = token(api, frame) else { return false };
     let resource = |t: &Tag| {
@@ -1160,7 +1169,7 @@ pub(crate) fn dlssg_rearm(count: u32) -> Option<u32> {
     // next present retries instead of reporting a cache hit.
     GIVEN.store(0, Relaxed);
     dlssg(false, 1)?;
-    let requested = count.clamp(1, 3);
+    let requested = count.clamp(1, 5);
     let cap = STEPPED_DOWN_MAX.load(Relaxed);
     Some(if cap > 0 { requested.min(cap) } else { requested })
 }
