@@ -7,6 +7,10 @@
 //! 2. for regions holding several of the keys (the catalog, not one script value), the qwords pointing at or just
 //!    before each copy: the array or object that lists the shows and episodes, and its count;
 //! 3. dumps what the station's +0x5f8 object (changes per show) and +0x360 asset point at, with their regions.
+//! Sixth pass (the fifth log found a table of {parent u32, child u32, flag u32} rows, 12 bytes each, behind an object
+//! with a vtable, where the ON DEMAND station 0x48548c26 has 7 children): the whole table, the owner and vtable
+//! (image-relative, for Ghidra), every child's and parent's text (text-table entries {key, 0, object}, object+8 ->
+//! UTF-8) and the records holding each ON DEMAND child.
 //! All reads go through ReadProcessMemory on our own process, so memory freed meanwhile fails the read instead of the
 //! game.
 use crate::log;
@@ -17,12 +21,6 @@ use windows_sys::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION,
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 /// As the radio menu and the episode list showed them (2026-12-15 screenshots).
-/// Text keys from the fourth log, and two keys stored beside the show's in the game's data.
-const KEYS: [(u32, &str); 9] = [(0x167d345f, "show Vice City True Stories"), (0xd95e4942, "episode Fatal Incursion"),
-    (0xa4aa3661, "episode Drunk Kings"), (0x0e4dacc7, "episode The Safe Trap"), (0x83b15aab, "Camila Fuentes"),
-    (0x75787adf, "Camila Fuentes"), (0xedbd5cf7, "beside the show"), (0xe7c61ca5, "beside the show"),
-    (0x48548c26, "ON DEMAND station")];
-const MOST_KEY_HITS: usize = 60;
 const CHUNK: usize = 16 << 20;
 const MOST_PARENTS: usize = 12;
 
@@ -79,17 +77,18 @@ fn each_chunk(mut f: impl FnMut(usize, &[u8])) {
     }
 }
 
-/// 4-aligned u32s equal to any of `keys`: key -> where (at most MOST_KEY_HITS each).
-fn find_u32s(keys: &[u32]) -> HashMap<u32, Vec<usize>> {
+/// 4-aligned u32s equal to any of `keys`: key -> where (at most `most` each).
+fn find_u32s(keys: &[u32], most: usize) -> HashMap<u32, Vec<usize>> {
     let mut out: HashMap<u32, Vec<usize>> = HashMap::new();
+    let set: HashSet<u32> = keys.iter().copied().collect();
     let mut low = vec![false; 1 << 16];
     for &k in keys { low[(k & 0xffff) as usize] = true; }
     each_chunk(|at, b| {
         for (i, q) in b.chunks_exact(4).enumerate() {
             let v = u32::from_le_bytes(q.try_into().unwrap());
-            if low[(v & 0xffff) as usize] && keys.contains(&v) {
+            if low[(v & 0xffff) as usize] && set.contains(&v) {
                 let e = out.entry(v).or_default();
-                if e.len() < MOST_KEY_HITS { e.push(at + 4 * i); }
+                if e.len() < most { e.push(at + 4 * i); }
             }
         }
     });
@@ -128,51 +127,103 @@ fn region_text(a: usize) -> String {
     format!("region {base:#x} +{size:#x} {kind} prot {prot:#x}")
 }
 
-fn dump_ptr(what: &str, p: usize, len: usize) {
-    if p == 0 { log(&format!("odcat: {what}: null")); return; }
-    log(&format!("odcat: {what} -> {p:#x} ({}):{}", region_text(p), hex_around(p, 0, len)));
+fn image_base() -> usize { unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) as usize } }
+
+fn rd32(a: usize) -> Option<u32> {
+    let mut b = [0u8; 4];
+    read(a, &mut b).then(|| u32::from_le_bytes(b))
 }
 
-pub fn run(st: usize) {
+/// Printable UTF-8 at `p` (3..=120 bytes, ending in a 0).
+fn text_at(p: usize) -> Option<String> {
+    let mut b = [0u8; 128];
+    if p < 0x10000 || !read(p, &mut b) { return None; }
+    let n = b.iter().position(|&c| c == 0)?;
+    if n < 3 || n > 120 { return None; }
+    let s = std::str::from_utf8(&b[..n]).ok()?;
+    s.chars().all(|c| !c.is_control()).then(|| s.to_string())
+}
+
+fn ptr_note(p: usize, img: usize) -> String {
+    if p >= img && p < img + 0x2000_0000 { format!("image+{:#x}", p - img) } else { format!("{p:#x}") }
+}
+
+pub fn run(_st: usize) {
     let t0 = std::time::Instant::now();
-    log("odcat: looking for the ON DEMAND catalog: the shows' and episodes' keys, the records holding them and what points at those (takes a few minutes)");
-    // 3 first, while the episode plays
-    let asset = rq(st + 0x360);
-    dump_ptr("station +0x360 (asset)", asset, 0x200);
-    let cur = rq(st + 0x5f8);
-    dump_ptr("station +0x5f8 (playing)", cur, 0x100);
-    if cur != 0 {
-        for o in [0usize, 8, 0x18] { dump_ptr(&format!("station +0x5f8 object +{o:#x}"), rq(cur + o), 0x200); }
-    }
-    let keys: Vec<u32> = KEYS.iter().map(|k| k.0).collect();
-    let found = find_u32s(&keys);
-    log(&format!("odcat: keys searched in {:.0} s", t0.elapsed().as_secs_f32()));
-    // which regions hold several different keys
-    let mut per_region: HashMap<usize, HashSet<u32>> = HashMap::new();
-    for (k, at) in &found { for &a in at { per_region.entry(region_of(a).0).or_default().insert(*k); } }
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    for &(key, what) in &KEYS {
-        let at = found.get(&key).cloned().unwrap_or_default();
-        log(&format!("odcat: key {key:#010x} ({what}) at {} places", at.len()));
-        for a in at {
-            let (base, ..) = region_of(a);
-            let several = per_region.get(&base).map_or(0, HashSet::len);
-            log(&format!("  {a:#x} ({}, {several} keys there):{}", region_text(a), hex_around(a, 0x40, 0xc0)));
-            if several >= 2 && ranges.len() < 400 { ranges.push(((a & !7).saturating_sub(0x80), a + 4)); }
+    let img = image_base();
+    log(&format!("odtree: reading the ON DEMAND parent/child table and naming its keys (image {img:#x}; takes a few minutes)"));
+    // 1. the table: rows {0x48548c26, child, 0|1} 12 bytes apart
+    let hits = find_u32s(&[crate::ondemand::ON_DEMAND_HASH], 200).remove(&crate::ondemand::ON_DEMAND_HASH).unwrap_or_default();
+    let row = |a: usize| -> Option<(u32, u32, u32)> { Some((rd32(a)?, rd32(a + 4)?, rd32(a + 8)?)) };
+    let mut tables = Vec::new();
+    let mut headers: Vec<(usize, usize)> = Vec::new();
+    for &a in &hits {
+        let (Some(r0), Some(r1)) = (row(a), row(a + 12)) else { continue };
+        if r0.2 <= 1 && r1.0 == r0.0 && r1.2 <= 1 && !tables.iter().any(|&(s, e)| a >= s && a <= e) {
+            // back to the vtable: the first 8-aligned qword before the rows that points into the image
+            let mut h = a & !7;
+            let mut found = 0;
+            while h > (a & !7) - 0x2000 { h -= 8; let q = rq(h); if q >= img && q < img + 0x2000_0000 { found = h; break; } }
+            tables.push((a, a + 12 * 200));
+            log(&format!("odtree: rows at {a:#x}, header at {found:#x} ({}):{}", region_text(a),
+                         if found != 0 { hex_around(found, 0x20, 0x60) } else { String::new() }));
+            if found != 0 {
+                headers.push((found, found + 0x28));
+                log(&format!("odtree: vtable {}", ptr_note(rq(found), img)));
+                let rows_start = found + 0x28;
+                let n = rd32(found + 0x18).unwrap_or(0).min(400) as usize;
+                log(&format!("odtree: {n} rows from {rows_start:#x} (count read at header+0x18; check it against the dump)"));
+            }
         }
     }
-    ranges.sort();
-    ranges.dedup();
-    let parents = find_pointers_into(&ranges);
-    log(&format!("odcat: pointers searched by {:.0} s", t0.elapsed().as_secs_f32()));
-    let mut shown = HashSet::new();
-    for (k, at) in &parents {
-        let (lo, hi) = ranges[*k];
-        for &p in at {
-            let target = rq(p);
-            log(&format!("odcat: {p:#x} ({}) points at {target:#x} (in {lo:#x}..{hi:#x})", region_text(p)));
-            if shown.insert(p & !0x3f) { log(&format!("  around it:{}", hex_around(p, 0x60, 0x100))); }
+    // walk each table's rows both ways from the first ON DEMAND row while they look like rows (flag 0/1)
+    let mut all: Vec<(u32, u32, u32)> = Vec::new();
+    for &(a, _) in &tables {
+        let mut s = a;
+        while let Some(r) = row(s - 12) { if r.2 > 1 || r.0 == 0 || s - 12 < a - 12 * 400 { break; } s -= 12; }
+        let mut e = a;
+        while let Some(r) = row(e) { if r.2 > 1 || r.0 == 0 || e > a + 12 * 400 { break; } e += 12; }
+        log(&format!("odtree: table {s:#x}..{e:#x}, {} rows:", (e - s) / 12));
+        let mut x = s;
+        while x < e { let r = row(x).unwrap(); log(&format!("  {x:#x}: {:#010x} -> {:#010x} flag {}", r.0, r.1, r.2)); all.push(r); x += 12; }
+        break;
+    }
+    // 2. who points at the header (the owner, for Ghidra)
+    headers.sort();
+    for (k, at) in find_pointers_into(&headers) {
+        for p in at {
+            log(&format!("odtree: {p:#x} ({}) points at {:#x} (header {:#x}):{}", region_text(p), rq(p), headers[k].0,
+                         hex_around(p, 0x40, 0xc0)));
         }
     }
-    log(&format!("odcat: done in {:.0} s", t0.elapsed().as_secs_f32()));
+    // 3. names: text-table entries {key, 0, object} with object+8 -> text, or {key, 0, text}
+    let mut keys: Vec<u32> = all.iter().flat_map(|r| [r.0, r.1]).collect();
+    keys.extend([0x167d345fu32, 0xe7c61ca5, 0x94934b51]);
+    keys.sort();
+    keys.dedup();
+    let found = find_u32s(&keys, 200);
+    log(&format!("odtree: {} keys searched in {:.0} s", keys.len(), t0.elapsed().as_secs_f32()));
+    let od_children: HashSet<u32> = all.iter().filter(|r| r.0 == crate::ondemand::ON_DEMAND_HASH).map(|r| r.1).collect();
+    for k in &keys {
+        let at = found.get(k).cloned().unwrap_or_default();
+        let mut names = Vec::new();
+        for &a in &at {
+            if rd32(a + 4) != Some(0) { continue; }
+            let o = rq(a + 8);
+            if let Some(t) = text_at(rq(o + 8)) { names.push(t); } else if let Some(t) = text_at(o) { names.push(format!("(direct) {t}")); }
+        }
+        names.sort();
+        names.dedup();
+        log(&format!("odtree: key {k:#010x}{}: {} copies, text {:?}", if od_children.contains(k) { " (ON DEMAND child)" } else { "" },
+                     at.len(), names));
+        if od_children.contains(k) || *k == 0x167d345f {
+            let mut shown = HashSet::new();
+            for &a in at.iter().take(40) {
+                if tables.iter().any(|&(s, e)| a >= s - 12 * 400 && a <= e) { continue; }
+                if !shown.insert(a & !0x7f) { continue; }
+                log(&format!("  {a:#x} ({}):{}", region_text(a), hex_around(a, 0x40, 0xc0)));
+            }
+        }
+    }
+    log(&format!("odtree: done in {:.0} s", t0.elapsed().as_secs_f32()));
 }
