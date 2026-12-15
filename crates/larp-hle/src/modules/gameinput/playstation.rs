@@ -404,7 +404,7 @@ pub(super) fn install_hook() {
     // what the title does for its pad, so only with a PlayStation pad connected at the start.
     let active = present();
     let size = crate::mousehook::image_size(base);
-    let log = matches!(std::env::var("LARP_PAD_EFFECTS_LOG").as_deref(), Ok("1"));
+    let log = effects_log();
     // SAFETY: `base` is the mapped title image (`size` bytes) and title code is not running yet.
     unsafe {
         larp_loader::vehicle_notch::install(base, size, log, active);
@@ -436,6 +436,14 @@ unsafe extern "system" fn apply_hook(
         unsafe { capture(base, list) };
     }
     result
+}
+
+/// `LARP_PAD_EFFECTS_LOG=1`: log each change of a trigger's effect (and of the R2 notch).
+#[cfg(windows)]
+fn effects_log() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| matches!(std::env::var("LARP_PAD_EFFECTS_LOG").as_deref().map(str::trim), Ok("1")));
+    *ON
 }
 
 /// Logs each effect kind and target the first time the title sends it.
@@ -522,7 +530,12 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
         };
         // A release is no effect: the pad loop sends the pad its release.
         let bytes = super::ps5_trigger::scale_encoded(super::ps5_trigger::encode(effect), trigger_intensity());
-        *slot = if bytes[0] == 0x05 { [0; 11] } else { bytes };
+        let bytes = if bytes[0] == 0x05 { [0; 11] } else { bytes };
+        // [nvfix] As xmem's VICTORY_PAD_EFFECTS_LOG: each change of a trigger's effect.
+        if *slot != bytes && effects_log() {
+            tracing::info!(trigger = if target == 2 { "L2" } else { "R2" }, ?effect, "pad effect: trigger changed");
+        }
+        *slot = bytes;
     }
     *HOOKED
         .lock()

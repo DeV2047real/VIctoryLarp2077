@@ -6,6 +6,8 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **`LARP_PAD_EFFECTS_LOG=1` logs each change of a DualSense trigger's effect**, as the xmem runner's
+  `VICTORY_PAD_EFFECTS_LOG` does (it logged only the R2 notch before).
 * **DualSense: adaptive triggers on by default, as the PS5 build makes them.** The title's trigger effects are read
   with the PS5 build's kinds and encodings (lobomfz/VIctory-xmem, by way of VODKA) in place of an earlier guess; its
   light bar colours go to the pad; R2 has the PS5's notch in vehicles; one rumble strength is split between the motors
