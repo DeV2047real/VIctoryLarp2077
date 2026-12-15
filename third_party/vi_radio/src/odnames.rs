@@ -17,6 +17,7 @@
 //! and shows with the object's bytes, and what points at the records (the list the menu reads).
 //! All reads go through ReadProcessMemory on our own process, so memory freed meanwhile fails the read instead of the
 //! game.
+#![allow(dead_code)] // research helpers kept for the next pass
 use crate::log;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -69,9 +70,12 @@ fn rq(a: usize) -> usize {
 }
 
 /// Every region in chunks: (address of chunk, bytes).
-fn each_chunk(mut f: impl FnMut(usize, &[u8])) {
+fn each_chunk(f: impl FnMut(usize, &[u8])) { each_chunk_in(0, usize::MAX, f) }
+
+fn each_chunk_in(lo: usize, hi: usize, mut f: impl FnMut(usize, &[u8])) {
     let mut buf = vec![0u8; CHUNK];
     for (base, size) in regions() {
+        if base + size <= lo || base >= hi { continue; }
         let mut off = 0;
         while off < size {
             let n = (size - off).min(CHUNK);
@@ -82,12 +86,14 @@ fn each_chunk(mut f: impl FnMut(usize, &[u8])) {
 }
 
 /// 4-aligned u32s equal to any of `keys`: key -> where (at most `most` each).
-fn find_u32s(keys: &[u32], most: usize) -> HashMap<u32, Vec<usize>> {
+fn find_u32s(keys: &[u32], most: usize) -> HashMap<u32, Vec<usize>> { find_u32s_in(keys, most, 0, usize::MAX) }
+
+fn find_u32s_in(keys: &[u32], most: usize, lo: usize, hi: usize) -> HashMap<u32, Vec<usize>> {
     let mut out: HashMap<u32, Vec<usize>> = HashMap::new();
     let set: HashSet<u32> = keys.iter().copied().collect();
     let mut low = vec![false; 1 << 16];
     for &k in keys { low[(k & 0xffff) as usize] = true; }
-    each_chunk(|at, b| {
+    each_chunk_in(lo, hi, |at, b| {
         for (i, q) in b.chunks_exact(4).enumerate() {
             let v = u32::from_le_bytes(q.try_into().unwrap());
             if low[(v & 0xffff) as usize] && set.contains(&v) {
@@ -158,64 +164,54 @@ fn text_of(key: u32, entries: &HashMap<u32, Vec<usize>>) -> Option<String> {
 const OD_EPISODES: [u32; 7] = [0x4ab68b88, 0x89b9a10b, 0x5c7cc68e, 0x10162c39, 0xedbd5cf7, 0xa36c4852, 0x6478a208];
 const SHOW_KEYS: [u32; 3] = [0x167d345f, 0xe7c61ca5, 0x7a9bf852];
 
-pub fn run(_st: usize) {
+fn enabled() -> bool {
+    let toml = std::fs::read_to_string(crate::our_dir().join("vi_radio.toml")).unwrap_or_default();
+    crate::link::toml_bool(&toml, "od_experiment").unwrap_or(false)
+}
+
+/// The type's bytes, and any text its qwords (or what they point at) lead to.
+fn describe(what: &str, p: usize) {
+    log(&format!("odexp: {what} {p:#x} ({}):{}", region_text(p), hex_around(p, 0x20, 0x120)));
+    for i in 0..0x24usize {
+        let q = rq(p - 0x20 + 8 * i);
+        if let Some(t) = text_at(q) { log(&format!("  +{:#x} -> {q:#x} \"{t}\"", 8 * i as isize - 0x20)); }
+        else if let Some(t) = text_at(rq(q)) { log(&format!("  +{:#x} -> {q:#x} -> \"{t}\"", 8 * i as isize - 0x20)); }
+    }
+}
+
+/// Episode id -> (show key it should have, offset to change, new value, what it tests).
+const CHANGES: [(u32, u32, usize, u32, &str); 2] = [
+    (0x6478a208, 0x4229204a, 16, 0x94934b51, "A: Drunk Kings' episode gets the title of Vice City True Stories #047"),
+    (0x10162c39, 0xe7c61ca5, 8, 0x8ed8dc4e, "B: The Safe Trap's episode moves to Final Act"),
+];
+
+pub fn experiment() {
+    if !enabled() { return; }
     let t0 = std::time::Instant::now();
-    log("odrec: reading the ON DEMAND episode records (takes a few minutes)");
-    let mut keys: Vec<u32> = OD_EPISODES.to_vec();
-    keys.extend(SHOW_KEYS);
-    let found = find_u32s(&keys, 200);
-    log(&format!("odrec: ids searched in {:.0} s", t0.elapsed().as_secs_f32()));
-    // records: {type ptr (8-aligned, into the 0x28.. data), show u32, episode u32, text u32, 1}
-    let mut types: HashMap<usize, usize> = HashMap::new();
-    for e in OD_EPISODES {
-        for &a in found.get(&e).map(Vec::as_slice).unwrap_or(&[]) {
-            if (a - 4) % 8 != 0 || rd32(a + 8) != Some(1) { continue; }
-            let t = rq(a - 12);
-            if t > 0x1_0000_0000 && t < 0x100_0000_0000 { *types.entry(t).or_default() += 1; }
+    log("odexp: od_experiment = true: changing two ON DEMAND episode records (restart the game to undo)");
+    let ids: Vec<u32> = CHANGES.iter().map(|c| c.0).collect();
+    // the game's data may still be loading: try for about two minutes
+    let mut found = HashMap::new();
+    for _ in 0..6 {
+        found = find_u32s_in(&ids, 50, 0x2_0000_0000, 0x3_0000_0000);
+        if found.values().all(Vec::is_empty) { found = find_u32s(&ids, 50); }
+        if found.values().any(|v| v.iter().any(|&a| rd32(a + 8) == Some(1))) { break; }
+        std::thread::sleep(std::time::Duration::from_secs(20));
+    }
+    log(&format!("odexp: searched in {:.0} s", t0.elapsed().as_secs_f32()));
+    let mut described = HashSet::new();
+    for &(id, show, off, new, what) in &CHANGES {
+        let rec = found.get(&id).into_iter().flatten().map(|&a| a - 12)
+            .find(|&r| r % 8 == 0 && rd32(r + 8) == Some(show) && rd32(r + 20) == Some(1) && rq(r) > 0x1_0000_0000);
+        let Some(r) = rec else { log(&format!("odexp: {what}: record not found, nothing changed")); continue; };
+        let (base, _, kind, prot) = region_of(r);
+        if base == 0 || kind != "private" || prot & 0x04 == 0 { log(&format!("odexp: {what}: {r:#x} not writable ({kind} {prot:#x})")); continue; }
+        let before = rd32(r + off);
+        unsafe { core::ptr::write_volatile((r + off) as *mut u32, new); }
+        log(&format!("odexp: {what}: record {r:#x} +{off} {:#010x} -> {:#010x}", before.unwrap_or(0), rd32(r + off).unwrap_or(0)));
+        for (label, t) in [("record type", rq(r)), ("list type before the records", rq(r - 0x20))] {
+            if t > 0x1_0000_0000 && described.insert(t) { describe(label, t); }
         }
     }
-    log(&format!("odrec: record types (type ptr: episode records seen): {:x?}", types));
-    // maps {key, 0, object}: each episode's and show's object
-    for k in &keys {
-        for &a in found.get(k).map(Vec::as_slice).unwrap_or(&[]) {
-            if a % 8 != 0 || rd32(a + 4) != Some(0) { continue; }
-            let o = rq(a + 8);
-            if o < 0x1_0000_0000 || o > 0x100_0000_0000 { continue; }
-            log(&format!("odrec: map entry {a:#x} key {k:#010x} -> object {o:#x}:{}", hex_around(o, 0, 0x60)));
-        }
-    }
-    // every record of those types
-    let type_set: Vec<u64> = types.keys().map(|&t| t as u64).collect();
-    let mut records: Vec<usize> = Vec::new();
-    if !type_set.is_empty() {
-        let (lo, hi) = (*type_set.iter().min().unwrap(), *type_set.iter().max().unwrap());
-        each_chunk(|at, b| {
-            for (i, q) in b.chunks_exact(8).enumerate() {
-                let v = u64::from_le_bytes(q.try_into().unwrap());
-                if v >= lo && v <= hi && type_set.contains(&v) && records.len() < 400 { records.push(at + 8 * i); }
-            }
-        });
-    }
-    log(&format!("odrec: {} records of those types by {:.0} s", records.len(), t0.elapsed().as_secs_f32()));
-    let mut texts: Vec<u32> = Vec::new();
-    for &r in &records { for o in [8usize, 12, 16] { if let Some(v) = rd32(r + o) { texts.push(v); } } }
-    texts.sort();
-    texts.dedup();
-    let entries = find_u32s(&texts, 60);
-    log(&format!("odrec: {} keys named by {:.0} s", texts.len(), t0.elapsed().as_secs_f32()));
-    let name = |k: Option<u32>| k.map(|k| format!("{k:#010x} {:?}", text_of(k, &entries).unwrap_or_default())).unwrap_or_default();
-    for &r in &records {
-        log(&format!("odrec: record {r:#x} type {:#x}: show {} | id {} | text {} | {:?} {:?}:{}", rq(r), name(rd32(r + 8)),
-                     name(rd32(r + 12)), name(rd32(r + 16)), rd32(r + 20), rd32(r + 24), hex_around(r, 0x20, 0x60)));
-    }
-    // what points at the records
-    let mut ranges: Vec<(usize, usize)> = records.iter().map(|&r| (r, r + 0x18)).collect();
-    ranges.sort();
-    ranges.dedup();
-    for (k, at) in find_pointers_into(&ranges) {
-        for p in at {
-            log(&format!("odrec: {p:#x} ({}) points at {:#x} (record {:#x}):{}", region_text(p), rq(p), ranges[k].0, hex_around(p, 0x40, 0xc0)));
-        }
-    }
-    log(&format!("odrec: done in {:.0} s", t0.elapsed().as_secs_f32()));
+    log("odexp: done: open ON DEMAND and look at Drunk Kings' episode title, Final Act's episodes and The Safe Trap");
 }

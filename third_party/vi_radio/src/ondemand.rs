@@ -23,6 +23,7 @@ fn enabled() -> bool {
 }
 
 pub fn start(image: usize, r: usize) {
+    let _ = std::thread::Builder::new().name("odexp".into()).spawn(crate::odnames::experiment);
     if !enabled() { return; }
     unsafe { survey(image, r); }
     let _ = std::thread::Builder::new().name("ondemand".into()).spawn(move || unsafe { watch(image, r) });
@@ -142,7 +143,6 @@ unsafe fn watch(image: usize, r: usize) {
         if cur == st && names_at.is_none() { names_at = Some(t + 15.0); }
         if names_at.is_some_and(|at| t >= at) && !names_done {
             names_done = true;
-            let _ = std::thread::Builder::new().name("odnames".into()).spawn(move || crate::odnames::run(st));
         }
         if cur != last_cur {
             let idx = (0..station_count(r) as usize).find(|&i| station_at(r, i) == cur);
