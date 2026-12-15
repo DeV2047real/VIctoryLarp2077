@@ -92,7 +92,7 @@ fn ptr_ok_u16(at: u64) -> bool {
 }
 
 /// The mapped image's size, from its headers.
-fn image_size(base: usize) -> usize {
+pub(crate) fn image_size(base: usize) -> usize {
     // SAFETY: a mapped image keeps its headers: `e_lfanew` at 0x3c, and the
     // 64-bit optional header's `SizeOfImage` at NT headers + 0x50.
     unsafe {

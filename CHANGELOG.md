@@ -6,6 +6,11 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **DualSense: adaptive triggers on by default, as the PS5 build makes them.** The title's trigger effects are read
+  with the PS5 build's kinds and encodings (lobomfz/VIctory-xmem, by way of VODKA) in place of an earlier guess; its
+  light bar colours go to the pad; R2 has the PS5's notch in vehicles; one rumble strength is split between the motors
+  as on the PS5. They were off unless `LARP_DS_TRIGGERS=1`, which only `launch.ps1` set (VI Launcher does not run
+  it). `LARP_DS_TRIGGERS=0` turns them off, `LARP_DS_TRIGGER_STRENGTH` makes them weaker.
 * **The Spotify icon is drawn after Spotify's own logo** (its three waves as they are, not hand-drawn ones).
 * **Bluetooth station: steadier while driving.** Spotify runs above normal priority while the station plays (normal
   again when it stops), and the mod's capture of it runs above the game's busy threads. The mod's log now counts the

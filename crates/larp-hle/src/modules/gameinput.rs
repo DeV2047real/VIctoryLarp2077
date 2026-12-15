@@ -28,6 +28,7 @@ pub mod mnk;
 pub mod mouse;
 mod modlist;
 mod playstation;
+mod ps5_trigger;
 mod script;
 mod sdl;
 mod stats;
