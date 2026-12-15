@@ -6,6 +6,47 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Spotify on the game's phone**: an icon beside the Browser's opens Spotify's own page over the whole screen, with
+  no browser bars. It uses the browser's program and sign-ins, so one sign-in does for both. It is a remote: pick the
+  PC as the device in Spotify, and the Bluetooth station plays it. Y goes to the search; the rest of the pad is as in
+  the browser. `LARP_PHONE_BROWSER=0` takes both icons away.
+* **The phone's browser asks for the phone form of a tab's first page too** (it got the one for computers), and the
+  keyboard comes up for fields a page shows only after the click, and stays when a page only changes its address.
+* **The Spotify station is called Bluetooth**, with a picture of its own on the radio wheel: it plays what the
+  Spotify app on this PC plays, as a car plays a phone's music. Build and install it again with
+  `tools\build-spotify-radio.ps1`.
+* **That station plays 4 dB louder** than the game's own. `louder_db` in `vi_radio.toml` (beside the mod) sets another
+  value, 0 to 12. Peaks that would go over full scale are turned down in time instead of clipped.
+* **A web browser on the game's phone**: a globe in a row of its own under the apps, reached with down, opens real
+  web pages on the phone's screen: an address and search field and a bookmark star on top; back, forward, home,
+  bookmarks and tabs at the foot; a keyboard picked key by key. Microsoft Edge (or Google Chrome), as installed,
+  draws the pages with no window, on a profile of its own in `%LOCALAPPDATA%\larp\browser`, without the
+  graphics card and below the game's priority; it starts when the browser is first opened. The picture is shown in
+  place of a texture the phone already draws (`NOTIFICATION_HEADPHONES`), in memory only; no game file is written.
+  Downloads are refused and only web addresses are opened. Pad: left stick pointer, right stick or cross scroll, A
+  click, Y address, X reload, bumpers back and forward, B closes. Off with `LARP_PHONE_BROWSER=0`; the first page
+  is `LARP_BROWSER_HOME`. Seen working in the game. (At first it stayed at "Opening Microsoft Edge", because VI Launcher ran as
+  administrator, and Edge started with those rights starts itself again without them and drops its connection. It is
+  now always started with the player's plain rights, and with the player's plain environment: the launcher's
+  "run as administrator" setting otherwise reached Edge through the game in `__COMPAT_LAYER`. Should it still end at
+  once, the next try writes what Edge says of it to the log.)
+* **The pause menu no longer sticks after Runner Options closes.** The game got no input until every key and button
+  was let go, and a media key left down by another program (Play/Pause, as seen) never was. The host's media, volume,
+  browser and launch keys are no longer taken as input, and that wait ends after VODKA's 2 seconds whatever is held.
+* **The phone's other apps no longer show over the open browser**, and there is one Back prompt (B or circle), not
+  two.
+* **Your own picture of the pad in the game's settings** (Control Scheme): with PlayStation prompts the game's Xbox
+  controller is replaced by `pictures\dualsense.png` from `%LOCALAPPDATA%\larp` (or from the runner's folder, or
+  the file `LARP_PAD_PICTURE` names). Any PNG with a clear ground does. It is written over the game's texture
+  `CONTROLLER` as that is uploaded, in the texture's own format; no game file is touched, and no picture is shipped.
+* **Black outlines in Runner Options**, as in the game's own settings: around the key badges beside the tabs, and
+  around the words and buttons at the foot, which are now the size of the game's.
+* **Options is now Runner Options**, in the pause menu and as the settings menu's title, in all seven languages.
+* **Runner Options looks like the game's own settings**: their background fade and colours, framed tabs, the picked
+  row fading out along a slant, row lines that thin out, and palm trees at the foot's right. The palms are drawn by
+  the runner, not taken from the game.
+* **The file log keeps every UI file** (`logs\files`): layouts and movies are now copied while the game loads too,
+  each content once. The game's settings screen is read then, and was missing.
 * **Rebased on VODKA 0.7.3** (from 0.5.5): its renderer, pipelines, Frame Warp, Neural Rendering, first-person
   FOV, panel scale, save files and input are VODKA's now. The runner's settings menu keeps its look and tabs, with
   VODKA's new options on them (Frame Warp, Neural Rendering and its scale, first-person FOV), and VODKA's handling of
