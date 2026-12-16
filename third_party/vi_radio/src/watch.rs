@@ -83,6 +83,9 @@ unsafe fn apply() -> u32 {
     CloseHandle(snap); n
 }
 
+/// Re-apply the watchpoints (threads started since the last call have none).
+pub fn reapply() -> u32 { unsafe { apply() } }
+
 #[no_mangle]
 pub unsafe extern "system" fn vi_watch_set(arg: *const u64) -> u32 {
     let a = *arg as usize;

@@ -275,14 +275,14 @@ fn unlock_enabled() -> bool {
 /// Fourteenth log: the ON DEMAND episodes are 0x50-byte records {u32 number, type 0x11, flag, 0x80, aa aa, .., u32 parent
 /// (+0xc)}, numbered in a row under one parent; the 7 the menu shows have flag 0, the 14 others flag 1. `od_unlock = true`
 /// sets every flag-1 record of that run to 0 (in memory; restarting the game undoes it): do more episodes show up?
-fn unlock_locked(dk: usize) {
+fn unlock_locked(dk: usize) -> usize {
     let is_rec = |r: usize, parent: u32| {
         let mut b = [0u8; 16];
         read(r, &mut b) && b[4] == 0x11 && b[6] == 0x80 && b[7] == 0xaa && b[8] == 0xaa
             && u32::from_le_bytes(b[12..16].try_into().unwrap()) == parent
     };
-    let Some(parent) = rd32(dk + 0xc) else { return };
-    if !is_rec(dk, parent) { log(&format!("odunlock: {dk:#x} is not an episode record; nothing changed:{}", hex_around(dk, 0x10, 0x30))); return; }
+    let Some(parent) = rd32(dk + 0xc) else { return 0 };
+    if !is_rec(dk, parent) { log(&format!("odunlock: {dk:#x} is not an episode record; nothing changed:{}", hex_around(dk, 0x10, 0x30))); return 0; }
     let mut first = dk;
     while is_rec(first - 0x50, parent) { first -= 0x50; }
     let mut r = first;
@@ -299,6 +299,7 @@ fn unlock_locked(dk: usize) {
     }
     log(&format!("odunlock: {} records under parent {parent:#x} from {first:#x}; {changed} unlocked", (r - first) / 0x50));
     let _ = refs; // done in tests 16-17
+    first
 }
 
 /// Fifteenth test: clearing the flag showed the hidden episodes, so these records are what the menu lists. What else
@@ -468,6 +469,38 @@ fn links3(base: usize) {
     log(&format!("odlink3: done in {:.0} s", t0.elapsed().as_secs_f32()));
 }
 
+/// Twentieth log: nothing in memory points at the show lists (the game finds them by number when it needs them), so
+/// catch the code that reads them: hardware read watchpoints (watch.rs) on Safe Trap's and VCTS's list counts, Safe
+/// Trap #021's record header and its 0x0f object, for 8 minutes while the user browses ON DEMAND. The readers' addresses
+/// and stacks go to Ghidra: that code shows how a number becomes an object and where the station's shows come from.
+#[cfg(feature = "dev")]
+fn watch_shows(base: usize, first_record: usize) {
+    let lists: Vec<usize> = { let first = base + 0x5ec994; let mut v = vec![first]; let mut a = first + 4;
+        while a < first + 0x400 && v.len() < 5 { let mut b = [0u8; 13];
+            if read(a, &mut b) && b[4..8] == [0; 4] && b[8] == 2 && b[9..13] == [0xaa; 4] { v.push(a); } a += 4; } v };
+    let st = lists.iter().copied().find(|&l| rd32(l) == Some(0x2176cf));
+    let vc = lists.iter().copied().find(|&l| rd32(l) == Some(0x2176bd));
+    let rec = (first_record != 0).then(|| first_record + 16 * 0x50).filter(|&r| rd32(r) == Some(0x20223e));
+    let (Some(st), Some(vc), Some(rec)) = (st, vc, rec) else {
+        log(&format!("odwatch: not found: Safe Trap list {st:x?}, VCTS list {vc:x?}, record 0x20223e {:x?} (first record {first_record:#x})", rec)); return; };
+    log(&format!("odwatch: Safe Trap list {st:#x}:{}", hex_around(st, 0, 0x60)));
+    log(&format!("odwatch: record 0x20223e {rec:#x}:{}", hex_around(rec, 0, 0x50)));
+    for a in [st + 0x10, vc + 0x10, rec, st + 0x28] {
+        let v = a as u64;
+        unsafe { crate::watch::vi_watch_set(&v); }
+    }
+    log("odwatch: watching for 8 minutes: open ON DEMAND, look at the shows and their episodes, play one");
+    for m in 1..=16 {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        let n = crate::watch::reapply();
+        if m % 2 == 0 { log(&format!("odwatch: {} min ({n} threads)", m / 2)); unsafe { crate::watch::vi_watch_dump(std::ptr::null()); } }
+    }
+    unsafe { crate::watch::vi_watch_clear(std::ptr::null()); }
+    log("odwatch: done");
+}
+#[cfg(not(feature = "dev"))]
+fn watch_shows(_: usize, _: usize) { log("odwatch: needs the dev build"); }
+
 pub fn catalog() {
     if !catalog_enabled() { return; }
     std::thread::sleep(std::time::Duration::from_secs(60));
@@ -530,8 +563,8 @@ pub fn catalog() {
             // everything from just before the first episode to past the last: the shows' objects may sit between
             let (lo, hi) = (offs.iter().flatten().min().copied().unwrap_or(0) as usize, offs.iter().flatten().max().copied().unwrap_or(0) as usize);
             log(&format!("odcat2: data +{lo:#x}..+{:#x}:{}", hi + 0x80, hex_around(base + lo, 0x100, hi - lo + 0x180)));
-            if unlock_enabled() { unlock_locked(base + offs[6].unwrap_or(0) as usize + 0x10); }
-            links3(base);
+            let first_record = if unlock_enabled() { unlock_locked(base + offs[6].unwrap_or(0) as usize + 0x10) } else { 0 };
+            watch_shows(base, first_record);
             for (e, off) in EPISODES.iter().zip(&offs) {
                 let Some(off) = off else { continue };
                 let o = base + *off as usize;
