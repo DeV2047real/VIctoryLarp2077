@@ -167,8 +167,9 @@ pub fn read_show(dir: &std::path::Path, n: usize) -> Option<Show> {
 }
 
 /// The most songs one show gets. VIEW EPISODES worked with 52 and crashed the game with 113 (the menu's episode list
-/// has a fixed size somewhere in between), so a longer folder becomes volumes of at most this many.
-pub const MAX_EPISODES: usize = 50;
+/// has a fixed size somewhere in between), so a longer folder becomes volumes of at most this many: 52, the most
+/// known to work.
+pub const MAX_EPISODES: usize = 52;
 
 /// Folders with more than MAX_EPISODES songs become "<name> Vol. 1", "Vol. 2", ... of nearly equal size, in order,
 /// each with the folder's logo.
@@ -505,9 +506,9 @@ mod tests {
     fn long_folders_become_volumes() {
         let ep = |i: usize| Episode { title: format!("s{i}"), path: format!("s{i}.mp3").into() };
         let show = |n: usize, tag: &str| Show { name: "Big".into(), tag: tag.into(), episodes: (0..n).map(ep).collect(), logo: None, icon: 0 };
-        let out = split_long(vec![show(14, "p0"), show(113, "p1"), show(50, "p2"), show(51, "p3")]);
+        let out = split_long(vec![show(14, "p0"), show(113, "p1"), show(52, "p2"), show(53, "p3")]);
         let sizes: Vec<usize> = out.iter().map(|s| s.episodes.len()).collect();
-        assert_eq!(sizes, [14, 38, 38, 37, 50, 26, 25]);
+        assert_eq!(sizes, [14, 38, 38, 37, 52, 27, 26]);
         assert_eq!(out[1].name, "Big Vol. 1"); assert_eq!(out[3].name, "Big Vol. 3"); assert_eq!(out[3].tag, "p1v3");
         assert_eq!(out[3].episodes[0].title, "s76"); assert_eq!(out[0].name, "Big");
         assert!(out.iter().all(|s| s.episodes.len() <= MAX_EPISODES));
