@@ -16,6 +16,9 @@ static HANDLER: AtomicUsize = AtomicUsize::new(0);
 const NREAD: usize = 128;
 static KEYS: [AtomicUsize; NREAD] = [const { AtomicUsize::new(0) }; NREAD];
 static COUNTS: [AtomicU32; NREAD] = [const { AtomicU32::new(0) }; NREAD];
+/// rbp, rsp, rsi of the first hit inside the script VM's handlers (image+0x3de2000..0x3dec000): the script thread,
+/// the VM frame (program object at rsp+0x50) and the program counter
+pub static VM_CTX: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
 
 unsafe extern "system" fn handler(ep: *mut EXCEPTION_POINTERS) -> i32 {
     let rec = &*(*ep).ExceptionRecord; let ctx = &mut *(*ep).ContextRecord;
@@ -34,6 +37,13 @@ unsafe extern "system" fn handler(ep: *mut EXCEPTION_POINTERS) -> i32 {
                 Err(w) if w == key => { COUNTS[i].fetch_add(1, Ordering::Relaxed); break; }
                 Err(_) => continue,
             }
+        }
+    }
+    {
+        let image = crate::image_base(); let rip = ctx.Rip as usize;
+        if rip >= image + 0x3de2000 && rip < image + 0x3dec000 && VM_CTX[0].load(Ordering::Relaxed) == 0 {
+            VM_CTX[1].store(ctx.Rsp as usize, Ordering::Relaxed); VM_CTX[2].store(ctx.Rsi as usize, Ordering::Relaxed);
+            VM_CTX[0].store(ctx.Rbp as usize, Ordering::Release);
         }
     }
     if first {

@@ -490,8 +490,10 @@ fn watch_shows(base: usize, first_record: usize) {
         unsafe { crate::watch::vi_watch_set(&v); }
     }
     log("odwatch: watching for 8 minutes: open ON DEMAND, look at the shows and their episodes, play one");
+    let mut dumped = false;
     for m in 1..=16 {
         std::thread::sleep(std::time::Duration::from_secs(30));
+        if !dumped { dumped = dump_script(); }
         let n = crate::watch::reapply();
         if m % 2 == 0 { log(&format!("odwatch: {} min ({n} threads)", m / 2)); unsafe { crate::watch::vi_watch_dump(std::ptr::null()); } }
     }
@@ -610,6 +612,43 @@ fn watch_lists() {
 }
 #[cfg(not(feature = "dev"))]
 fn watch_lists() { log("odwatch2: needs the dev build"); }
+
+/// Twenty-eighth test: the script VM's opcodes and operands are decoded now (opcode word * 0x3315, operand bytes
+/// xor key then * 0x6d), so save the whole menu script: its code, its program object and the script's data areas,
+/// as od_dump_<address>.bin files next to the log. Returns true once saved.
+#[cfg(feature = "dev")]
+fn dump_script() -> bool {
+    use std::sync::atomic::Ordering;
+    let rbp = crate::watch::VM_CTX[0].load(Ordering::Acquire);
+    if rbp == 0 { return false; }
+    let rsp = crate::watch::VM_CTX[1].load(Ordering::Relaxed); let rsi = crate::watch::VM_CTX[2].load(Ordering::Relaxed);
+    let s = rq(rbp + 0x48); let prog = rq(rsp + 0x50); let prog2 = rq(s + 8); let code = rq(prog + 0xe8);
+    log(&format!("odscript: thread {rbp:#x} state {s:#x} program {prog:#x} (state+8 {prog2:#x}) code {code:#x} pc {rsi:#x}"));
+    log(&format!("odscript: thread:{}", hex_around(rbp, 0, 0x200)));
+    log(&format!("odscript: state:{}", hex_around(s, 0, 0x80)));
+    log(&format!("odscript: program:{}", hex_around(prog, 0, 0x200)));
+    // every pointer in the program object and the state: the start of what it points at
+    for base in [prog, s] {
+        for i in 0..0x40 { let v = rq(base + 8 * i);
+            if v > 0x10000 && v < 0x8000_0000_0000 && v % 4 == 0 && rq(v) != 0 {
+                log(&format!("odscript: [{base:#x}+{:#x}] -> {v:#x} ({}):{}", 8 * i, region_text(v), hex_around(v, 0, 0x60)));
+            } }
+    }
+    let targets = [code, rsi, rq(s + 0x10), rq(s + 0x18), rq(s + 0x20), rq(s + 0x28), rq(prog + 0xe0), rq(prog + 0xf0)];
+    // save the whole region of the code, the pc, and each data area the state points at (up to 64 MB each, once)
+    let dir = std::path::Path::new(&std::env::var("LOCALAPPDATA").unwrap_or_default()).join("larp").join("mods");
+    let mut saved: Vec<usize> = Vec::new();
+    for t in targets {
+        let Some(&(rb, rs)) = regions().iter().find(|&&(b, n)| t >= b && t < b + n) else { continue };
+        if saved.contains(&rb) || rs > 64 << 20 { log(&format!("odscript: skip region {rb:#x} +{rs:#x}")); continue; }
+        saved.push(rb);
+        let mut buf = vec![0u8; rs];
+        if !read(rb, &mut buf) { log(&format!("odscript: can't read {rb:#x}")); continue; }
+        let f = dir.join(format!("od_dump_{rb:x}.bin"));
+        match std::fs::write(&f, &buf) { Ok(()) => log(&format!("odscript: saved {rb:#x} +{rs:#x} to {}", f.display())), Err(e) => log(&format!("odscript: {e}")) }
+    }
+    true
+}
 
 pub fn catalog() {
     if !catalog_enabled() { return; }
