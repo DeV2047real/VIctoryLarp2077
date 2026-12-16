@@ -50,3 +50,6 @@ the shader cache of VODKA 0.7.2 and later.
 
 * `VIctoryLarp2077-VODKA-1.4.zip`: the complete package (use this).
 * `victorylarp2077.exe`: only for this same package.
+
+SHA-256 of the zip: `a0ce2861220408ab8bdbca6a32481439404e2c6ebf2d856f70d73328acadba8a`
+SHA-256 of victorylarp2077.exe: `6e17d0f192bb3805185611eb6429337924eccb5a4f4585b6603443c1d90ddeed`
