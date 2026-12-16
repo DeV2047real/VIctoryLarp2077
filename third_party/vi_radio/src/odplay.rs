@@ -181,6 +181,11 @@ unsafe fn donors() -> Vec<u64> {
     let mut wheel_icons: Vec<u64> = vec![crate::icon::VAULT_ICON_KEY];
     let rows: Vec<(u32, u64)> = (0..n.min(512)).map(|i| (rd(tab + i * 0x18), rq(tab + i * 0x18 + 8) as u64)).collect();
     for &(h, ic) in &rows { if wheel.contains(&h) || h == crate::setup::RC_HASH { wheel_icons.push(ic); } }
+    // what the table holds (test 43 found no donor)
+    log(&format!("odplay: UI table {tab:#x}: {n} rows, wheel {} stations; rows (station, icon):", wheel.len()));
+    for chunk in rows.chunks(6) {
+        log(&format!("odplay:   {}", chunk.iter().map(|&(h, ic)| format!("{h:08x}{} {ic:#x}", if wheel.contains(&h) { "w" } else { "" })).collect::<Vec<_>>().join(", ")));
+    }
     let mut out = Vec::new();
     for &(h, ic) in rows.iter().rev() {
         if ic == 0 || h == crate::setup::RC_HASH || h == crate::setup::NAME_DONOR || wheel.contains(&h) || wheel_icons.contains(&ic) || out.contains(&ic) { continue; }
