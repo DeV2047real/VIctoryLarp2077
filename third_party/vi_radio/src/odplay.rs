@@ -168,13 +168,38 @@ pub fn read_show(dir: &std::path::Path, n: usize) -> Option<Show> {
 
 // ---- logos ----
 
-/// Art ID of a show's logo: our own, unknown to the game (icon.rs answers lookups for it).
-pub fn art_key(tag: &str) -> u64 { 0x564c_5200_0000_0000 | crate::songs::joaat(&format!("vlr_od_{tag}_art")) as u64 }
+/// Art values the game's scripts give to things (test 44's scan of the show-list script and others): never borrowed,
+/// loaded or not.
+const GAME_ART: [u64; 23] = [0x21fd665a20b574de, 0xa39dfd584840876e, 0x2381b30237aeb399, 0x42f49cf5ecb2d171, 0x9356b9f36943ed24,
+    0xd24270890c94617a, 0xc6533a830e01c505, 0xd24cfd9b36727c10, 0xc50ee19a0facaae1, 0xee4a2ee8892072a1, 0x7f9e22b7be73e536,
+    0xd8d82c294c96e7e8, 0x87bbb694783b651c, 0xd3f2915d7c915ab6, 0x74a89eacbf14ef7a, 0xe68877380d74c6a6, 0x7f9823c73700f193,
+    0x156f0d13148b5b28, 0xd569e67c3f0a4929, 0xc84816f912eedcb5, 0x54f34928580282d4, 0x2653ea1b8ec17e33, crate::icon::VAULT_ICON_KEY];
 
-/// Each show with a picture gets an art ID of its own, with its picture (icon.rs).
-fn logos(shows: &mut [Show]) {
+/// Logo keys: pictures of the show pictures' type (Vice City True Stories' value's low 12 bits; test 46: a picture of
+/// another type kept its own shape), not loaded (nothing shows them now), not given to anything by the scripts we know
+/// and not a wheel station's icon. Test 48: an art ID of our own crashes On Demand (the game finds a picture's details
+/// by where its value sits in the registry's tables), so a logo borrows one of these.
+unsafe fn donors() -> Vec<u64> {
+    use crate::game::*;
     let image = crate::image_base();
-    let vcts = u64::from_le_bytes(VCTS_VALUE);
+    let ty = u64::from_le_bytes(VCTS_VALUE) & 0xfff;
+    let all = crate::icon::art_keys_of_type(image, ty);
+    let mut wheel_icons: Vec<u64> = Vec::new();
+    let r = radio_object(image);
+    if r != 0 {
+        let tab = rq(r + crate::setup::O_TAB); let n = (rd(r + crate::setup::O_TAB_CNT) & 0xffff) as usize;
+        if tab != 0 { for i in 0..n.min(512) { wheel_icons.push(rq(tab + i * 0x18 + 8) as u64); } }
+    }
+    let loaded = all.iter().filter(|a| a.1 != 0).count();
+    let free: Vec<u64> = all.iter().filter(|&&(k, s)| s == 0 && !GAME_ART.contains(&k) && !wheel_icons.contains(&k)).map(|a| a.0).collect();
+    log(&format!("odplay: pictures of type {ty:#x}: {} ({loaded} loaded), {} free to borrow", all.len(), free.len()));
+    for c in all.chunks(8).take(12) { log(&format!("odplay:   {}", c.iter().map(|(k, s)| format!("{k:#018x}{}", if *s != 0 { "*" } else { "" })).collect::<Vec<_>>().join(" "))); }
+    free
+}
+
+/// Each show with a picture borrows a free picture key of the show type and gets its picture in that key's slot.
+fn logos(shows: &mut [Show]) {
+    let mut keys = unsafe { donors() }.into_iter();
     for s in shows.iter_mut() {
         let Some(p) = s.logo.clone() else { log(&format!("odplay: \"{}\" has no picture: Vice City True Stories' art", s.name)); continue };
         let px = match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| crate::art::decode_icon(&b).map_err(|e| e.to_string())) {
@@ -182,10 +207,10 @@ fn logos(shows: &mut [Show]) {
             Ok(None) => { log(&format!("odplay: {} is no usable picture", p.display())); continue; }
             Err(e) => { log(&format!("odplay: {}: {e}", p.display())); continue; }
         };
-        let key = art_key(&s.tag);
-        match unsafe { crate::icon::own_art(image, key, vcts, &px) } {
-            Ok(slot) => { s.icon = key; log(&format!("odplay: \"{}\" logo {} -> art {key:#x} (slot {slot})", s.name, p.display())); }
-            Err(e) => log(&format!("odplay: \"{}\" logo: {e}; Vice City True Stories' art", s.name)),
+        let Some(key) = keys.next() else { log("odplay: no free picture key left for a logo"); break };
+        if crate::icon::add_logo(key, &px) {
+            s.icon = key;
+            log(&format!("odplay: \"{}\" logo {} -> picture key {key:#x}", s.name, p.display()));
         }
     }
 }
@@ -342,8 +367,8 @@ fn run(shows: Vec<Show>) {
         let st = status();
         // when it first runs, and once a minute after
         if (st.0 && !last.0) || (st.0 && tries % 20 == 0 && said < 30) { last = st; said += 1;
-            log(&format!("odplay: our function has run: {}, marker calls {}; {}; show names banked {}, art lookups {}", st.0, st.1, crate::odaudio::stats(),
-                crate::songs::BANKED.load(Ordering::Relaxed), crate::icon::own_hits())); }
+            log(&format!("odplay: our function has run: {}, marker calls {}; {}; show names banked {}", st.0, st.1, crate::odaudio::stats(),
+                crate::songs::BANKED.load(Ordering::Relaxed))); }
         std::thread::sleep(Duration::from_secs(3));
     }
 }

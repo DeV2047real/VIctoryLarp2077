@@ -210,6 +210,7 @@ unsafe fn art(image: usize) {
 /// Keep our texture in The Vault's slot (lib.rs calls this a few times a second): swap it in once the game has
 /// streamed the icon in, again if the game reloads it or gives it another slot; forget the slot if it is released.
 pub unsafe fn keep(image: usize) {
+    keep_logos(image);
     if ICON_BUF.load(Ordering::SeqCst) == 0 { return; }
     tls_ready(image);
     if ICON_TEX.load(Ordering::SeqCst) == 0 {
@@ -308,104 +309,80 @@ pub unsafe extern "system" fn vi_icon_install(_: *const u64) -> u32 {
     0
 }
 
-// ---- ON DEMAND show logos (odplay.rs): art IDs of our own ----
-//
-// The art registry (image+0x4f66960: key -> pointer to a u64, or 0) is the game's sorted read-only tables. Its value:
-// the picture's type in the low 12 bits, its texture slot in the top 16 (0: not loaded). Slots are 16 bytes
-// {texture, u16 refs (+0x400 a user), u16 next free, u8 loaded level, ..}; free ones form a lock-free list whose head
-// (image+0x9c3e1b8) holds the first free index in its low 16 bits and a tag in its top 32 (push/pop as image+0x516b6b0).
-// Each logo gets: a slot popped off that list, filled like a loaded square show picture's (Vice City True Stories')
-// with our texture and a base of refs the game never takes back (so it is never freed), and a value of its own that a
-// detour of the lookup returns for our key. Nothing of the game's is changed: no key, slot or texture of its own.
+// ---- ON DEMAND show logos (odplay.rs): the same swap for donor icon keys our shows carry ----
 
-const G_SLOT_FREE: usize = 0x9c3e1b8;
-const PRO_LOOKUP: [u8; 5] = [0x56, 0x48, 0x83, 0xec, 0x20]; // push rsi; sub rsp, 0x20
-const MAX_OWN: usize = 16;
-static OWN_KEYS: [std::sync::atomic::AtomicU64; MAX_OWN] = [const { std::sync::atomic::AtomicU64::new(0) }; MAX_OWN];
-static OWN_VALUES: [std::sync::atomic::AtomicU64; MAX_OWN] = [const { std::sync::atomic::AtomicU64::new(0) }; MAX_OWN];
-static OWN_N: AtomicUsize = AtomicUsize::new(0);
-static ORIG_LOOKUP: AtomicUsize = AtomicUsize::new(0);
-static OWN_HITS: AtomicUsize = AtomicUsize::new(0);
-static LOOKUP_PATCH: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
+struct Logo { key: u64, buf: usize, tex: usize, entry: usize, old: usize }
+static LOGOS: Mutex<Vec<Logo>> = Mutex::new(Vec::new());
 
-unsafe extern "system" fn lookup_hook(key: u64) -> usize {
-    let n = OWN_N.load(Ordering::Acquire);
-    for i in 0..n {
-        if OWN_KEYS[i].load(Ordering::Relaxed) == key { OWN_HITS.fetch_add(1, Ordering::Relaxed); return &OWN_VALUES[i] as *const _ as usize; }
-    }
-    let f: unsafe extern "system" fn(u64) -> usize = std::mem::transmute(ORIG_LOOKUP.load(Ordering::Relaxed));
-    f(key)
+/// Slot index the registry gives an icon key (None: not registered; Some(0): registered, not loaded).
+pub unsafe fn slot_of(image: usize, key: u64) -> Option<usize> { slot_index(image, key) }
+
+/// Show `px` (256x256 RGBA8) wherever the game draws icon `key` (a donor: an off-wheel station's icon).
+pub fn add_logo(key: u64, px: &[u8]) -> bool {
+    if px.len() != PIXELS { return false; }
+    let buf = unsafe { VirtualAlloc(std::ptr::null(), 0x40000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as usize;
+    if buf == 0 { return false; }
+    unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), buf as *mut u8, PIXELS); }
+    LOGOS.lock().unwrap().push(Logo { key, buf, tex: 0, entry: 0, old: 0 });
+    true
 }
 
-/// The registry's own answer (never ours).
-unsafe fn game_lookup(image: usize, key: u64) -> usize {
-    let o = ORIG_LOOKUP.load(Ordering::SeqCst);
-    let f: unsafe extern "system" fn(u64) -> usize = std::mem::transmute(if o != 0 { o } else { image + probe::FN_LOOKUP });
-    f(key)
-}
-
-pub fn own_hits() -> usize { OWN_HITS.load(Ordering::Relaxed) }
-
-/// A free texture slot of the game's, taken off its free list for good (0: none).
-unsafe fn pop_slot(image: usize, slots: usize) -> usize {
-    let head = &*((image + G_SLOT_FREE) as *const std::sync::atomic::AtomicU64);
-    loop {
-        let h = head.load(Ordering::SeqCst);
-        let idx = (h & 0xffff) as usize;
-        if idx == 0 { return 0; }
-        let next = rw(slots + 16 * idx + 10) as u64;
-        let new = ((h & 0xffff_ffff_0000_0000) | next).wrapping_add(0x1_0000_0000);
-        if head.compare_exchange(h, new, Ordering::SeqCst, Ordering::SeqCst).is_ok() { return idx; }
-    }
-}
-
-/// Art ID `key` (unknown to the game) for `px` (256x256 RGBA8), shaped like the loaded picture of `like` (a show's
-/// art the game has loaded: Vice City True Stories'). Ok: the slot index.
-pub unsafe fn own_art(image: usize, key: u64, like: u64, px: &[u8]) -> Result<usize, String> {
-    if px.len() != PIXELS { return Err("picture is not 256x256".into()); }
-    if game_lookup(image, key) != 0 { return Err(format!("{key:#x} is the game's")); }
-    let n = OWN_N.load(Ordering::SeqCst);
-    if n >= MAX_OWN { return Err("no room for another logo".into()); }
-    let e = game_lookup(image, like);
-    if e == 0 { return Err(format!("{like:#x} unknown")); }
-    let packed = rq(e) as u64;
-    let tidx = (packed >> 48) as usize;
+/// keep(): each logo's texture into its key's slot once the game has loaded that icon (and again if it reloads it).
+unsafe fn keep_logos(image: usize) {
+    let Ok(mut logos) = LOGOS.try_lock() else { return };
+    if logos.is_empty() { return; }
     let slots = rq(image + G_SLOTS);
-    if tidx == 0 || slots == 0 { return Err(format!("{like:#x}'s picture is not loaded ({packed:#x})")); }
-    let tmpl = slots + 16 * tidx;
-    let buf = VirtualAlloc(std::ptr::null(), 0x40000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) as usize;
-    if buf == 0 { return Err("no memory".into()); }
-    std::ptr::copy_nonoverlapping(px.as_ptr(), buf as *mut u8, PIXELS);
-    tls_ready(image);
-    let t = create_over(image, buf);
-    if t == 0 || view_record(t) == 0 { return Err("texture not made".into()); }
-    let idx = pop_slot(image, slots);
-    if idx == 0 { return Err("no free texture slot".into()); }
-    let se = slots + 16 * idx;
-    // as the template's (loaded level etc.), then ours: refs the game never takes back, not on the free list
-    std::ptr::copy_nonoverlapping((tmpl + 8) as *const u8, (se + 8) as *mut u8, 8);
-    core::ptr::write_unaligned((se + 8) as *mut u16, 0x1000);
-    core::ptr::write_unaligned((se + 10) as *mut u16, 0);
-    wq(se, t);
-    OWN_KEYS[n].store(key, Ordering::SeqCst);
-    OWN_VALUES[n].store((packed & 0x0000_ffff_ffff_ffff) | ((idx as u64) << 48), Ordering::SeqCst);
-    OWN_N.store(n + 1, Ordering::Release);
-    if ORIG_LOOKUP.load(Ordering::SeqCst) == 0 {
-        let page = crate::hook::near_page(image).ok_or("no free page near the image")?;
-        let mut at = page;
-        crate::hook::detour(&mut at, image + probe::FN_LOOKUP, &PRO_LOOKUP, lookup_hook as *const () as usize, false, &ORIG_LOOKUP, &LOOKUP_PATCH)?;
+    if slots == 0 { return; }
+    for l in logos.iter_mut() {
+        let Some(idx) = slot_index(image, l.key) else { continue };
+        if idx == 0 { continue; }
+        let e = slots + 16 * idx;
+        let cur = rq(e);
+        if cur == 0 { continue; }
+        if l.tex == 0 {
+            tls_ready(image);
+            let t = create_over(image, l.buf);
+            if t == 0 || view_record(t) == 0 { log(&format!("icon: show logo {:#x}: texture not made", l.key)); l.buf = 0; continue; }
+            l.tex = t;
+        }
+        if cur != l.tex {
+            if !ours(cur) { l.old = cur; }
+            l.entry = e;
+            wq(e, l.tex);
+            log(&format!("icon: show logo {:#x}: slot entry {e:#x} texture {cur:#x} -> ours {:#x}", l.key, l.tex));
+        }
     }
-    log(&format!("icon: own art {key:#x}: slot {idx} (entry {se:#x}: {:#018x} {:#018x}), texture {t:#x}, value {:#018x}; like {like:#x} (slot {tidx}: {:#018x} {:#018x})",
-        rq(se), rq(se + 8), OWN_VALUES[n].load(Ordering::SeqCst), rq(tmpl), rq(tmpl + 8)));
-    Ok(idx)
+    logos.retain(|l| l.buf != 0);
 }
 
-#[inline] unsafe fn rw(a: usize) -> u16 { core::ptr::read_unaligned(a as *const u16) }
-
-/// The lookup detour out (our slots stay taken: the game may still hold them).
 unsafe fn remove_logos() {
-    OWN_N.store(0, Ordering::SeqCst);
-    if !LOOKUP_PATCH.lock().unwrap().is_empty() { crate::hook::undo_detours(&LOOKUP_PATCH); log("icon: art lookup detour removed"); }
+    if let Ok(mut logos) = LOGOS.lock() {
+        for l in logos.iter() { if l.entry != 0 && l.old != 0 && rq(l.entry) == l.tex { wq(l.entry, l.old); } }
+        logos.clear();
+    }
+}
+
+
+// The art registry's tables (image+0x4f66960's second search): a u32 count at G_ART_TABLES - 8, then pointers to
+// tables {+0 values (u64 each), +0x10 keys (sorted u64), +0x20 u32 count, +0x30 u8 1 = in use}.
+const G_ART_TABLES: usize = 0x929cf20;
+
+/// Every art key whose value has picture type `ty` (low 12 bits), with its slot (0: not loaded).
+pub unsafe fn art_keys_of_type(image: usize, ty: u64) -> Vec<(u64, usize)> {
+    let mut out = Vec::new();
+    let n = rd(image + G_ART_TABLES - 8) as usize;
+    if n == 0 || n > 4096 { log(&format!("icon: art tables: count {n}?")); return out; }
+    for t in 0..n {
+        let tab = rq(image + G_ART_TABLES + 8 * t);
+        if tab == 0 || !probe::readable(tab, 0x38) || rb(tab + 0x30) != 1 { continue; }
+        let (vals, keys, cnt) = (rq(tab), rq(tab + 0x10), rd(tab + 0x20) as usize);
+        if vals == 0 || keys == 0 || cnt == 0 || cnt > 1 << 22 || !probe::readable(keys, cnt * 8) || !probe::readable(vals, cnt * 8) { continue; }
+        for i in 0..cnt {
+            let v = rq(vals + 8 * i) as u64;
+            if v & 0xfff == ty { out.push((rq(keys + 8 * i) as u64, (v >> 48) as usize)); }
+        }
+    }
+    out
 }
 
 /// Undo the swap (the texture itself stays; nothing frees it).
