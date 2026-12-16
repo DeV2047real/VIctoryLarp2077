@@ -298,6 +298,22 @@ fn unlock_locked(dk: usize) {
         r += 0x50;
     }
     log(&format!("odunlock: {} records under parent {parent:#x} from {first:#x}; {changed} unlocked", (r - first) / 0x50));
+    refs(first, r, parent);
+}
+
+/// Fifteenth test: clearing the flag showed the hidden episodes, so these records are what the menu lists. What else
+/// holds their numbers (their show, title and audio must be linked somewhere), and what the parent is.
+fn refs(first: usize, end: usize, parent: u32) {
+    let mut nums: Vec<u32> = (first..end).step_by(0x50).filter_map(rd32).collect();
+    nums.push(parent);
+    let found = find_u32s_in(&nums, 12, 0x1_0000_0000, 0x1_8000_0000);
+    for n in &nums {
+        for &a in found.get(n).map(Vec::as_slice).unwrap_or(&[]) {
+            if a >= first && a < end { continue; }
+            log(&format!("odrefs: {n:#x} at {a:#x}:{}", hex_around(a, 0x40, 0xa0)));
+        }
+    }
+    log(&format!("odrefs: done ({} numbers)", nums.len()));
 }
 
 pub fn catalog() {
