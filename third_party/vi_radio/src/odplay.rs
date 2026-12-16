@@ -277,7 +277,13 @@ unsafe extern "system" fn call_hook(thread: usize, module: usize, off: u32) {
         let t = TARGETS.get((off & 0xff) as usize).map_or(0, |t| t.load(Ordering::Acquire));
         // the new frame (thread+0x48) starts with the pc the call setup just stored: ours instead
         if t != 0 { std::ptr::write_unaligned(crate::game::rq(thread + 0x48) as *mut usize, t); MARKER_CALLS.fetch_add(1, Ordering::Relaxed); }
-        if off & 0xff == 0 { MENU_THREAD.store(thread, Ordering::Relaxed); }
+        if off & 0xff == 0 {
+            MENU_THREAD.store(thread, Ordering::Relaxed);
+            // our function's third argument: the list function's first, the menu's object
+            let state = crate::game::rq(thread + 0x48);
+            let args = if state != 0 { crate::game::rq(state + 0x10) } else { 0 };
+            if args != 0 { MENU_OBJ.store(crate::game::rq(args + 16), Ordering::Relaxed); }
+        }
     }
 }
 
@@ -399,6 +405,11 @@ unsafe fn splice(shows: &[Show], at: usize, tail: &[u8], rpat: &[u8], regs: &[(u
             let mut v = vec![(show_key(&s.tag), format!("{} show", s.name))];
             v.extend((0..s.episodes.len()).map(|i| (episode_key(&s.tag, i), format!("{} ep {}", s.name, i + 1))));
             v }).collect();
+        {
+            let mut f = crate::songs::FOCUS_KEYS.lock().unwrap();
+            f.extend_from_slice(&[0x167d345f, 0xe7c61ca5, 0x8ed8dc4e, 0x4229204a, 0x52f89b7a]);
+            for s in shows { f.push(show_key(&s.tag)); }
+        }
         start_sel_watch(keys);
         TARGETS[1].store(clone, Ordering::SeqCst); TARGETS[0].store(entry, Ordering::SeqCst);
         RAN.store(ran, Ordering::SeqCst);
@@ -485,57 +496,56 @@ fn start_sel_watch(ours: Vec<(u32, String)>) {
     SEL_WATCH.call_once(move || { let _ = std::thread::Builder::new().name("vi_od_sel".into()).spawn(move || sel_watch(ours)); });
 }
 
-fn region_of(p: usize) -> Option<(usize, usize)> {
-    if p < 0x10000 { return None; }
-    let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { VirtualQuery(p as *const _, &mut m, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 { return None; }
-    if m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0 { return None; }
-    let (b, n) = (m.BaseAddress as usize, m.RegionSize);
-    // big regions: a 2 MB window around the pointer
-    if n > 8 << 20 { let lo = (p.saturating_sub(1 << 20)).max(b) & !0xfff; let hi = (p + (1 << 20)).min(b + n); return Some((lo, hi - lo)); }
-    Some((b, n))
+
+static MENU_OBJ: AtomicUsize = AtomicUsize::new(0);
+
+fn show_name(k: u32) -> &'static str {
+    match k { 0x167d345f => "VCTS", 0xe7c61ca5 => "Safe Trap", 0x8ed8dc4e => "Final Act", 0x4229204a => "Drunk Kings", 0x52f89b7a => "FMM", _ => "WayBack" }
 }
 
 fn sel_watch(_ours: Vec<(u32, String)>) {
-    // test 63: test 62 found no show key kept anywhere (only ours, on the stack while the list is built), so the menu
-    // keeps the pick some other way (an index?). This logs every 4-byte value in the menu thread's and data regions
-    // that changes rarely: after a 20 s warm-up, places that changed at most 8 times, with old -> new.
-    let mut snaps: Vec<(usize, Vec<u32>, Vec<u8>)> = Vec::new();
-    let mut lines = 0usize;
+    // test 64: the menu keeps its state in a C++ object its script functions get as argument 0 (VM ops read fields of
+    // it). This watches that object and the blocks its first 0x100 bytes point to, field by field, and logs each
+    // change between the carousel label's show names (the pick moving).
     let t0 = std::time::Instant::now();
+    let mut blocks: Vec<(String, usize, Vec<u32>, Vec<u16>)> = Vec::new();
+    let mut lines = 0usize;
     loop {
-        std::thread::sleep(Duration::from_millis(250));
-        let th = MENU_THREAD.load(Ordering::Relaxed);
-        if th == 0 { continue; }
-        if snaps.is_empty() {
-            let state = unsafe { if crate::probe::readable(th + 0x48, 8) { crate::game::rq(th + 0x48) } else { 0 } };
-            let mut ptrs = vec![th];
-            if state != 0 && unsafe { crate::probe::readable(state, 0x20) } { ptrs.push(state); ptrs.push(unsafe { crate::game::rq(state + 0x10) }); ptrs.push(unsafe { crate::game::rq(state + 0x18) }); }
-            let mut regs: Vec<(usize, usize)> = ptrs.iter().filter_map(|&p| region_of(p)).collect();
-            regs.sort(); regs.dedup();
-            log(&format!("odsel: menu thread {th:#x} state {state:#x}, watching {}", regs.iter().map(|(b, n)| format!("{b:#x}+{n:#x}")).collect::<Vec<_>>().join(" ")));
-            for (b, n) in regs { snaps.push((b, vec![0u32; n / 4], vec![0u8; n / 4])); }
-            for (b, v, _) in snaps.iter_mut() { let mut buf = vec![0u8; v.len() * 4]; if read(*b, &mut buf) { for (i, c) in buf.chunks_exact(4).enumerate() { v[i] = u32::from_le_bytes([c[0], c[1], c[2], c[3]]); } } }
+        std::thread::sleep(Duration::from_millis(100));
+        let obj = MENU_OBJ.load(Ordering::Relaxed);
+        if obj == 0 { continue; }
+        if blocks.is_empty() {
+            if !unsafe { crate::probe::readable(obj, 0x400) } { continue; }
+            blocks.push(("obj".into(), obj, vec![0; 0x100], vec![0; 0x100]));
+            for k in (0..0x100).step_by(8) {
+                let p = unsafe { crate::game::rq(obj + k) };
+                if p > 0x10000 && p & 7 == 0 && p != obj && unsafe { crate::probe::readable(p, 0x200) } && !blocks.iter().any(|b| b.1 == p) {
+                    blocks.push((format!("obj+{k:#x}"), p, vec![0; 0x80], vec![0; 0x80]));
+                }
+            }
+            for (_, b, v, _) in blocks.iter_mut() { let mut buf = vec![0u8; v.len() * 4]; if read(*b, &mut buf) { for (i, c) in buf.chunks_exact(4).enumerate() { v[i] = u32::from_le_bytes([c[0], c[1], c[2], c[3]]); } } }
+            log(&format!("odsel: menu object {obj:#x}; watching {}", blocks.iter().map(|b| format!("{} {:#x}", b.0, b.1)).collect::<Vec<_>>().join(", ")));
+            for (name, b, v, _) in &blocks {
+                for row in v.chunks(8).enumerate() { log(&format!("odsel:   {name} +{:#05x}: {}", row.0 * 32, row.1.iter().map(|x| format!("{x:08x}")).collect::<Vec<_>>().join(" "))); }
+                let _ = b;
+            }
             continue;
         }
-        let warm = t0.elapsed().as_secs() >= 20;
+        if lines > 6000 { continue; }
+        for (t, k) in std::mem::take(&mut *crate::songs::FOCUS_EV.lock().unwrap()) {
+            log(&format!("odsel: {:.2} s: label shows {}", t.duration_since(t0).as_secs_f32(), show_name(k))); lines += 1;
+        }
         let secs = t0.elapsed().as_secs_f32();
-        let mut tick: Vec<String> = Vec::new();
-        let mut many = 0usize;
-        for (b, v, cnt) in snaps.iter_mut() {
+        for (name, b, v, cnt) in blocks.iter_mut() {
             let mut buf = vec![0u8; v.len() * 4];
             if !read(*b, &mut buf) { continue; }
             for (i, c) in buf.chunks_exact(4).enumerate() {
                 let x = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
                 if x == v[i] { continue; }
                 cnt[i] = cnt[i].saturating_add(1);
-                if warm && cnt[i] <= 8 { if tick.len() < 40 { tick.push(format!("{:#x}: {:#x} -> {:#x} ({})", *b + 4 * i, v[i], x, cnt[i])); } else { many += 1; } }
+                if cnt[i] <= 40 { log(&format!("odsel: {secs:.2} s: {name} +{:#x}: {:#x} -> {:#x}{}", 4 * i, v[i], x, if cnt[i] == 40 { " (no more for this field)" } else { "" })); lines += 1; }
                 v[i] = x;
             }
-        }
-        if !tick.is_empty() && lines < 3000 {
-            if tick.len() >= 40 { log(&format!("odsel: {secs:.2} s: {}+ rare changes at once, first {}", tick.len() + many, tick[..6].join("; "))); lines += 1; }
-            else { for t in tick { log(&format!("odsel: {secs:.2} s: {t}")); lines += 1; } }
         }
     }
 }
