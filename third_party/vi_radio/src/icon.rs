@@ -311,7 +311,7 @@ pub unsafe extern "system" fn vi_icon_install(_: *const u64) -> u32 {
 
 // ---- ON DEMAND show logos (odplay.rs): the same swap for donor icon keys our shows carry ----
 
-struct Logo { key: u64, buf: usize, tex: usize, entry: usize, slot: usize, seen: usize, ticks: u32 }
+struct Logo { key: u64, buf: usize, tex: usize, entry: usize, slot: usize, seen: usize, ticks: u32, pinned: usize }
 static LOGOS: Mutex<Vec<Logo>> = Mutex::new(Vec::new());
 
 // The game unloads a picture with image+0x516b5d0(registry value*, slot entry*): it takes the slot's texture, frees
@@ -319,6 +319,8 @@ static LOGOS: Mutex<Vec<Logo>> = Mutex::new(Vec::new());
 // second time On Demand opened: our texture had been unloaded. A detour puts the game's own texture back in the slot
 // first, so the game frees its own; ours stays whole for the next load.
 const FN_UNLOAD: usize = 0x516b5d0;
+/// (registry value*, amount): a user lets go of a picture (unloaded when the count reaches 0)
+const FN_RELEASE: usize = 0x108700;
 const PRO_UNLOAD: [u8; 5] = [0x41, 0x57, 0x41, 0x56, 0x56]; // push r15; push r14; push rsi
 const MAX_SWAPS: usize = 16;
 /// the game's texture whose view shows our logo, per logo; the detour reads them without a lock
@@ -377,7 +379,7 @@ pub fn add_logo(key: u64, px: &[u8]) -> bool {
     if buf == 0 { return false; }
     unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), buf as *mut u8, PIXELS); }
     let slot = logos.len();
-    logos.push(Logo { key, buf, tex: 0, entry: 0, slot, seen: 0, ticks: 0 });
+    logos.push(Logo { key, buf, tex: 0, entry: 0, slot, seen: 0, ticks: 0, pinned: 0 });
     true
 }
 
@@ -400,6 +402,16 @@ unsafe fn keep_logos(image: usize) {
         if l.ticks < 1 { l.ticks += 1; continue; }
         let view = rq(cur + 0x28);
         if view == 0 { continue; }
+        // test 54: the game reloads this picture every few tenths of a second while nothing holds it (the carousel lets
+        // go of it), and each reload showed the game's picture first and cost frame time. We hold it like a user
+        // does (+0x400 on the slot's u16 count; the game's release, image+0x108700, takes 0x400 off), so it stays
+        // loaded with our logo; released on unload of the mod.
+        if l.pinned != idx {
+            let refs = &*((e + 8) as *const std::sync::atomic::AtomicU16);
+            refs.fetch_add(0x400, Ordering::SeqCst);
+            l.pinned = idx;
+            log(&format!("icon: show logo {:#x}: holding its picture (slot {idx}, count now {:#x})", l.key, refs.load(Ordering::SeqCst)));
+        }
         let rec = rq(view + 0x18);
         if rec == 0 || (l.tex != 0 && rec == view_record(l.tex) && SWAP_GAME[l.slot].load(Ordering::SeqCst) == cur) { continue; }
         // test 53: worked once, then blank: a record we lent can be released with the game's view (it reloads this
@@ -455,6 +467,15 @@ unsafe fn remove_logos() {
             let rec = SWAP_REC[l.slot].swap(0, Ordering::SeqCst);
             SWAP_GAME[l.slot].store(0, Ordering::SeqCst);
             if l.entry != 0 && rec != 0 && l.tex != 0 && rq(l.entry + 0x18) == view_record(l.tex) { wq(l.entry + 0x18, rec); }
+            if l.pinned != 0 {
+                let image = crate::image_base();
+                let lookup: unsafe extern "system" fn(u64) -> usize = std::mem::transmute(image + probe::FN_LOOKUP);
+                let v = lookup(l.key);
+                if v != 0 && (rq(v) >> 48) as usize == l.pinned {
+                    let release: unsafe extern "system" fn(usize, u32) = std::mem::transmute(image + FN_RELEASE);
+                    release(v, 0x400);
+                }
+            }
         }
         logos.clear();
     }
