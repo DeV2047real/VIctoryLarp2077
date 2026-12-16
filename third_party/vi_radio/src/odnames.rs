@@ -298,7 +298,7 @@ fn unlock_locked(dk: usize) {
         r += 0x50;
     }
     log(&format!("odunlock: {} records under parent {parent:#x} from {first:#x}; {changed} unlocked", (r - first) / 0x50));
-    refs(first, r, parent);
+    let _ = refs; // done in tests 16-17
 }
 
 /// Fifteenth test: clearing the flag showed the hidden episodes, so these records are what the menu lists. What else
@@ -349,6 +349,49 @@ fn refs(first: usize, end: usize, parent: u32) {
         log(&format!("odshows: hash {h:#010x}: text {name:?}; copies at {at:?}"));
     }
     log("odshows: done");
+}
+
+/// Seventeenth log: the five shows are lists {id, 0, type 0x02, aa*4, count, record numbers} (ids 0x2176bd.. stable
+/// across sessions) and nothing holds their ids, so the game finds objects by number some other way. Adding a show needs
+/// that: (1) a table that turns a number into an object's place: the episode records 0x20222f..0x202241 sit 0x50 apart,
+/// so it shows as a run of 19 values 0x50 apart (u32 offsets or u64 pointers); (2) what lists the shows: the station and
+/// the show keys looked up in the hash index.
+fn links(start: usize, count: usize, base: usize) {
+    let t0 = std::time::Instant::now();
+    // (1) runs of 18 steps of exactly 0x50, as u32 or as u64
+    let mut runs = 0;
+    each_chunk_in(0x1_0000_0000, 0x1_8000_0000, |at, b| {
+        for w in [4usize, 8] {
+            let v = |i: usize| -> u64 { if w == 4 { u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as u64 } else { u64::from_le_bytes(b[i..i + 8].try_into().unwrap()) } };
+            let mut i = 0;
+            while i + w * 20 <= b.len() {
+                if v(i + w).wrapping_sub(v(i)) == 0x50 && (1..18).all(|k| v(i + w * (k + 1)).wrapping_sub(v(i + w * k)) == 0x50) && runs < 20 {
+                    runs += 1;
+                    let a = at + i;
+                    log(&format!("odlink: run of 0x50 steps ({w}-byte) at {a:#x} first {:#x}; table start if this is 0x20222f: {:#x}:{}",
+                        v(i), a.wrapping_sub(w * 0x20222f), hex_around(a, 0x40, 0x100)));
+                    i += w * 18;
+                } else { i += w; }
+            }
+        }
+    });
+    log(&format!("odlink: {runs} runs in {:.0} s", t0.elapsed().as_secs_f32()));
+    // (2) the station, shows, episodes and titles by hash
+    let keys: [(u32, &str); 13] = [(0x48548c26, "On Demand station"), (0x167d345f, "show VCTS"), (0xe7c61ca5, "show Safe Trap"),
+        (0x52f89b7a, "show FMM"), (0x8ed8dc4e, "show Final Act"), (0x4229204a, "show Drunk Kings"), (0x94934b51, "title VCTS 47"),
+        (0xdc1b415b, "title Safe Trap 21"), (0x035291c5, "0x0f hash of show list 0x2176bd"), (0x3de641db, "0x0f hash 2"),
+        (0xedbd5cf7, "episode VCTS 47"), (0x6c585bec, "Emotion 98.3"), (0xa7e557a1, "VCRR")];
+    for (k, what) in keys {
+        match offset_in(start, count, k) {
+            Some(o) => log(&format!("odlink: {what} {k:#010x} -> +{o:#x}:{}", hex_around(base + o as usize, 0x30, 0x120))),
+            None => log(&format!("odlink: {what} {k:#010x} not in the index")),
+        }
+    }
+    // the show lists by id, as hashes
+    for id in [0x2176bdu32, 0x2176c3, 0x2176c8, 0x2176cf, 0x2176d3, 0x20222e, 0x20222f] {
+        log(&format!("odlink: number {id:#x} in the index: {:?}", offset_in(start, count, id)));
+    }
+    log("odlink: done");
 }
 
 pub fn catalog() {
@@ -414,6 +457,7 @@ pub fn catalog() {
             let (lo, hi) = (offs.iter().flatten().min().copied().unwrap_or(0) as usize, offs.iter().flatten().max().copied().unwrap_or(0) as usize);
             log(&format!("odcat2: data +{lo:#x}..+{:#x}:{}", hi + 0x80, hex_around(base + lo, 0x100, hi - lo + 0x180)));
             if unlock_enabled() { unlock_locked(base + offs[6].unwrap_or(0) as usize + 0x10); }
+            links(start, count, base);
             for (e, off) in EPISODES.iter().zip(&offs) {
                 let Some(off) = off else { continue };
                 let o = base + *off as usize;
