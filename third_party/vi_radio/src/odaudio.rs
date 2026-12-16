@@ -229,8 +229,9 @@ unsafe extern "system" fn now_hook(ctx: usize) {
 
 /// What the ON DEMAND station plays, as the menu last asked (0: nothing).
 static OD_NOW: AtomicU32 = AtomicU32::new(0);
-/// One of the game's own episodes is playing (the menu then opens on its show).
-pub fn game_episode_playing() -> bool { OD_NOW.load(Ordering::Relaxed) != 0 && ACTIVE.load(Ordering::Relaxed) == 0 }
+/// An episode is playing, the game's or ours (ours plays on the game's carrier episode, so the station reports one;
+/// the menu then opens on its show). Not ACTIVE: that stays set after ours is turned off.
+pub fn episode_playing() -> bool { OD_NOW.load(Ordering::Relaxed) != 0 }
 
 /// The ON DEMAND station: from the radio object's list (plain reads), else the game's own lookup.
 unsafe fn station() -> usize {

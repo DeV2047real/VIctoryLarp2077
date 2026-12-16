@@ -166,6 +166,29 @@ pub fn read_show(dir: &std::path::Path, n: usize) -> Option<Show> {
     Some(Show { name, tag: format!("p{n}"), episodes, logo, icon: 0 })
 }
 
+/// The most songs one show gets. VIEW EPISODES worked with 52 and crashed the game with 113 (the menu's episode list
+/// has a fixed size somewhere in between), so a longer folder becomes volumes of at most this many.
+pub const MAX_EPISODES: usize = 50;
+
+/// Folders with more than MAX_EPISODES songs become "<name> Vol. 1", "Vol. 2", ... of nearly equal size, in order,
+/// each with the folder's logo.
+pub fn split_long(shows: Vec<Show>) -> Vec<Show> {
+    let mut out = Vec::new();
+    for s in shows {
+        let n = s.episodes.len();
+        if n <= MAX_EPISODES { out.push(s); continue; }
+        let parts = n.div_ceil(MAX_EPISODES);
+        let mut eps = s.episodes.into_iter();
+        for k in 0..parts {
+            // the first n % parts volumes get one more
+            let size = n / parts + usize::from(k < n % parts);
+            out.push(Show { name: format!("{} Vol. {}", s.name, k + 1), tag: format!("{}v{}", s.tag, k + 1),
+                episodes: eps.by_ref().take(size).collect(), logo: s.logo.clone(), icon: 0 });
+        }
+    }
+    out
+}
+
 // ---- logos ----
 
 /// Art values the game's scripts give to things (test 44's scan of the show-list script and others): never borrowed,
@@ -312,6 +335,9 @@ pub fn start() {
         s
     }).collect();
     if shows.is_empty() { return; }
+    let shows_before = shows.len();
+    shows = split_long(shows);
+    if shows.len() != shows_before { log(&format!("odplay: long folders split: {} shows from {shows_before} folders (at most {MAX_EPISODES} songs each)", shows.len())); }
     logos(&mut shows);
     // texts first: the show name (both of its keys are the same) and each song's title
     let mut texts = 0;
@@ -476,6 +502,17 @@ mod tests {
         std::fs::write(format!("{out}\\code.bin"), &code).unwrap();
     }
     #[test]
+    fn long_folders_become_volumes() {
+        let ep = |i: usize| Episode { title: format!("s{i}"), path: format!("s{i}.mp3").into() };
+        let show = |n: usize, tag: &str| Show { name: "Big".into(), tag: tag.into(), episodes: (0..n).map(ep).collect(), logo: None, icon: 0 };
+        let out = split_long(vec![show(14, "p0"), show(113, "p1"), show(50, "p2"), show(51, "p3")]);
+        let sizes: Vec<usize> = out.iter().map(|s| s.episodes.len()).collect();
+        assert_eq!(sizes, [14, 38, 38, 37, 50, 26, 25]);
+        assert_eq!(out[1].name, "Big Vol. 1"); assert_eq!(out[3].name, "Big Vol. 3"); assert_eq!(out[3].tag, "p1v3");
+        assert_eq!(out[3].episodes[0].title, "s76"); assert_eq!(out[0].name, "Big");
+        assert!(out.iter().all(|s| s.episodes.len() <= MAX_EPISODES));
+    }
+    #[test]
     fn code_shape() {
         let s = Show { name: "x".into(), tag: "p0".into(), episodes: vec![Episode { title: "a".into(), path: "a.mp3".into() }, Episode { title: "b".into(), path: "b.mp3".into() }], logo: None, icon: 0 };
         let c = our_code(&[s], 0x1000);
@@ -501,8 +538,8 @@ fn start_sel_watch(ours: Vec<u32>) {
 // Test 66 found how: every native the menu's script calls goes through image+0x3de2250(thread, native id, args,
 // results, count); on opening it calls native 0xc0000503(carousel, show count, position, 1), positions in carousel
 // order (the game's five, then ours: WayBack was 5 of 6). The position it keeps for "picked last" is never ours, so
-// leaving from WayBack reopened on the show before it. When the label last showed one of our shows and none of the
-// game's episodes is playing, that position becomes our show's.
+// leaving from WayBack reopened on the show before it. When the pick was one of our shows and no episode (the game's
+// or ours) is playing, that position becomes our show's.
 const FN_NATIVE: usize = 0x3de2250;
 const PRO_NATIVE: [u8; 6] = [0x41, 0x56, 0x56, 0x57, 0x55, 0x53]; // push r14; push rsi; push rdi; push rbp; push rbx
 const NATIVE_FOCUS: u32 = 0xc000_0503;
@@ -518,22 +555,25 @@ unsafe extern "system" fn native_hook(thread: usize, id: u32, args: usize, res: 
     let f: unsafe extern "system" fn(usize, u32, usize, usize, i32) -> u32 = std::mem::transmute(ORIG_NATIVE.load(Ordering::Relaxed));
     if id == NATIVE_FOCUS && args > 0x10000 && thread == MENU_THREAD.load(Ordering::Relaxed) {
         let count = std::ptr::read_unaligned((args + 8) as *const u32) as usize;
-        let pos = std::ptr::read_unaligned((args + 16) as *const u64);
+        // the position is the slot's low 32 bits (test 71: the high half sometimes holds 2)
+        let pos = std::ptr::read_unaligned((args + 16) as *const u32) as u64;
         // test 69: the label shows the kept show's name a moment before this call (it builds the tile first), so the
         // pick is what it showed when the radio row's carousel opened (it opens just before ON DEMAND's)
         let r = crate::game::radio_object(crate::image_base());
         let wheel = if r != 0 { (crate::game::wheel_count(r) & 0xffff) as usize } else { 0 };
         if count == wheel { PICK.store(crate::songs::last_focus(), Ordering::Relaxed); }
         let focus = PICK.load(Ordering::Relaxed);
-        let playing = crate::odaudio::game_episode_playing();
-        let mut msg = format!("opens at position {pos} of {count} (picked {focus:#010x}, game episode playing {playing})");
+        // the game opens on the playing show, the game's or ours (test 71: with one of ours playing, a pick of
+        // another of ours must not win): only when nothing plays does the pick count
+        let playing = crate::odaudio::episode_playing();
+        let mut msg = format!("opens at position {pos} of {count} (picked {focus:#010x}, episode playing {playing})");
         // the radio row's carousel opens through the same native (test 68: position 19 of 23): never that one
         if count == wheel { msg += " (radio row)"; }
         else if let Ok(ours) = OUR_SHOWS.try_lock() {
             if let Some(i) = ours.iter().position(|&k| k == focus) {
                 if !playing && count >= ours.len() && (pos as usize) < count {
                     let want = (count - ours.len() + i) as u64;
-                    if want != pos { std::ptr::write_unaligned((args + 16) as *mut u64, want); msg += &format!(" -> {want} (ours)"); }
+                    if want != pos { std::ptr::write_unaligned((args + 16) as *mut u32, want as u32); msg += &format!(" -> {want} (ours)"); }
                 }
             }
         }
