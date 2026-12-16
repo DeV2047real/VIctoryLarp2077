@@ -446,6 +446,7 @@ unsafe fn keep_logos(image: usize) {
         // test 55: later visits build their view from the slot's texture (the game's): ours goes in the slot too, as
         // Bluetooth's icon. The picture is held, so the game does not unload it; if it does, the detour swaps back.
         SWAP_OURS[l.slot].store(t, Ordering::SeqCst);
+        snap_logo(t, l.slot);
         wq(e, t);
         crate::probe::dump(image, cur, 0x80, "icon: logo game texture");
         crate::probe::dump(image, t, 0x80, "icon: logo our texture");
@@ -455,6 +456,65 @@ unsafe fn keep_logos(image: usize) {
 }
 
 static WATCHES: AtomicUsize = AtomicUsize::new(0);
+
+// test 58: every On Demand visit the game streams the picture in again INTO the slot's texture (ours): it writes its
+// memory at +0x18 (and drops it on leaving), whatever the counts say. Putting +0x18 back 10 times a second was not
+// enough (blank). The guard below keeps a copy of our texture's fields and its descriptor record as made, and puts
+// back whatever the game changed within a millisecond, before a frame is drawn with it.
+struct Snap { tex: usize, fields: [usize; 7], rec: usize, rec_bytes: [usize; 4] }
+static SNAPS: Mutex<Vec<Snap>> = Mutex::new(Vec::new());
+static GUARD: std::sync::Once = std::sync::Once::new();
+static GUARD_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GUARD_FIXES: AtomicUsize = AtomicUsize::new(0);
+/// texture fields +0x18..+0x50; the ones put back (memory, size/format/layout); +0x20/+0x28/+0x30 only logged
+const SNAP_RESTORE: [bool; 7] = [true, false, false, false, true, true, true];
+
+unsafe fn snap_logo(t: usize, slot: usize) {
+    let mut f = [0usize; 7];
+    for (i, v) in f.iter_mut().enumerate() { *v = rq(t + 0x18 + 8 * i); }
+    let rec = view_record(t);
+    let mut rb4 = [0usize; 4];
+    if rec != 0 { for (i, v) in rb4.iter_mut().enumerate() { *v = rq(rec + 8 * i); } }
+    if let Ok(mut s) = SNAPS.lock() {
+        s.retain(|x| x.tex != t);
+        let _ = slot;
+        s.push(Snap { tex: t, fields: f, rec, rec_bytes: rb4 });
+    }
+    GUARD_ON.store(true, Ordering::SeqCst);
+    GUARD.call_once(|| { let _ = std::thread::Builder::new().name("vi_logo_guard".into()).spawn(|| loop {
+        std::thread::sleep(Duration::from_millis(1));
+        if !GUARD_ON.load(Ordering::SeqCst) { continue; }
+        guard_logos();
+    }); });
+}
+
+unsafe fn guard_logos() {
+    let Ok(snaps) = SNAPS.try_lock() else { return };
+    let slots = rq(crate::image_base() + G_SLOTS);
+    for sn in snaps.iter() {
+        // only while our texture is the one in a slot (the unload detour may have put the game's back)
+        let mut in_slot = false;
+        for i in 0..MAX_SWAPS { if SWAP_OURS[i].load(Ordering::SeqCst) == sn.tex { in_slot = true; } }
+        if !in_slot || slots == 0 { continue; }
+        let mut changed = Vec::new();
+        for i in 0..7 {
+            let a = sn.tex + 0x18 + 8 * i;
+            let now = rq(a);
+            if now != sn.fields[i] { changed.push(format!("+{:#x} {:#x}->{:#x}", 0x18 + 8 * i, sn.fields[i], now)); if SNAP_RESTORE[i] { wq(a, sn.fields[i]); } }
+        }
+        let rec = view_record(sn.tex);
+        if rec != sn.rec { changed.push(format!("record {:#x}->{rec:#x}", sn.rec)); }
+        if sn.rec != 0 {
+            for i in 0..4 {
+                let now = rq(sn.rec + 8 * i);
+                if now != sn.rec_bytes[i] { changed.push(format!("rec+{:#x} {:#x}->{now:#x}", 8 * i, sn.rec_bytes[i])); wq(sn.rec + 8 * i, sn.rec_bytes[i]); }
+            }
+        }
+        if !changed.is_empty() && GUARD_FIXES.fetch_add(1, Ordering::Relaxed) < 60 {
+            log(&format!("icon: logo guard {:#x}: game changed {}; ours again", sn.tex, changed.join(", ")));
+        }
+    }
+}
 static REFILLS: AtomicUsize = AtomicUsize::new(0);
 
 /// test 57 (diagnostic): every change in what the game holds for a logo's picture, to see what later On Demand visits
@@ -504,6 +564,8 @@ pub unsafe fn art_keys_of_type(image: usize, ty: u64) -> Vec<(u64, usize)> {
 }
 
 unsafe fn remove_logos() {
+    GUARD_ON.store(false, Ordering::SeqCst);
+    if let Ok(mut s) = SNAPS.lock() { s.clear(); }
     if let Ok(mut logos) = LOGOS.lock() {
         for l in logos.iter() {
             let rec = SWAP_REC[l.slot].swap(0, Ordering::SeqCst);
