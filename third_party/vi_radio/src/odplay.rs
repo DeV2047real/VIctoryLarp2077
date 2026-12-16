@@ -81,7 +81,7 @@ fn routine_pattern() -> Vec<u8> {
 }
 
 pub struct Episode { pub title: String, pub path: std::path::PathBuf }
-pub struct Show { pub name: String, pub tag: String, pub episodes: Vec<Episode> }
+pub struct Show { pub name: String, pub tag: String, pub episodes: Vec<Episode>, pub logo: Option<std::path::PathBuf>, pub icon: u64 }
 
 pub fn show_key(tag: &str) -> u32 { crate::songs::joaat(&format!("vlr_od_{tag}_show")) }
 pub fn episode_key(tag: &str, i: usize) -> u32 { crate::songs::joaat(&format!("vlr_od_{tag}_{i}_ep")) }
@@ -113,7 +113,9 @@ fn our_code(shows: &[Show], ran: u64) -> Vec<u8> {
         if std::ptr::eq(s, &shows[0]) { c.extend(ins(PUSH64, &(ran + 8).to_le_bytes())); c.extend(ins(PUSH_LOCAL0, &[])); c.extend(ins(STORE64, &[0])); }
         let k = show_key(&s.tag);
         c.extend(ins(PUSH_ARG0, &[])); c.extend(value(k)); c.extend(value(k));
-        c.extend(ins(PUSH64, &VCTS_VALUE)); c.extend(ins(RESERVE, &[1, 2])); c.extend(ins(CALL_SHORT, &SHOW_CALL));
+        // its logo: a donor icon key (see `donors`), else Vice City True Stories' art
+        let icon = if s.icon != 0 { s.icon.to_le_bytes() } else { VCTS_VALUE };
+        c.extend(ins(PUSH64, &icon)); c.extend(ins(RESERVE, &[1, 2])); c.extend(ins(CALL_SHORT, &SHOW_CALL));
         c.extend(ins(ADDR_LOCAL, &[0])); c.extend(ins(CALL, &ADD_SHOW));
     }
     c.extend(ins(RET_VOID, &[]));
@@ -154,8 +156,60 @@ pub fn read_show(dir: &std::path::Path, n: usize) -> Option<Show> {
     if files.is_empty() { return None; }
     let folder = dir.file_name()?.to_string_lossy().to_string();
     let name = folder; // the show is named after its folder
+    // its logo: the folder's first picture (radioExt folders have one .jpg/.jpeg)
+    let mut pics: Vec<std::path::PathBuf> = std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["jpg", "jpeg", "png"].contains(&e.to_ascii_lowercase().as_str())))
+        .collect();
+    pics.sort();
+    let logo = pics.into_iter().next();
     let episodes = files.iter().map(|p| Episode { title: p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), path: p.clone() }).collect();
-    Some(Show { name, tag: format!("p{n}"), episodes })
+    Some(Show { name, tag: format!("p{n}"), episodes, logo, icon: 0 })
+}
+
+// ---- logos ----
+
+/// Icon keys of off-wheel stations' rows in the wheel's UI table (never on screen: not on the wheel), last first,
+/// without The Vault (Bluetooth's icon) and our own row. Each show takes one as its logo's key.
+unsafe fn donors() -> Vec<u64> {
+    use crate::game::*;
+    let image = crate::image_base();
+    let r = radio_object(image);
+    if r == 0 { return vec![]; }
+    let tab = rq(r + crate::setup::O_TAB); let n = (rd(r + crate::setup::O_TAB_CNT) & 0xffff) as usize;
+    if tab == 0 { return vec![]; }
+    let wheel: Vec<u32> = (0..wheel_count(r).min(64) as usize).map(|i| station_hash(station_at(r, i))).collect();
+    let mut wheel_icons: Vec<u64> = vec![crate::icon::VAULT_ICON_KEY];
+    let rows: Vec<(u32, u64)> = (0..n.min(512)).map(|i| (rd(tab + i * 0x18), rq(tab + i * 0x18 + 8) as u64)).collect();
+    for &(h, ic) in &rows { if wheel.contains(&h) || h == crate::setup::RC_HASH { wheel_icons.push(ic); } }
+    let mut out = Vec::new();
+    for &(h, ic) in rows.iter().rev() {
+        if ic == 0 || h == crate::setup::RC_HASH || h == crate::setup::NAME_DONOR || wheel.contains(&h) || wheel_icons.contains(&ic) || out.contains(&ic) { continue; }
+        out.push(ic);
+    }
+    out
+}
+
+/// Each show with a picture gets a donor icon key and its picture in that key's slot (icon.rs).
+fn logos(shows: &mut [Show]) {
+    let image = crate::image_base();
+    unsafe {
+        let vcts = u64::from_le_bytes(VCTS_VALUE);
+        log(&format!("odplay: Vice City True Stories' art value {vcts:#x}: icon slot {:?}", crate::icon::slot_of(image, vcts)));
+    }
+    let mut keys = unsafe { donors() }.into_iter();
+    for s in shows.iter_mut() {
+        let Some(p) = s.logo.clone() else { log(&format!("odplay: \"{}\" has no picture: Vice City True Stories' art", s.name)); continue };
+        let px = match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| crate::art::decode_icon(&b).map_err(|e| e.to_string())) {
+            Ok(Some(px)) => px,
+            Ok(None) => { log(&format!("odplay: {} is no usable picture", p.display())); continue; }
+            Err(e) => { log(&format!("odplay: {}: {e}", p.display())); continue; }
+        };
+        let Some(key) = keys.next() else { log("odplay: no donor icon key left for a logo"); break };
+        if crate::icon::add_logo(key, &px) {
+            s.icon = key;
+            log(&format!("odplay: \"{}\" logo {} -> icon key {key:#x} (slot {:?})", s.name, p.display(), unsafe { crate::icon::slot_of(image, key) }));
+        }
+    }
 }
 
 // ---- memory ----
@@ -244,12 +298,13 @@ pub static SPLICES: AtomicU64 = AtomicU64::new(0);
 pub fn start() {
     if STARTED.swap(true, Ordering::SeqCst) { return; }
     let toml = std::fs::read_to_string(crate::our_dir().join("vi_radio.toml")).unwrap_or_default();
-    let shows: Vec<Show> = folders(&toml).iter().enumerate().filter_map(|(n, d)| {
+    let mut shows: Vec<Show> = folders(&toml).iter().enumerate().filter_map(|(n, d)| {
         let s = read_show(d, n);
         if s.is_none() { log(&format!("odplay: {} has no songs (or can't be read)", d.display())); }
         s
     }).collect();
     if shows.is_empty() { return; }
+    logos(&mut shows);
     // texts first: the show name (both of its keys are the same) and each song's title
     let mut texts = 0;
     for s in &shows {
@@ -390,7 +445,7 @@ mod tests {
         let mut routine = d[r..r + ROUTINE_LEN].to_vec(); patch_routine(&mut routine).unwrap();
         let dir = std::path::PathBuf::from("C:\\Users\\DeVaughn RTX\\Music\\WayBack Radio");
         let show = read_show(&dir, 0).unwrap();
-        assert_eq!(show.episodes.len(), 14); assert_eq!(show.name, "WayBack FM Radio");
+        assert_eq!(show.episodes.len(), 14); assert_eq!(show.name, "WayBack Radio");
         let code = our_code(&[show], 0x2815_9000_0000);
         let out = std::env::var("OD_OUT").unwrap();
         std::fs::write(format!("{out}\\routine.bin"), &routine).unwrap();
@@ -399,7 +454,7 @@ mod tests {
     }
     #[test]
     fn code_shape() {
-        let s = Show { name: "x".into(), tag: "p0".into(), episodes: vec![Episode { title: "a".into(), path: "a.mp3".into() }, Episode { title: "b".into(), path: "b.mp3".into() }] };
+        let s = Show { name: "x".into(), tag: "p0".into(), episodes: vec![Episode { title: "a".into(), path: "a.mp3".into() }, Episode { title: "b".into(), path: "b.mp3".into() }], logo: None, icon: 0 };
         let c = our_code(&[s], 0x1000);
         assert_eq!(decode_op(&c[c.len() - 2..]), RET_VOID);
         assert_eq!(&c[..2], &word(FRAME));

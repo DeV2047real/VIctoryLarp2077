@@ -210,6 +210,7 @@ unsafe fn art(image: usize) {
 /// Keep our texture in The Vault's slot (lib.rs calls this a few times a second): swap it in once the game has
 /// streamed the icon in, again if the game reloads it or gives it another slot; forget the slot if it is released.
 pub unsafe fn keep(image: usize) {
+    keep_logos(image);
     if ICON_BUF.load(Ordering::SeqCst) == 0 { return; }
     tls_ready(image);
     if ICON_TEX.load(Ordering::SeqCst) == 0 {
@@ -308,9 +309,63 @@ pub unsafe extern "system" fn vi_icon_install(_: *const u64) -> u32 {
     0
 }
 
+// ---- ON DEMAND show logos (odplay.rs): the same swap for donor icon keys our shows carry ----
+
+struct Logo { key: u64, buf: usize, tex: usize, entry: usize, old: usize }
+static LOGOS: Mutex<Vec<Logo>> = Mutex::new(Vec::new());
+
+/// Slot index the registry gives an icon key (None: not registered; Some(0): registered, not loaded).
+pub unsafe fn slot_of(image: usize, key: u64) -> Option<usize> { slot_index(image, key) }
+
+/// Show `px` (256x256 RGBA8) wherever the game draws icon `key` (a donor: an off-wheel station's icon).
+pub fn add_logo(key: u64, px: &[u8]) -> bool {
+    if px.len() != PIXELS { return false; }
+    let buf = unsafe { VirtualAlloc(std::ptr::null(), 0x40000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as usize;
+    if buf == 0 { return false; }
+    unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), buf as *mut u8, PIXELS); }
+    LOGOS.lock().unwrap().push(Logo { key, buf, tex: 0, entry: 0, old: 0 });
+    true
+}
+
+/// keep(): each logo's texture into its key's slot once the game has loaded that icon (and again if it reloads it).
+unsafe fn keep_logos(image: usize) {
+    let Ok(mut logos) = LOGOS.try_lock() else { return };
+    if logos.is_empty() { return; }
+    let slots = rq(image + G_SLOTS);
+    if slots == 0 { return; }
+    for l in logos.iter_mut() {
+        let Some(idx) = slot_index(image, l.key) else { continue };
+        if idx == 0 { continue; }
+        let e = slots + 16 * idx;
+        let cur = rq(e);
+        if cur == 0 { continue; }
+        if l.tex == 0 {
+            tls_ready(image);
+            let t = create_over(image, l.buf);
+            if t == 0 || view_record(t) == 0 { log(&format!("icon: show logo {:#x}: texture not made", l.key)); l.buf = 0; continue; }
+            l.tex = t;
+        }
+        if cur != l.tex {
+            if !ours(cur) { l.old = cur; }
+            l.entry = e;
+            wq(e, l.tex);
+            log(&format!("icon: show logo {:#x}: slot entry {e:#x} texture {cur:#x} -> ours {:#x}", l.key, l.tex));
+        }
+    }
+    logos.retain(|l| l.buf != 0);
+}
+
+unsafe fn remove_logos() {
+    if let Ok(mut logos) = LOGOS.lock() {
+        for l in logos.iter() { if l.entry != 0 && l.old != 0 && rq(l.entry) == l.tex { wq(l.entry, l.old); } }
+        logos.clear();
+    }
+}
+
 /// Undo the swap (the texture itself stays; nothing frees it).
 #[no_mangle]
 pub unsafe extern "system" fn vi_icon_remove(_: *const u64) -> u32 {
+    remove_logos();
     // never installed (icon decoding failed, or start-up stopped early, e.g. on another game build): touch nothing
     if TEX.load(Ordering::SeqCst) == 0 && SLOT_ENTRY.load(Ordering::SeqCst) == 0 && OLD_ROW_ICON.load(Ordering::SeqCst) == 0 { return 0; }
     let image = match crate::find_image() { Some((b, _)) => b, None => return 1 };
