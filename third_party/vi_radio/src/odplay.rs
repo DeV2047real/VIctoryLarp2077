@@ -264,6 +264,8 @@ pub fn start() {
         for (i, e) in s.episodes.iter().enumerate() { texts += crate::songs::add_text(title_key(&s.tag, i), &e.title) as usize; }
         log(&format!("odplay: show \"{}\" ({:#010x}), {} episodes", s.name, show_key(&s.tag), s.episodes.len()));
     }
+    // test 33 probe: the one text the menu couldn't find in test 32 (while our show was in it): the name label?
+    if crate::songs::add_text(0x74432d3b, &shows[0].name) { log("odplay: probe text 0x74432d3b = the first show's name"); }
     log(&format!("odplay: {texts} texts in"));
     crate::odaudio::start(shows.iter().enumerate().flat_map(|(n, s)| s.episodes.iter().enumerate()
         .map(move |(i, e)| (play_key(&s.tag, i), e.path.clone(), n, i))).collect());
@@ -305,6 +307,7 @@ fn run(shows: Vec<Show>) {
         // texts the menu can't find (our show's name label asks for one of them)
         if status().0 {
             crate::songs::MISS_ON.store(true, Ordering::Relaxed);
+            crate::odaudio::SPY_ON.store(true, Ordering::Relaxed);
             let (m, n) = crate::songs::misses(miss_seen); miss_seen = n;
             if !m.is_empty() { log(&format!("odplay: texts not found: {}", m.iter().map(|k| format!("{k:#010x}")).collect::<Vec<_>>().join(" "))); }
         }

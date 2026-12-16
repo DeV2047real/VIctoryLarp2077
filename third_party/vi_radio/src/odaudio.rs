@@ -58,11 +58,53 @@ static ORIG_PLAY: AtomicUsize = AtomicUsize::new(0);
 static ORIG_NOW: AtomicUsize = AtomicUsize::new(0);
 static PATCHES: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
 
+// ---- research: what the menu's station natives get and answer (each distinct call once, after our show is in) ----
+/// (image offset, argument count, gives a result)
+const SPIES: [(usize, usize, bool); 7] = [(0x4bf40d0, 2, true), (0x4bf9850, 2, true), (0x4bf3ff0, 3, true), (0x4bf3cc0, 1, true),
+    (0x4bf3df0, 1, true), (0x4bf2b70, 1, false), (0x4bf97b0, 2, true)];
+const PRO_SPY: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x28];
+static ORIG_SPY: [AtomicUsize; 7] = [const { AtomicUsize::new(0) }; 7];
+static SEEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+pub static SPY_ON: AtomicBool = AtomicBool::new(false);
+static SPY_LINES: AtomicU32 = AtomicU32::new(0);
+
+unsafe fn spy_note(name: usize, args: usize, argc: usize, ret: Option<u32>, before: &[u32]) {
+    if !SPY_ON.load(Ordering::Relaxed) || SPY_LINES.load(Ordering::Relaxed) >= 300 || args == 0 { return; }
+    let mut h: u64 = name as u64 ^ 0xcbf2_9ce4_8422_2325;
+    for &a in before { h = (h ^ a as u64).wrapping_mul(0x100_0000_01b3); }
+    h = (h ^ ret.unwrap_or(0xdead) as u64).wrapping_mul(0x100_0000_01b3);
+    { let mut g = SEEN.lock().unwrap(); if g.contains(&h) { return; } g.push(h); }
+    SPY_LINES.fetch_add(1, Ordering::Relaxed);
+    let a: Vec<String> = before.iter().take(argc).map(|x| format!("{x:#x}")).collect();
+    log(&format!("odspy: image+{name:#x}({}){}", a.join(", "), ret.map_or(String::new(), |r| format!(" -> {r:#x}"))));
+}
+
+unsafe fn args_of(ctx: usize, n: usize) -> Vec<u32> {
+    let args = rq(ctx);
+    if args == 0 { return vec![]; }
+    (0..n).map(|i| rd(args + 8 * i)).collect()
+}
+
+unsafe extern "system" fn spy<const I: usize>(ctx: usize) {
+    let (name, argc, has_ret) = SPIES[I];
+    if !SPY_ON.load(Ordering::Relaxed) {
+        let f: unsafe extern "system" fn(usize) = std::mem::transmute(ORIG_SPY[I].load(Ordering::Relaxed));
+        return f(ctx);
+    }
+    let before = args_of(ctx, argc);
+    let f: unsafe extern "system" fn(usize) = std::mem::transmute(ORIG_SPY[I].load(Ordering::Relaxed));
+    f(ctx);
+    let ret = if has_ret && rq(ctx + 8) != 0 { Some(rd(rq(ctx + 8))) } else { None };
+    spy_note(name, rq(ctx), argc, ret, &before);
+}
+
 fn find(key: u32) -> Option<&'static Ep> { EPS.get()?.iter().find(|e| e.key == key) }
 
 /// Native context: [0] = argument slots (8 bytes each; the result goes to [1]), +0x10 = i32 argument count.
 unsafe extern "system" fn play_hook(ctx: usize) {
     let args = rq(ctx);
+    let before = args_of(ctx, 4);
+    spy_note(FN_PLAY, args, 4, None, &before);
     if args != 0 && rd(args) == OD_STATION {
         let key = rd(args + 8);
         if STATION.load(Ordering::Relaxed) == 0 { STATION.store(station(), Ordering::Relaxed); }
@@ -82,9 +124,11 @@ unsafe extern "system" fn play_hook(ctx: usize) {
 }
 
 unsafe extern "system" fn now_hook(ctx: usize) {
+    let before = args_of(ctx, 1);
     let f: unsafe extern "system" fn(usize) = std::mem::transmute(ORIG_NOW.load(Ordering::Relaxed));
     f(ctx);
     let (args, ret) = (rq(ctx), rq(ctx + 8));
+    if ret != 0 { spy_note(FN_NOW, args, 1, Some(rd(ret)), &before); }
     let a = ACTIVE.load(Ordering::Relaxed);
     if a != 0 && args != 0 && ret != 0 && rd(args) == OD_STATION && rd(ret) == CARRIER.load(Ordering::Relaxed) {
         std::ptr::write_unaligned(ret as *mut u32, a);
@@ -283,6 +327,11 @@ pub fn start(eps: Vec<(u32, PathBuf, usize, usize)>) {
             if let Err(e) = crate::hook::detour(&mut at, image + site, pro, f, false, orig, &PATCHES) {
                 log(&format!("odaudio: {e}")); crate::hook::undo_detours(&PATCHES); return;
             }
+        }
+        let fns: [usize; 7] = [spy::<0> as *const () as usize, spy::<1> as *const () as usize, spy::<2> as *const () as usize,
+            spy::<3> as *const () as usize, spy::<4> as *const () as usize, spy::<5> as *const () as usize, spy::<6> as *const () as usize];
+        for (i, &(name, _, _)) in SPIES.iter().enumerate() {
+            if let Err(e) = crate::hook::detour(&mut at, image + name, &PRO_SPY, fns[i], false, &ORIG_SPY[i], &PATCHES) { log(&format!("odspy: {e}")); }
         }
     }
     std::thread::spawn(worker);
