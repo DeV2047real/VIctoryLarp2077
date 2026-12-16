@@ -95,6 +95,33 @@ unsafe fn on_text_exists(image: usize, k: u32, exists: usize) {
     }
 }
 
+/// ON DEMAND research (twenty-first log: the menu asks a script native, image+0x4bf66f0, whether an episode
+/// {station hash, episode hash} is available): log every native call whose arguments or result hold the station, a
+/// show or episode key, and the next 40 calls on that thread after each such call (the script's loop over shows and
+/// episodes), each distinct (native, args, result) once, at most 3000 lines.
+pub static OD_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const OD_KEYS: [u32; 20] = [0x48548c26, 0x167d345f, 0xe7c61ca5, 0x52f89b7a, 0x8ed8dc4e, 0x4229204a, 0xedbd5cf7, 0xa36c4852,
+    0x10162c39, 0x4ab68b88, 0x89b9a10b, 0x5c7cc68e, 0x6478a208, 0x94934b51, 0x00339f40, 0xdc1b415b, 0xb1e2c9e9, 0x2d329083,
+    0x397e2a72, 0x38485e07];
+static OD_LINES: AtomicUsize = AtomicUsize::new(0);
+static OD_SEEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+thread_local! { static OD_FOLLOW: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+unsafe fn od_note(image: usize, f: usize, args: usize, av: &[usize; 3], argc_hint: usize, r: usize, retp: usize) {
+    let hit = av.iter().any(|&v| OD_KEYS.contains(&(v as u32))) || OD_KEYS.contains(&(r as u32));
+    let follow = OD_FOLLOW.with(|c| { let n = c.get(); if hit { c.set(40); } else if n > 0 { c.set(n - 1); } n > 0 });
+    if !hit && !follow { return; }
+    let mut more = [0usize; 3];
+    if ok_ptr(args) { for i in 0..3 { more[i] = rq(args + 8 * (3 + i)); } }
+    let _ = argc_hint;
+    let key = (f as u64).wrapping_mul(31) ^ (av[0] as u64).rotate_left(7) ^ (av[1] as u64).rotate_left(19) ^ (av[2] as u64).rotate_left(29) ^ (r as u64).rotate_left(41);
+    { let mut seen = match OD_SEEN.try_lock() { Ok(s) => s, Err(_) => return }; if seen.contains(&key) { return; } if seen.len() < 20000 { seen.push(key); } }
+    if OD_LINES.fetch_add(1, Ordering::Relaxed) >= 3000 { return; }
+    let rq8 = if ok_ptr(retp) { rq(retp) } else { 0 };
+    log(&format!("odnat: {} {} image+{:#x} args {:#x} {:#x} {:#x} | {:#x} {:#x} {:#x} -> {:#x} (ret qword {:#x})",
+        GetCurrentThreadId(), if hit { "HIT" } else { "   " }, f.wrapping_sub(image), av[0], av[1], av[2], more[0], more[1], more[2], r, rq8));
+}
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+
 unsafe extern "system" fn dispatch(ctx: usize, f: usize) {
     // ctx = the VM's native call info {args*, ret*, ...}; never read through a null or odd pointer
     let args = rq(ctx); let retp = rq(ctx + 8);
@@ -105,6 +132,7 @@ unsafe extern "system" fn dispatch(ctx: usize, f: usize) {
     CALLS.fetch_add(1, Ordering::Relaxed);
     let r = if ok_ptr(retp) { rd(retp) as usize } else { 0 };
     let image = crate::image_base();
+    if OD_MODE.load(Ordering::Relaxed) { od_note(image, f, args, &av, 0, r, retp); return; }
     if f == image + NATIVE_TEXT_EXISTS {
         TEXT_CALLS.fetch_add(1, Ordering::Relaxed);
         on_text_exists(image, av[0] as u32, r);
@@ -135,7 +163,8 @@ pub unsafe extern "system" fn vi_natlog_on(_: *const u64) -> u32 {
     std::ptr::copy_nonoverlapping(c.as_ptr(), page as *mut u8, c.len());
     match hook::patch_n(site, &ORIG, &hook::jmp_rel32(site, page, 14)) {
         Ok(()) => { HOOKED.store(site, Ordering::SeqCst); log(&format!("natlog: VM native-call hook at {site:#x} -> {page:#x} (auto-off in 90 s)"));
-                    std::thread::spawn(|| { std::thread::sleep(std::time::Duration::from_secs(90)); vi_natlog_off(std::ptr::null()); }); 0 }
+                    let secs = if OD_MODE.load(Ordering::Relaxed) { 600 } else { 90 };
+                    std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_secs(secs)); vi_natlog_off(std::ptr::null()); }); 0 }
         Err(cur) => { log(&format!("natlog: unexpected bytes {cur:02x?}")); 3 }
     }
 }

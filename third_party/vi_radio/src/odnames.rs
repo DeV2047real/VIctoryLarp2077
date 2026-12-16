@@ -501,6 +501,18 @@ fn watch_shows(base: usize, first_record: usize) {
 #[cfg(not(feature = "dev"))]
 fn watch_shows(_: usize, _: usize) { log("odwatch: needs the dev build"); }
 
+/// Twenty-first log: the episode record is read by image+0x2461d10 {station, episode hash} -> available?, called only
+/// from script native image+0x4bf66f0: the ON DEMAND menu is a script that asks natives for its shows and episodes. Log
+/// those natives (natlog.rs ON DEMAND mode, 10 minutes) while the user browses ON DEMAND.
+#[cfg(feature = "dev")]
+fn od_natives() {
+    crate::natlog::OD_MODE.store(true, std::sync::atomic::Ordering::SeqCst);
+    let r = unsafe { crate::natlog::vi_natlog_on(std::ptr::null()) };
+    log(&format!("odnat: native logging on ({r}; 0 = ok) for 10 minutes: open ON DEMAND, step through the shows, open View Episodes on each, play one"));
+}
+#[cfg(not(feature = "dev"))]
+fn od_natives() { log("odnat: needs the dev build"); }
+
 pub fn catalog() {
     if !catalog_enabled() { return; }
     std::thread::sleep(std::time::Duration::from_secs(60));
@@ -564,7 +576,7 @@ pub fn catalog() {
             let (lo, hi) = (offs.iter().flatten().min().copied().unwrap_or(0) as usize, offs.iter().flatten().max().copied().unwrap_or(0) as usize);
             log(&format!("odcat2: data +{lo:#x}..+{:#x}:{}", hi + 0x80, hex_around(base + lo, 0x100, hi - lo + 0x180)));
             let first_record = if unlock_enabled() { unlock_locked(base + offs[6].unwrap_or(0) as usize + 0x10) } else { 0 };
-            watch_shows(base, first_record);
+            let _ = first_record; od_natives();
             for (e, off) in EPISODES.iter().zip(&offs) {
                 let Some(off) = off else { continue };
                 let o = base + *off as usize;
