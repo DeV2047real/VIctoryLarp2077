@@ -472,7 +472,7 @@ unsafe fn guard_records() {
             (*((e + 8) as *const std::sync::atomic::AtomicU16)).fetch_add(1, Ordering::SeqCst);
             PINNED[i].store(idx, Ordering::SeqCst);
         }
-        if REC_LOGGED.fetch_add(1, Ordering::Relaxed) < 30 {
+        if REC_LOGGED.fetch_add(1, Ordering::Relaxed) < 200 {
             log(&format!("icon: show logo {:#x}: slot {idx} game texture {cur:#x} record {rec:#x}: game's descriptor -> ours (unloads so far {})",
                 EARLY_KEY[i].load(Ordering::SeqCst), logo_unloads()));
         }

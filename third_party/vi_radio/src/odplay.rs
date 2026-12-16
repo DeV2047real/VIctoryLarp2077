@@ -496,53 +496,46 @@ fn region_of(p: usize) -> Option<(usize, usize)> {
     Some((b, n))
 }
 
-fn sel_watch(ours: Vec<(u32, String)>) {
-    let mut names: std::collections::HashMap<u32, String> = [(0x167d345f, "VCTS show"), (0xe7c61ca5, "Safe Trap show"),
-        (0x8ed8dc4e, "Final Act show"), (0x4229204a, "Drunk Kings show"), (0x52f89b7a, "FMM show")]
-        .iter().map(|(k, n)| (*k, n.to_string())).collect();
-    for (k, n) in ours { names.insert(k, n); }
-    let mut seen: std::collections::HashMap<usize, u32> = std::collections::HashMap::new();
-    let mut first = true;
+fn sel_watch(_ours: Vec<(u32, String)>) {
+    // test 63: test 62 found no show key kept anywhere (only ours, on the stack while the list is built), so the menu
+    // keeps the pick some other way (an index?). This logs every 4-byte value in the menu thread's and data regions
+    // that changes rarely: after a 20 s warm-up, places that changed at most 8 times, with old -> new.
+    let mut snaps: Vec<(usize, Vec<u32>, Vec<u8>)> = Vec::new();
     let mut lines = 0usize;
     let t0 = std::time::Instant::now();
     loop {
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(250));
         let th = MENU_THREAD.load(Ordering::Relaxed);
         if th == 0 { continue; }
-        let state = unsafe { if crate::probe::readable(th + 0x48, 8) { crate::game::rq(th + 0x48) } else { 0 } };
-        let mut ptrs = vec![th];
-        if state != 0 && unsafe { crate::probe::readable(state, 0x20) } {
-            ptrs.push(state);
-            ptrs.push(unsafe { crate::game::rq(state + 0x10) });
-            ptrs.push(unsafe { crate::game::rq(state + 0x18) });
+        if snaps.is_empty() {
+            let state = unsafe { if crate::probe::readable(th + 0x48, 8) { crate::game::rq(th + 0x48) } else { 0 } };
+            let mut ptrs = vec![th];
+            if state != 0 && unsafe { crate::probe::readable(state, 0x20) } { ptrs.push(state); ptrs.push(unsafe { crate::game::rq(state + 0x10) }); ptrs.push(unsafe { crate::game::rq(state + 0x18) }); }
+            let mut regs: Vec<(usize, usize)> = ptrs.iter().filter_map(|&p| region_of(p)).collect();
+            regs.sort(); regs.dedup();
+            log(&format!("odsel: menu thread {th:#x} state {state:#x}, watching {}", regs.iter().map(|(b, n)| format!("{b:#x}+{n:#x}")).collect::<Vec<_>>().join(" ")));
+            for (b, n) in regs { snaps.push((b, vec![0u32; n / 4], vec![0u8; n / 4])); }
+            for (b, v, _) in snaps.iter_mut() { let mut buf = vec![0u8; v.len() * 4]; if read(*b, &mut buf) { for (i, c) in buf.chunks_exact(4).enumerate() { v[i] = u32::from_le_bytes([c[0], c[1], c[2], c[3]]); } } }
+            continue;
         }
-        let mut regs: Vec<(usize, usize)> = ptrs.iter().filter_map(|&p| region_of(p)).collect();
-        regs.sort(); regs.dedup();
-        let mut now: std::collections::HashMap<usize, u32> = std::collections::HashMap::new();
-        for &(b, n) in &regs {
-            let mut buf = vec![0u8; n];
-            if !read(b, &mut buf) { continue; }
+        let warm = t0.elapsed().as_secs() >= 20;
+        let secs = t0.elapsed().as_secs_f32();
+        let mut tick: Vec<String> = Vec::new();
+        let mut many = 0usize;
+        for (b, v, cnt) in snaps.iter_mut() {
+            let mut buf = vec![0u8; v.len() * 4];
+            if !read(*b, &mut buf) { continue; }
             for (i, c) in buf.chunks_exact(4).enumerate() {
-                let v = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-                if names.contains_key(&v) { now.insert(b + 4 * i, v); }
+                let x = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                if x == v[i] { continue; }
+                cnt[i] = cnt[i].saturating_add(1);
+                if warm && cnt[i] <= 8 { if tick.len() < 40 { tick.push(format!("{:#x}: {:#x} -> {:#x} ({})", *b + 4 * i, v[i], x, cnt[i])); } else { many += 1; } }
+                v[i] = x;
             }
         }
-        let secs = t0.elapsed().as_secs_f32();
-        if first {
-            first = false;
-            log(&format!("odsel: menu thread {th:#x}, regions {}", regs.iter().map(|(b, n)| format!("{b:#x}+{n:#x}")).collect::<Vec<_>>().join(" ")));
-            let mut by: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
-            for (a, v) in &now { by.entry(names[v].clone()).or_default().push(*a); }
-            for (n, mut v) in by { v.sort(); log(&format!("odsel: {n}: {} places, first {}", v.len(), v.iter().take(8).map(|a| format!("{a:#x}")).collect::<Vec<_>>().join(" "))); }
-        } else if lines < 400 {
-            let mut ch: Vec<String> = Vec::new();
-            for (a, v) in &now { match seen.get(a) { Some(o) if o == v => {}, Some(o) => ch.push(format!("{a:#x} {} -> {}", names[o], names[v])), None => ch.push(format!("{a:#x} new {}", names[v])) } }
-            for (a, o) in &seen { if !now.contains_key(a) { ch.push(format!("{a:#x} {} -> gone ({:#x})", names[o], { let mut b = [0u8; 4]; if read(*a, &mut b) { u32::from_le_bytes(b) } else { 0 } })); } }
-            ch.sort();
-            // a list rebuild moves many at once: summarise
-            if ch.len() > 12 { log(&format!("odsel: {secs:.1} s: {} changes (list rebuilt?), e.g. {}", ch.len(), ch[..4].join("; "))); lines += 1; }
-            else { for c in ch { log(&format!("odsel: {secs:.1} s: {c}")); lines += 1; } }
+        if !tick.is_empty() && lines < 3000 {
+            if tick.len() >= 40 { log(&format!("odsel: {secs:.2} s: {}+ rare changes at once, first {}", tick.len() + many, tick[..6].join("; "))); lines += 1; }
+            else { for t in tick { log(&format!("odsel: {secs:.2} s: {t}")); lines += 1; } }
         }
-        seen = now;
     }
 }
