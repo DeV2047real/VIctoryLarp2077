@@ -168,18 +168,18 @@ pub fn read_show(dir: &std::path::Path, n: usize) -> Option<Show> {
 
 // ---- logos ----
 
-/// Art values (icon keys) of On Demand shows the game's scripts define but never list (test 44: the wheel's UI table
-/// has no spare icon; its one off-wheel row is The Vault, Bluetooth's). From the show-list script: show 0x52f89b7a
-/// (next to The Safe Trap and Vice City True Stories, not on the carousel) and show 0x935aee3e. Only keys the icon
-/// registry knows are used.
-const SPARE_ART: [u64; 2] = [0x42f49cf5ecb2d171, 0x2381b30237aeb399];
+/// Icon keys our logos take over (the wheel's UI table has no spare one, test 44). Test 45: 0x42f49cf5ecb2d171 is
+/// "Fuck, Marry, Murder"'s art (listed), so it is out. 0x2381b30237aeb399 is the picture of a title/subtitle card
+/// (texts 0x4b984fa2, 0x935aee3e) set up elsewhere, not On Demand, and not loaded while On Demand is open.
+const SPARE_ART: [u64; 1] = [0x2381b30237aeb399];
 
+/// Keys the icon registry knows and nothing has loaded yet (a loaded one is on screen somewhere: never taken).
 unsafe fn donors() -> Vec<u64> {
     let image = crate::image_base();
     SPARE_ART.iter().copied().filter(|&k| {
         let s = crate::icon::slot_of(image, k);
         log(&format!("odplay: spare art {k:#x}: icon slot {s:?}"));
-        s.is_some()
+        s == Some(0)
     }).collect()
 }
 
