@@ -513,6 +513,32 @@ fn od_natives() {
 #[cfg(not(feature = "dev"))]
 fn od_natives() { log("odnat: needs the dev build"); }
 
+/// Twenty-second log: the menu script asks native image+0x4bf66f0 about 21 episode hashes it already holds, show by
+/// show (DK 5, Final Act 5, FMM 6, Safe Trap 3, VCTS 2): the shows and episodes are the script's own data. Find that
+/// data: 8-byte-aligned copies of the hashes, show keys and title keys, grouped by 64 KB block; dump blocks with 5+.
+const OD_ALL: [u32; 33] = [0x6478a208, 0x8b857015, 0x41c6dc99, 0x2f13b733, 0x634e9fb4, 0x89b9a10b, 0x5c7cc68e, 0xf647fa26,
+    0xc90e1fb3, 0xf86c6b86, 0x4ab68b88, 0x5824a664, 0x666e42f7, 0xb1e9d9ed, 0xa2203a5a, 0x4cf79006, 0x10162c39, 0xe1d74fbc,
+    0xf34f72ac, 0xedbd5cf7, 0xa36c4852, 0x167d345f, 0xe7c61ca5, 0x52f89b7a, 0x8ed8dc4e, 0x4229204a, 0x94934b51, 0x00339f40,
+    0xdc1b415b, 0xb1e2c9e9, 0x2d329083, 0x397e2a72, 0x38485e07];
+fn script_lists() {
+    let t0 = std::time::Instant::now();
+    let found = find_u32s(&OD_ALL, 60);
+    let mut blocks: HashMap<usize, Vec<(usize, u32)>> = HashMap::new();
+    for (&k, at) in &found { for &a in at { if a % 8 == 0 { blocks.entry(a >> 16).or_default().push((a, k)); } } }
+    log(&format!("odscript: searched in {:.0} s; {} blocks", t0.elapsed().as_secs_f32(), blocks.len()));
+    let mut list: Vec<_> = blocks.into_iter().collect();
+    list.sort_by_key(|(_, v)| std::cmp::Reverse(v.iter().map(|x| x.1).collect::<HashSet<_>>().len()));
+    for (b, mut v) in list.into_iter().take(12) {
+        let kinds = v.iter().map(|x| x.1).collect::<HashSet<_>>().len();
+        v.sort();
+        log(&format!("odscript: block {:#x}: {} copies of {kinds} keys ({}): {:x?}", b << 16, v.len(), region_text(b << 16), v.iter().take(60).collect::<Vec<_>>()));
+        if kinds < 5 { continue; }
+        let (lo, hi) = (v[0].0, v[v.len() - 1].0);
+        log(&format!("odscript: dump {:#x}..:{}", lo - 0x100, hex_around(lo, 0x100, (hi - lo + 0x200).min(0x3000))));
+    }
+    log("odscript: done");
+}
+
 pub fn catalog() {
     if !catalog_enabled() { return; }
     std::thread::sleep(std::time::Duration::from_secs(60));
@@ -576,7 +602,7 @@ pub fn catalog() {
             let (lo, hi) = (offs.iter().flatten().min().copied().unwrap_or(0) as usize, offs.iter().flatten().max().copied().unwrap_or(0) as usize);
             log(&format!("odcat2: data +{lo:#x}..+{:#x}:{}", hi + 0x80, hex_around(base + lo, 0x100, hi - lo + 0x180)));
             let first_record = if unlock_enabled() { unlock_locked(base + offs[6].unwrap_or(0) as usize + 0x10) } else { 0 };
-            let _ = first_record; od_natives();
+            let _ = first_record; script_lists();
             for (e, off) in EPISODES.iter().zip(&offs) {
                 let Some(off) = off else { continue };
                 let o = base + *off as usize;
