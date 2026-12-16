@@ -314,6 +314,41 @@ fn refs(first: usize, end: usize, parent: u32) {
         }
     }
     log(&format!("odrefs: done ({} numbers)", nums.len()));
+    // Sixteenth log: lists {u32 id, 0, type 0x02, aa aa aa aa, 0 0 0, u32 count, count episode numbers} (one a show?),
+    // each followed by type 0x0f objects {0x0f, aa*4, 0 0 0, u32 hash, u32 id, -1}. The whole stretch, what refers to
+    // the lists' ids and the 0x0f ids, and the 0x0f hashes' text.
+    let lists: Vec<usize> = found.iter().flat_map(|(n, at)| at.iter().map(move |&a| (*n, a)))
+        .filter(|&(_, a)| rd32(a - 0xc).map(|t| t & 0xff) == Some(2) && rd32(a - 4).is_some_and(|c| c >= 1 && c < 400))
+        .map(|(_, a)| a).collect();
+    let (Some(&lo), Some(&hi)) = (lists.iter().min(), lists.iter().max()) else { log("odshows: no lists"); return; };
+    log(&format!("odshows: {} lists; stretch {:#x}..{:#x}:{}", lists.len(), lo - 0x40, hi + 0x100, hex_around(lo, 0x40, hi - lo + 0x140)));
+    let mut ids: Vec<u32> = Vec::new();
+    let mut hashes: Vec<u32> = Vec::new();
+    let mut a = lo - 0x40;
+    while a < hi + 0x100 {
+        let mut b = [0u8; 16];
+        if read(a, &mut b) && b[0] == 0x0f && b[1..5] == [0xaa; 4] {
+            hashes.push(u32::from_le_bytes(b[8..12].try_into().unwrap()));
+            ids.push(u32::from_le_bytes(b[12..16].try_into().unwrap()));
+            a += 16;
+        } else { a += 4; }
+    }
+    for &l in &lists { if let Some(id) = rd32(l - 0x14) { ids.push(id); } }
+    log(&format!("odshows: list ids and 0x0f ids {:x?}; 0x0f hashes {:x?}", ids, hashes));
+    let found = find_u32s_in(&ids, 12, 0x1_0000_0000, 0x1_8000_0000);
+    for n in &ids {
+        for &a in found.get(n).map(Vec::as_slice).unwrap_or(&[]) {
+            if a >= lo - 0x40 && a < hi + 0x100 { continue; }
+            log(&format!("odshows: id {n:#x} at {a:#x}:{}", hex_around(a, 0x40, 0xa0)));
+        }
+    }
+    let entries = find_u32s(&hashes, 60);
+    for h in &hashes {
+        let name = text_of(*h, &entries);
+        let at: Vec<String> = entries.get(h).map(|v| v.iter().take(6).map(|a| format!("{a:#x}")).collect()).unwrap_or_default();
+        log(&format!("odshows: hash {h:#010x}: text {name:?}; copies at {at:?}"));
+    }
+    log("odshows: done");
 }
 
 pub fn catalog() {
