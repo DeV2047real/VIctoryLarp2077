@@ -84,10 +84,36 @@ unsafe extern "system" fn artist_key_hook(handle: usize) -> u32 {
     if ours_tuned() { (ARTIST_KEY.load(Ordering::Relaxed) as u32).wrapping_add(gen()) } else { k }
 }
 unsafe extern "system" fn resolve_hook(ctx: usize, key: u32, flag: usize, out: usize) -> usize {
+    let n = EXTRA_N.load(Ordering::Acquire);
+    for i in 0..n { if EXTRA_KEY[i].load(Ordering::Relaxed) == key { return EXTRA_OBJ[i].load(Ordering::Relaxed); } }
     if key.wrapping_sub(TITLE_KEY.load(Ordering::Relaxed) as u32) < NKEYS { return TITLE_OBJ.load(Ordering::Relaxed); }
     if key.wrapping_sub(ARTIST_KEY.load(Ordering::Relaxed) as u32) < NKEYS { return ARTIST_OBJ.load(Ordering::Relaxed); }
     let f: unsafe extern "system" fn(usize, u32, usize, usize) -> usize = std::mem::transmute(ORIG_RESOLVE.load(Ordering::Relaxed));
     f(ctx, key, flag, out)
+}
+
+/// Fixed texts for other keys (odplay.rs: the ON DEMAND shows and episodes made from music folders).
+const EXTRA_MAX: usize = 1024;
+static EXTRA_KEY: [AtomicU32; EXTRA_MAX] = [const { AtomicU32::new(0) }; EXTRA_MAX];
+static EXTRA_OBJ: [AtomicUsize; EXTRA_MAX] = [const { AtomicUsize::new(0) }; EXTRA_MAX];
+static EXTRA_N: AtomicUsize = AtomicUsize::new(0);
+static EXTRA_LOCK: Mutex<()> = Mutex::new(());
+
+/// Make `key` resolve to `text` (needs install() first; false if not installed or full). The text object and its
+/// string stay for the life of the process.
+pub fn add_text(key: u32, text: &str) -> bool {
+    let model = crate::setup::TEXT_OBJ.load(Ordering::SeqCst);
+    if model == 0 || ORIG_RESOLVE.load(Ordering::SeqCst) == 0 { return false; }
+    let _g = EXTRA_LOCK.lock().unwrap();
+    let n = EXTRA_N.load(Ordering::Acquire);
+    let mut bytes: Vec<u8> = text.as_bytes().iter().copied().filter(|&b| b != 0).collect(); bytes.push(0);
+    let buf = Box::leak(bytes.into_boxed_slice()).as_ptr() as usize;
+    let obj = Box::leak(Box::new([unsafe { rq(model) }, buf])).as_ptr() as usize;
+    for i in 0..n { if EXTRA_KEY[i].load(Ordering::Relaxed) == key { EXTRA_OBJ[i].store(obj, Ordering::Release); return true; } }
+    if n >= EXTRA_MAX { return false; }
+    EXTRA_OBJ[n].store(obj, Ordering::Relaxed); EXTRA_KEY[n].store(key, Ordering::Relaxed);
+    EXTRA_N.store(n + 1, Ordering::Release);
+    true
 }
 
 /// Write `text` into a song buffer (UTF-8, cut to fit, NUL-terminated).

@@ -38,6 +38,7 @@ pub mod update;
 pub mod pad;
 pub mod ondemand;
 pub mod odnames;
+pub mod odplay;
 
 /// The game build every address in this DLL is for: the Xbox Series master build 1.0.2.1 (larp maps it as
 /// larp-image-b99f876b74d4a77f.dll; other runtimes as <runtime>-image-<hash>.dll). Its PE header says this; it is only
@@ -336,6 +337,8 @@ fn start_up() -> u32 { unsafe {
     log(&format!("step 2 done: clone {clone:#x}, state file written"));
     // research: the ON DEMAND tab (dump_on_demand = true in vi_radio.toml; read-only, see ondemand.rs)
     ondemand::start(base, r);
+    // music folders as ON DEMAND shows (od_playlist = <folder> in vi_radio.toml; needs the text hook)
+    if tbuf != 0 { odplay::start(); }
     // step 5: the Spotify link (play/pause by station, song text, dance gate), in-process
     if tbuf != 0 { link::start(); }
     // self-update from GitHub releases (installed copies only, see update.rs)
