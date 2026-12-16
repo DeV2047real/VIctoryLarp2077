@@ -404,6 +404,12 @@ unsafe fn splice(shows: &[Show], at: usize, tail: &[u8], rpat: &[u8], regs: &[(u
         std::ptr::copy_nonoverlapping(code.as_ptr(), entry as *mut u8, code.len());
         install_hook(crate::image_base())?;
         if let Err(e) = install_native_spy(crate::image_base()) { log(&format!("odplay: no open-position hook: {e}")); }
+        {
+            // the shows whose names the carousel label shows: songs.rs remembers the last one (the pick)
+            let mut f = crate::songs::FOCUS_KEYS.lock().unwrap();
+            f.extend_from_slice(&[0x167d345f, 0xe7c61ca5, 0x8ed8dc4e, 0x4229204a, 0x52f89b7a]);
+            for s in shows { f.push(show_key(&s.tag)); }
+        }
         start_sel_watch(shows.iter().map(|s| show_key(&s.tag)).collect());
         TARGETS[1].store(clone, Ordering::SeqCst); TARGETS[0].store(entry, Ordering::SeqCst);
         RAN.store(ran, Ordering::SeqCst);
@@ -514,7 +520,11 @@ unsafe extern "system" fn native_hook(thread: usize, id: u32, args: usize, res: 
         let focus = crate::songs::last_focus();
         let playing = crate::odaudio::game_episode_playing();
         let mut msg = format!("opens at position {pos} of {count} (last shown {focus:#010x}, game episode playing {playing})");
-        if let Ok(ours) = OUR_SHOWS.try_lock() {
+        // the radio row's carousel opens through the same native (test 68: position 19 of 23): never that one
+        let r = crate::game::radio_object(crate::image_base());
+        let wheel = if r != 0 { (crate::game::wheel_count(r) & 0xffff) as usize } else { 0 };
+        if count == wheel { msg += " (radio row)"; }
+        else if let Ok(ours) = OUR_SHOWS.try_lock() {
             if let Some(i) = ours.iter().position(|&k| k == focus) {
                 if !playing && count >= ours.len() && (pos as usize) < count {
                     let want = (count - ours.len() + i) as u64;
