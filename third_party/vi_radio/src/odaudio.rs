@@ -12,7 +12,7 @@
 //!   next episode of the show follows (and the menu shows it as playing).
 //!
 //! - The time bar: the position (image+0x4bf3df0), length (0x4bf3cc0) and seek (0x4bf97b0) natives answer for our
-//!   file while it is on; a seek moves our file only (the carrier, 846 s, outlasts any song but is not moved).
+//!   file while it is on; a seek, or a skip (0x4bf9850, L2/R2: -10 / +10 s), moves our file only (the carrier, 846 s, outlasts any song but is not moved).
 
 use crate::game::{rd, rq};
 use crate::log;
@@ -110,7 +110,17 @@ unsafe extern "system" fn spy<const I: usize>(ctx: usize) {
                 return; // the carrier stays where it is
             }
         }
-        if name == 0x4bf40d0 || name == 0x4bf3ff0 || name == 0x4bf9850 || name == 0x4bf2b70 {
+        // L2/R2: skip by (station, f32 seconds), +-10 in test 36: our song moves (the carrier stays)
+        if name == FN_SKIP {
+            if let Some(len) = length_s() {
+                let by = f32::from_bits(rd(args + 8));
+                if by.is_finite() { seek(position_s() + by as f64, len); }
+                let ret = rq(ctx + 8);
+                if ret != 0 { std::ptr::write_unaligned(ret as *mut u64, 1); }
+                return;
+            }
+        }
+        if name == 0x4bf40d0 || name == 0x4bf3ff0 || name == 0x4bf2b70 {
             let before = args_of(ctx, argc);
             f(ctx);
             let ret = if has_ret && rq(ctx + 8) != 0 { Some(rd(rq(ctx + 8))) } else { None };
@@ -139,6 +149,8 @@ unsafe extern "system" fn spy<const I: usize>(ctx: usize) {
 const FN_POSITION: usize = 0x4bf3df0;
 const FN_LENGTH: usize = 0x4bf3cc0;
 const FN_SEEK: usize = 0x4bf97b0;
+/// Test 36: (station, f32 seconds) -> 1: L2/R2 call it with -10 / +10.
+const FN_SKIP: usize = 0x4bf9850;
 
 const CARRIER_REWIND_AT: f32 = 600.0;
 const SEEK_SPY: usize = 6;
