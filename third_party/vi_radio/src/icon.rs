@@ -403,6 +403,11 @@ unsafe fn keep_logos(image: usize) {
         let e = slots + 16 * idx;
         let cur = rq(e);
         watch_logo(image, l, idx, e);
+        // safety net: if the game still writes the slot texture's memory, ours gets its pixels back
+        if cur != 0 && cur == l.tex && rq(cur + 0x18) != l.buf {
+            if REFILLS.fetch_add(1, Ordering::Relaxed) < 20 { log(&format!("icon: show logo {:#x}: our texture's memory was {:#x}; ours again", l.key, rq(cur + 0x18))); }
+            wq(cur + 0x18, l.buf);
+        }
         if cur == 0 || ours(cur) { continue; }
         // test 51: the slot first holds an empty texture the picture streams into; wait until it is in and settled
         if rq(cur + 0x18) == 0 { l.seen = 0; continue; }
@@ -412,11 +417,14 @@ unsafe fn keep_logos(image: usize) {
         if view == 0 { continue; }
         // test 54: the game reloads this picture every few tenths of a second while nothing holds it (the carousel lets
         // go of it), and each reload showed the game's picture first and cost frame time. We hold it like a user
-        // does (+0x400 on the slot's u16 count; the game's release, image+0x108700, takes 0x400 off), so it stays
+        // does (a count on the slot's u16; the game's release, image+0x108700, takes it off), so it stays
         // loaded with our logo; released on unload of the mod.
         if l.pinned != idx {
             let refs = &*((e + 8) as *const std::sync::atomic::AtomicU16);
-            refs.fetch_add(0x400, Ordering::SeqCst);
+            // test 57: +0x400 is not a user. The game drops the picture's memory whenever the low count reaches 0
+            // (each time On Demand closes) and streams it in again, into whatever texture is in the slot: ours lost
+            // its pixels and drew blank. One count as a user keeps it in.
+            refs.fetch_add(1, Ordering::SeqCst);
             l.pinned = idx;
             log(&format!("icon: show logo {:#x}: holding its picture (slot {idx}, count now {:#x})", l.key, refs.load(Ordering::SeqCst)));
         }
@@ -447,6 +455,7 @@ unsafe fn keep_logos(image: usize) {
 }
 
 static WATCHES: AtomicUsize = AtomicUsize::new(0);
+static REFILLS: AtomicUsize = AtomicUsize::new(0);
 
 /// test 57 (diagnostic): every change in what the game holds for a logo's picture, to see what later On Demand visits
 /// use: registry value, slot texture, slot count/level, each texture's memory and view record, the game view's record.
@@ -512,7 +521,7 @@ unsafe fn remove_logos() {
                 let v = lookup(l.key);
                 if v != 0 && (rq(v) >> 48) as usize == l.pinned {
                     let release: unsafe extern "system" fn(usize, u32) = std::mem::transmute(image + FN_RELEASE);
-                    release(v, 0x400);
+                    release(v, 1);
                 }
             }
         }
