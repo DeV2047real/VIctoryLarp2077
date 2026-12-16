@@ -8,9 +8,10 @@
 //! `push &local[show]; push episode; m2:0x2b015; push title key; m2:0x2b015; push 1; push play key; m2:0x2b015;
 //! push arg0; call m0:0x112124` (add episode), then per show `push &local[0]; push show key (twice, through
 //! m2:0x2b015); push 8-byte value; call m2:0x8beb; push &local[show]; call m0:0x1121e2` (add show). The add-episode
-//! routine asks the game whether the episode is available (native image+0x4bf66f0) and leaves out the ones that are
-//! not (the locked ones stay locked: we never touch it). Our episodes are unknown to the game, so they go through a
-//! copy of that routine in our own memory whose availability answer is always yes.
+//! routine asks the game whether the episode is locked (native image+0x4bf66f0) and leaves those out (the game's own
+//! locked ones stay locked: we never touch it). Our episodes are unknown to the game, so they go through a copy of
+//! that routine in our own memory whose answer is always "not locked". The add-show routine leaves out a show with
+//! no episodes.
 //!
 //! The script's code sits in writable memory. Once the function shows up (found by its last show's encoded bytes), that
 //! block is rewritten as `push &local[0]; push &local[6]; push arg0; call <marker>; push local[0]; return`. Script
@@ -108,6 +109,8 @@ fn our_code(shows: &[Show], ran: u64) -> Vec<u8> {
             c.extend(ins(PUSH_ARG2, &[]));
             c.extend(ins(CALL, &marker(1)));
         }
+        // for the log: the episode list's handle (ran + 8, first show only; add-show wants a count at handle+0x10)
+        if std::ptr::eq(s, &shows[0]) { c.extend(ins(PUSH64, &(ran + 8).to_le_bytes())); c.extend(ins(PUSH_LOCAL0, &[])); c.extend(ins(STORE64, &[0])); }
         let k = show_key(&s.tag);
         c.extend(ins(PUSH_ARG0, &[])); c.extend(value(k)); c.extend(value(k));
         c.extend(ins(PUSH64, &VCTS_VALUE)); c.extend(ins(RESERVE, &[1, 2])); c.extend(ins(CALL_SHORT, &SHOW_CALL));
@@ -117,13 +120,15 @@ fn our_code(shows: &[Show], ran: u64) -> Vec<u8> {
     c
 }
 
-/// The routine copy with the availability native (2 arguments, 1 result) replaced by `a == b` (0), `0 == 0` (1).
+/// The routine copy with the locked-episode native (2 arguments, 1 result) replaced by `a == b` (0: not locked).
 fn patch_routine(r: &mut [u8]) -> Result<(), String> {
     if r.len() != ROUTINE_LEN || decode_op(&r[ROUTINE_NATIVE_AT..]) != NATIVE || decode_op(&r[ROUTINE_LEN - 2..]) != RET_VOID {
         return Err("the add-episode routine is not as expected".into());
     }
-    let yes = [ins(EQ, &[]), ins(PUSH0, &[]), ins(EQ, &[]), ins(NOP, &[])].concat();
-    r[ROUTINE_NATIVE_AT..ROUTINE_NATIVE_AT + 8].copy_from_slice(&yes);
+    // the routine leaves an episode out when the native says 1 and its last argument is 0 (test 30: our "1" left every
+    // one of ours out), so the native answers "locked": ours never are
+    let unlocked = [ins(EQ, &[]), ins(NOP, &[]), ins(NOP, &[]), ins(NOP, &[])].concat();
+    r[ROUTINE_NATIVE_AT..ROUTINE_NATIVE_AT + 8].copy_from_slice(&unlocked);
     Ok(())
 }
 
@@ -268,7 +273,7 @@ fn run(shows: Vec<Show>) {
     let mut tries = 0u32;
     let mut home: Option<(usize, usize)> = None; // the block of code we last spliced in
     let mut skipped: Vec<usize> = Vec::new();
-    let mut last = (false, 0u64);
+    let mut last = (false, 0u64, 0u32); let mut said = 0u32;
     while !crate::QUIT.load(Ordering::SeqCst) {
         tries += 1;
         // our own heap holds these patterns (and copies of what we read): never searched
@@ -296,7 +301,10 @@ fn run(shows: Vec<Show>) {
             }
         }
         let st = status();
-        if st != last { last = st; log(&format!("odplay: our function has run: {}, marker calls {}", st.0, st.1)); }
+        // each change, the first 20 times
+        if st != last && said < 20 { last = st; said += 1;
+            log(&format!("odplay: our function has run: {}, marker calls {}, first show's episode count {}", st.0, st.1,
+                if st.2 == u32::MAX { "(no list)".to_string() } else { st.2.to_string() })); }
         std::thread::sleep(Duration::from_secs(3));
     }
 }
@@ -334,9 +342,13 @@ unsafe fn splice(shows: &[Show], at: usize, tail: &[u8], rpat: &[u8], regs: &[(u
 
 static RAN: AtomicUsize = AtomicUsize::new(0);
 /// Whether our function has run (the menu built its lists with our shows) and how many marker calls the hook saw.
-pub fn status() -> (bool, u64) {
+pub fn status() -> (bool, u64, u32) {
     let r = RAN.load(Ordering::SeqCst);
-    (r != 0 && unsafe { crate::game::rq(r) } == 1, MARKER_CALLS.load(Ordering::Relaxed))
+    if r == 0 { return (false, 0, 0); }
+    let list = unsafe { crate::game::rq(r + 8) };
+    let mut n = [0u8; 4];
+    let count = if list > 0x10000 && read(list + 0x10, &mut n) { u32::from_le_bytes(n) } else { u32::MAX };
+    (unsafe { crate::game::rq(r) } == 1, MARKER_CALLS.load(Ordering::Relaxed), count)
 }
 
 #[cfg(test)]
