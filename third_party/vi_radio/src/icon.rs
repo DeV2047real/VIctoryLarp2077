@@ -311,7 +311,7 @@ pub unsafe extern "system" fn vi_icon_install(_: *const u64) -> u32 {
 
 // ---- ON DEMAND show logos (odplay.rs): the same swap for donor icon keys our shows carry ----
 
-struct Logo { key: u64, buf: usize, tex: usize, entry: usize, slot: usize, seen: usize, ticks: u32, pinned: usize, last: [usize; 9] }
+struct Logo { key: u64, buf: usize, tex: usize, entry: usize, slot: usize, pinned: usize, last: [usize; 9] }
 static LOGOS: Mutex<Vec<Logo>> = Mutex::new(Vec::new());
 
 // The game unloads a picture with image+0x516b5d0(registry value*, slot entry*): it takes the slot's texture, frees
@@ -327,7 +327,6 @@ const MAX_SWAPS: usize = 16;
 static SWAP_GAME: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
 static ORIG_UNLOAD: AtomicUsize = AtomicUsize::new(0);
 static UNLOADS: AtomicUsize = AtomicUsize::new(0);
-static LENDS: AtomicUsize = AtomicUsize::new(0);
 static UNLOAD_PATCH: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
 
 /// Test 52: the carousel keeps the game's texture once its picture has loaded, so a slot swap is not seen. Instead the
@@ -353,13 +352,17 @@ unsafe extern "system" fn unload_hook(value: usize, holder: usize) -> usize {
                 let v = rq(game + 0x28);
                 if v != 0 && rec != 0 { wq(v + 0x18, rec); }
                 if t == ours { wq(holder, game); }
+                PINNED[i].store(0, Ordering::SeqCst);
                 UNLOADS.fetch_add(1, Ordering::Relaxed);
                 break;
             }
         }
     }
     let f: unsafe extern "system" fn(usize, usize) -> usize = std::mem::transmute(ORIG_UNLOAD.load(Ordering::SeqCst));
-    f(value, holder)
+    UNLOADING.fetch_add(1, Ordering::SeqCst);
+    let r = f(value, holder);
+    UNLOADING.fetch_sub(1, Ordering::SeqCst);
+    r
 }
 
 pub fn logo_unloads() -> usize { UNLOADS.load(Ordering::Relaxed) }
@@ -386,72 +389,76 @@ pub fn add_logo(key: u64, px: &[u8]) -> bool {
     if buf == 0 { return false; }
     unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), buf as *mut u8, PIXELS); }
     let slot = logos.len();
-    logos.push(Logo { key, buf, tex: 0, entry: 0, slot, seen: 0, ticks: 0, pinned: 0, last: [0; 9] });
+    logos.push(Logo { key, buf, tex: 0, entry: 0, slot, pinned: 0, last: [0; 9] });
     true
 }
 
-/// keep(): our texture into the picture's slot whenever the game has loaded it (the detour above puts the game's back
-/// before every unload).
+/// keep(): makes our texture once the game is up (title calls need its thread state, so not on the guard thread);
+/// the guard thread below puts it in the picture's slot the moment the game gives the picture one.
 unsafe fn keep_logos(image: usize) {
     let Ok(mut logos) = LOGOS.try_lock() else { return };
     if logos.is_empty() { return; }
     let slots = rq(image + G_SLOTS);
     if slots == 0 { return; }
+    let lookup: unsafe extern "system" fn(u64) -> usize = std::mem::transmute(image + probe::FN_LOOKUP);
     for l in logos.iter_mut() {
-        let idx = slot_index(image, l.key).unwrap_or(0);
+        if l.tex == 0 {
+            tls_ready(image);
+            let t = create_over(image, l.buf);
+            if t == 0 || view_record(t) == 0 { log(&format!("icon: show logo {:#x}: texture not made", l.key)); continue; }
+            l.tex = t;
+            snap_logo(t, l.slot);
+            EARLY_TEX[l.slot].store(t, Ordering::SeqCst);
+            EARLY_KEY[l.slot].store(l.key as usize, Ordering::SeqCst);
+            log(&format!("icon: show logo {:#x}: texture {t:#x} ready; it goes in the slot as soon as the game loads the picture", l.key));
+        }
+        l.pinned = PINNED[l.slot].load(Ordering::SeqCst);
+        let v = lookup(l.key);
+        let idx = if v == 0 { 0 } else { rq(v) >> 48 };
+        if idx != 0 { watch_logo(image, l, idx, slots + 16 * idx); }
+    }
+}
+
+// test 60: the swap happens on the guard thread (every millisecond), so the game's picture is never drawn first.
+// Test 59 swapped from keep() at 10 Hz after waiting for the picture to load: the clock showed for a moment.
+static EARLY_TEX: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
+static EARLY_KEY: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
+/// the slot index we hold a user count on, per logo
+static PINNED: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
+/// >0 while the game's unload runs: the guard must not put ours back into a slot being unloaded
+static UNLOADING: AtomicUsize = AtomicUsize::new(0);
+static SWAPS_LOGGED: AtomicUsize = AtomicUsize::new(0);
+
+unsafe fn guard_swaps() {
+    if UNLOADING.load(Ordering::SeqCst) != 0 { return; }
+    let image = crate::image_base();
+    let slots = rq(image + G_SLOTS);
+    if slots == 0 { return; }
+    let lookup: unsafe extern "system" fn(u64) -> usize = std::mem::transmute(image + probe::FN_LOOKUP);
+    for i in 0..MAX_SWAPS {
+        let t = EARLY_TEX[i].load(Ordering::SeqCst);
+        if t == 0 { continue; }
+        let v = lookup(EARLY_KEY[i].load(Ordering::SeqCst) as u64);
+        if v == 0 { continue; }
+        let idx = rq(v) >> 48;
         if idx == 0 { continue; }
         let e = slots + 16 * idx;
         let cur = rq(e);
-        watch_logo(image, l, idx, e);
-        // safety net: if the game still writes the slot texture's memory, ours gets its pixels back
-        if cur != 0 && cur == l.tex && rq(cur + 0x18) != l.buf {
-            if REFILLS.fetch_add(1, Ordering::Relaxed) < 20 { log(&format!("icon: show logo {:#x}: our texture's memory was {:#x}; ours again", l.key, rq(cur + 0x18))); }
-            wq(cur + 0x18, l.buf);
-        }
-        if cur == 0 || ours(cur) { continue; }
-        // test 51: the slot first holds an empty texture the picture streams into; wait until it is in and settled
-        if rq(cur + 0x18) == 0 { l.seen = 0; continue; }
-        if l.seen != cur { l.seen = cur; l.ticks = 0; continue; }
-        if l.ticks < 1 { l.ticks += 1; continue; }
-        let view = rq(cur + 0x28);
-        if view == 0 { continue; }
-        // test 54: the game reloads this picture every few tenths of a second while nothing holds it (the carousel lets
-        // go of it), and each reload showed the game's picture first and cost frame time. We hold it like a user
-        // does (a count on the slot's u16; the game's release, image+0x108700, takes it off), so it stays
-        // loaded with our logo; released on unload of the mod.
-        if l.pinned != idx {
-            let refs = &*((e + 8) as *const std::sync::atomic::AtomicU16);
-            // test 57: +0x400 is not a user. The game drops the picture's memory whenever the low count reaches 0
-            // (each time On Demand closes) and streams it in again, into whatever texture is in the slot: ours lost
-            // its pixels and drew blank. One count as a user keeps it in.
-            refs.fetch_add(1, Ordering::SeqCst);
-            l.pinned = idx;
-            log(&format!("icon: show logo {:#x}: holding its picture (slot {idx}, count now {:#x})", l.key, refs.load(Ordering::SeqCst)));
-        }
-        let rec = rq(view + 0x18);
-        if rec == 0 || (l.tex != 0 && rec == view_record(l.tex) && SWAP_GAME[l.slot].load(Ordering::SeqCst) == cur) { continue; }
-        // test 53: worked once, then blank: a record we lent can be released with the game's view (it reloads this
-        // picture every few tenths of a second). Each lend gets a new texture of ours, so a released record is never
-        // lent again.
-        tls_ready(image);
-        let t = create_over(image, l.buf);
-        if t == 0 || view_record(t) == 0 { log(&format!("icon: show logo {:#x}: texture not made", l.key)); continue; }
-        l.tex = t;
-        let ours_rec = view_record(t);
-        // the game's record first: the unload detour must find it the moment the view is ours
-        SWAP_REC[l.slot].store(rec, Ordering::SeqCst);
-        SWAP_GAME[l.slot].store(cur, Ordering::SeqCst);
-        l.entry = view;
-        wq(view + 0x18, ours_rec);
-        // test 55: later visits build their view from the slot's texture (the game's): ours goes in the slot too, as
-        // Bluetooth's icon. The picture is held, so the game does not unload it; if it does, the detour swaps back.
-        SWAP_OURS[l.slot].store(t, Ordering::SeqCst);
-        snap_logo(t, l.slot);
+        if cur == 0 || cur == t || ours(cur) { continue; }
+        if UNLOADING.load(Ordering::SeqCst) != 0 { return; }
+        SWAP_REC[i].store(0, Ordering::SeqCst);
+        SWAP_GAME[i].store(cur, Ordering::SeqCst);
+        SWAP_OURS[i].store(t, Ordering::SeqCst);
         wq(e, t);
-        crate::probe::dump(image, cur, 0x80, "icon: logo game texture");
-        crate::probe::dump(image, t, 0x80, "icon: logo our texture");
-        LENDS.fetch_add(1, Ordering::Relaxed);
-        if LENDS.load(Ordering::Relaxed) <= 40 { log(&format!("icon: show logo {:#x}: texture {cur:#x} view {view:#x}: record {rec:#x} -> ours {ours_rec:#x} (unloads so far {})", l.key, logo_unloads())); }
+        // a user count, so the game does not unload the picture between visits
+        if PINNED[i].load(Ordering::SeqCst) != idx {
+            (*((e + 8) as *const std::sync::atomic::AtomicU16)).fetch_add(1, Ordering::SeqCst);
+            PINNED[i].store(idx, Ordering::SeqCst);
+        }
+        if SWAPS_LOGGED.fetch_add(1, Ordering::Relaxed) < 20 {
+            log(&format!("icon: show logo {:#x}: slot {idx} texture {cur:#x} (game{}) -> ours {t:#x} (unloads so far {})",
+                EARLY_KEY[i].load(Ordering::SeqCst), if rq(cur + 0x18) == 0 { ", not loaded yet" } else { ", already loaded" }, logo_unloads()));
+        }
     }
 }
 
@@ -484,7 +491,7 @@ unsafe fn snap_logo(t: usize, slot: usize) {
     GUARD.call_once(|| { let _ = std::thread::Builder::new().name("vi_logo_guard".into()).spawn(|| loop {
         std::thread::sleep(Duration::from_millis(1));
         if !GUARD_ON.load(Ordering::SeqCst) { continue; }
-        guard_logos();
+        unsafe { guard_swaps(); guard_logos(); }
     }); });
 }
 
@@ -515,7 +522,6 @@ unsafe fn guard_logos() {
         }
     }
 }
-static REFILLS: AtomicUsize = AtomicUsize::new(0);
 
 /// test 57 (diagnostic): every change in what the game holds for a logo's picture, to see what later On Demand visits
 /// use: registry value, slot texture, slot count/level, each texture's memory and view record, the game view's record.
@@ -565,9 +571,12 @@ pub unsafe fn art_keys_of_type(image: usize, ty: u64) -> Vec<(u64, usize)> {
 
 unsafe fn remove_logos() {
     GUARD_ON.store(false, Ordering::SeqCst);
+    for i in 0..MAX_SWAPS { EARLY_TEX[i].store(0, Ordering::SeqCst); }
+    std::thread::sleep(Duration::from_millis(5));
     if let Ok(mut s) = SNAPS.lock() { s.clear(); }
     if let Ok(mut logos) = LOGOS.lock() {
-        for l in logos.iter() {
+        for l in logos.iter_mut() {
+            l.pinned = PINNED[l.slot].swap(0, Ordering::SeqCst);
             let rec = SWAP_REC[l.slot].swap(0, Ordering::SeqCst);
             let game = SWAP_GAME[l.slot].swap(0, Ordering::SeqCst);
             let ours = SWAP_OURS[l.slot].swap(0, Ordering::SeqCst);
