@@ -335,19 +335,26 @@ static UNLOAD_PATCH: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
 /// that texture its view gets its own record back, so the game releases its own.
 static SWAP_REC: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
 
+/// our texture in the picture's slot (test 56), per logo
+static SWAP_OURS: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
+
 unsafe extern "system" fn unload_hook(value: usize, holder: usize) -> usize {
     if holder != 0 {
         let t = rq(holder);
         if t != 0 {
             for i in 0..MAX_SWAPS {
-                if SWAP_GAME[i].load(Ordering::SeqCst) == t {
-                    let rec = SWAP_REC[i].swap(0, Ordering::SeqCst);
-                    SWAP_GAME[i].store(0, Ordering::SeqCst);
-                    let v = rq(t + 0x28);
-                    if v != 0 && rec != 0 { wq(v + 0x18, rec); }
-                    UNLOADS.fetch_add(1, Ordering::Relaxed);
-                    break;
-                }
+                let ours = SWAP_OURS[i].load(Ordering::SeqCst);
+                let game = SWAP_GAME[i].load(Ordering::SeqCst);
+                if game == 0 || (t != ours && t != game) { continue; }
+                // the game's texture back in the slot, with its own record, so the game releases only what is its own
+                let rec = SWAP_REC[i].swap(0, Ordering::SeqCst);
+                SWAP_GAME[i].store(0, Ordering::SeqCst);
+                SWAP_OURS[i].store(0, Ordering::SeqCst);
+                let v = rq(game + 0x28);
+                if v != 0 && rec != 0 { wq(v + 0x18, rec); }
+                if t == ours { wq(holder, game); }
+                UNLOADS.fetch_add(1, Ordering::Relaxed);
+                break;
             }
         }
     }
@@ -427,6 +434,10 @@ unsafe fn keep_logos(image: usize) {
         SWAP_GAME[l.slot].store(cur, Ordering::SeqCst);
         l.entry = view;
         wq(view + 0x18, ours_rec);
+        // test 55: later visits build their view from the slot's texture (the game's): ours goes in the slot too, as
+        // Bluetooth's icon. The picture is held, so the game does not unload it; if it does, the detour swaps back.
+        SWAP_OURS[l.slot].store(t, Ordering::SeqCst);
+        wq(e, t);
         LENDS.fetch_add(1, Ordering::Relaxed);
         if LENDS.load(Ordering::Relaxed) <= 40 { log(&format!("icon: show logo {:#x}: texture {cur:#x} view {view:#x}: record {rec:#x} -> ours {ours_rec:#x} (unloads so far {})", l.key, logo_unloads())); }
     }
@@ -466,7 +477,14 @@ unsafe fn remove_logos() {
         for l in logos.iter() {
             let rec = SWAP_REC[l.slot].swap(0, Ordering::SeqCst);
             SWAP_GAME[l.slot].store(0, Ordering::SeqCst);
+            let game = SWAP_GAME[l.slot].swap(0, Ordering::SeqCst);
+            let ours = SWAP_OURS[l.slot].swap(0, Ordering::SeqCst);
             if l.entry != 0 && rec != 0 && l.tex != 0 && rq(l.entry + 0x18) == view_record(l.tex) { wq(l.entry + 0x18, rec); }
+            // the slot: the game's texture back where ours is
+            if game != 0 && ours != 0 && l.pinned != 0 {
+                let e = rq(crate::image_base() + G_SLOTS) + 16 * l.pinned;
+                if rq(e) == ours { wq(e, game); }
+            }
             if l.pinned != 0 {
                 let image = crate::image_base();
                 let lookup: unsafe extern "system" fn(u64) -> usize = std::mem::transmute(image + probe::FN_LOOKUP);
