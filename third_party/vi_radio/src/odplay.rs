@@ -182,7 +182,10 @@ const GAME_ART: [u64; 23] = [0x21fd665a20b574de, 0xa39dfd584840876e, 0x2381b3023
 unsafe fn donors() -> Vec<u64> {
     use crate::game::*;
     let image = crate::image_base();
-    let ty = u64::from_le_bytes(VCTS_VALUE) & 0xfff;
+    // the type of Vice City True Stories' picture: its registry value's low 12 bits (test 49 took the key's by mistake)
+    let v = crate::icon::art_value(image, u64::from_le_bytes(VCTS_VALUE));
+    if v == 0 { log("odplay: Vice City True Stories' picture unknown to the registry"); return vec![]; }
+    let ty = v & 0xfff;
     let all = crate::icon::art_keys_of_type(image, ty);
     let mut wheel_icons: Vec<u64> = Vec::new();
     let r = radio_object(image);
