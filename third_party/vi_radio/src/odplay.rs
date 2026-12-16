@@ -258,6 +258,7 @@ pub fn start() {
         log(&format!("odplay: show \"{}\" ({:#010x}), {} episodes", s.name, show_key(&s.tag), s.episodes.len()));
     }
     log(&format!("odplay: {texts} texts in"));
+    crate::songs::label_keys(&shows.iter().map(|s| show_key(&s.tag)).collect::<Vec<_>>());
     crate::odaudio::start(shows.iter().enumerate().flat_map(|(n, s)| s.episodes.iter().enumerate()
         .map(move |(i, e)| (episode_key(&s.tag, i), play_key(&s.tag, i), e.path.clone(), n, i))).collect());
     let _ = std::thread::Builder::new().name("odplay".into()).spawn(move || run(shows));

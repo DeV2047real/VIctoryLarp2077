@@ -138,6 +138,19 @@ unsafe fn note_found(key: u32, obj: usize) {
     if !SHOWS.iter().any(|w| t.windows(w.len()).any(|x| x == *w)) { return; }
     let i = FOUND_N.fetch_add(1, Ordering::AcqRel);
     if i < 32 { FOUND[i].store(key, Ordering::Release); }
+    // the label path asks the object itself for its text (vtable +8, image+0xc3f3e0): give our show names the
+    // vtable of a game show's name (test 41; ours had the station label's, which the label path shows as blank)
+    let vt = rq(obj);
+    let image = crate::image_base();
+    if LABEL_VT.load(Ordering::Relaxed) == 0 && vt > image && vt < image + 0xc00_0000 {
+        LABEL_VT.store(vt, Ordering::SeqCst);
+        let model = crate::setup::TEXT_OBJ.load(Ordering::Relaxed);
+        let mvt = if model != 0 { rq(model) } else { 0 };
+        let dump = |o: usize| (0..6).map(|k| format!("{:#x}", rq(o + 8 * k))).collect::<Vec<_>>().join(" ");
+        let msg = format!("game show name object {obj:#x} vtable image+{:#x} [{}]; our model's vtable image+{:#x} [{}]; {} of ours get the game's",
+            vt - image, dump(obj), mvt.wrapping_sub(image), if model != 0 { dump(model) } else { String::new() }, relabel(vt));
+        if let Ok(mut g) = FOUND_LOG.try_lock() { g.push(msg); }
+    }
     if let Ok(mut g) = FOUND_LOG.try_lock() { g.push(format!("{key:#010x} = \"{}\" from {}", String::from_utf8_lossy(&t), trace())); }
 }
 
@@ -145,6 +158,28 @@ unsafe fn note_found(key: u32, obj: usize) {
 pub fn misses(from: usize) -> (Vec<u32>, usize) {
     let n = MISS_N.load(Ordering::Acquire).min(MISS_MAX);
     ((from.min(n)..n).map(|i| MISS[i].load(Ordering::Acquire)).filter(|&k| k != 0).collect(), n)
+}
+
+/// Vtable of a game show name's text object (0 = not seen yet); keys of ours that are show names.
+static LABEL_VT: AtomicUsize = AtomicUsize::new(0);
+static LABEL_KEYS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// Our show names: their text objects take the game show names' vtable once it is seen.
+pub fn label_keys(keys: &[u32]) {
+    LABEL_KEYS.lock().unwrap().extend_from_slice(keys);
+    let vt = LABEL_VT.load(Ordering::SeqCst);
+    if vt != 0 { unsafe { relabel(vt); } }
+}
+unsafe fn relabel(vt: usize) -> usize {
+    let Ok(keys) = LABEL_KEYS.try_lock() else { return 0 };
+    let n = EXTRA_N.load(Ordering::Acquire);
+    let mut done = 0;
+    for i in 0..n {
+        if keys.contains(&EXTRA_KEY[i].load(Ordering::Relaxed)) {
+            let o = EXTRA_OBJ[i].load(Ordering::Relaxed);
+            if o != 0 { std::ptr::write_volatile(o as *mut usize, vt); done += 1; }
+        }
+    }
+    done
 }
 
 /// Fixed texts for other keys (odplay.rs: the ON DEMAND shows and episodes made from music folders).
