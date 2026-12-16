@@ -277,6 +277,7 @@ unsafe extern "system" fn call_hook(thread: usize, module: usize, off: u32) {
         let t = TARGETS.get((off & 0xff) as usize).map_or(0, |t| t.load(Ordering::Acquire));
         // the new frame (thread+0x48) starts with the pc the call setup just stored: ours instead
         if t != 0 { std::ptr::write_unaligned(crate::game::rq(thread + 0x48) as *mut usize, t); MARKER_CALLS.fetch_add(1, Ordering::Relaxed); }
+        if off & 0xff == 0 { MENU_THREAD.store(thread, Ordering::Relaxed); }
     }
 }
 
@@ -394,6 +395,11 @@ unsafe fn splice(shows: &[Show], at: usize, tail: &[u8], rpat: &[u8], regs: &[(u
         std::ptr::copy_nonoverlapping(r.as_ptr(), clone as *mut u8, r.len());
         std::ptr::copy_nonoverlapping(code.as_ptr(), entry as *mut u8, code.len());
         install_hook(crate::image_base())?;
+        let keys: Vec<(u32, String)> = shows.iter().flat_map(|s| {
+            let mut v = vec![(show_key(&s.tag), format!("{} show", s.name))];
+            v.extend((0..s.episodes.len()).map(|i| (episode_key(&s.tag, i), format!("{} ep {}", s.name, i + 1))));
+            v }).collect();
+        start_sel_watch(keys);
         TARGETS[1].store(clone, Ordering::SeqCst); TARGETS[0].store(entry, Ordering::SeqCst);
         RAN.store(ran, Ordering::SeqCst);
         log(&format!("odplay: our code at {entry:#x} ({} bytes: {} shows, {} episodes), routine {routine:#x} copied to {clone:#x}, call hook in",
@@ -464,5 +470,79 @@ mod tests {
         let c = our_code(&[s], 0x1000);
         assert_eq!(decode_op(&c[c.len() - 2..]), RET_VOID);
         assert_eq!(&c[..2], &word(FRAME));
+    }
+}
+
+// ---- test 62 (diagnostic): where does the menu remember the picked show? ----
+// On Demand opens on the show that is playing (test 60), else on a remembered pick that never holds ours (tests 52,
+// 61). Every half second this looks through the menu script's memory (the regions holding its thread and its two
+// data areas) for the show keys (the game's five and ours) and our episode keys, and logs where they appear,
+// disappear or change, so a pick/leave/return shows which value the menu keeps.
+static MENU_THREAD: AtomicUsize = AtomicUsize::new(0);
+static SEL_WATCH: std::sync::Once = std::sync::Once::new();
+
+fn start_sel_watch(ours: Vec<(u32, String)>) {
+    SEL_WATCH.call_once(move || { let _ = std::thread::Builder::new().name("vi_od_sel".into()).spawn(move || sel_watch(ours)); });
+}
+
+fn region_of(p: usize) -> Option<(usize, usize)> {
+    if p < 0x10000 { return None; }
+    let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { VirtualQuery(p as *const _, &mut m, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 { return None; }
+    if m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0 { return None; }
+    let (b, n) = (m.BaseAddress as usize, m.RegionSize);
+    // big regions: a 2 MB window around the pointer
+    if n > 8 << 20 { let lo = (p.saturating_sub(1 << 20)).max(b) & !0xfff; let hi = (p + (1 << 20)).min(b + n); return Some((lo, hi - lo)); }
+    Some((b, n))
+}
+
+fn sel_watch(ours: Vec<(u32, String)>) {
+    let mut names: std::collections::HashMap<u32, String> = [(0x167d345f, "VCTS show"), (0xe7c61ca5, "Safe Trap show"),
+        (0x8ed8dc4e, "Final Act show"), (0x4229204a, "Drunk Kings show"), (0x52f89b7a, "FMM show")]
+        .iter().map(|(k, n)| (*k, n.to_string())).collect();
+    for (k, n) in ours { names.insert(k, n); }
+    let mut seen: std::collections::HashMap<usize, u32> = std::collections::HashMap::new();
+    let mut first = true;
+    let mut lines = 0usize;
+    let t0 = std::time::Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let th = MENU_THREAD.load(Ordering::Relaxed);
+        if th == 0 { continue; }
+        let state = unsafe { if crate::probe::readable(th + 0x48, 8) { crate::game::rq(th + 0x48) } else { 0 } };
+        let mut ptrs = vec![th];
+        if state != 0 && unsafe { crate::probe::readable(state, 0x20) } {
+            ptrs.push(state);
+            ptrs.push(unsafe { crate::game::rq(state + 0x10) });
+            ptrs.push(unsafe { crate::game::rq(state + 0x18) });
+        }
+        let mut regs: Vec<(usize, usize)> = ptrs.iter().filter_map(|&p| region_of(p)).collect();
+        regs.sort(); regs.dedup();
+        let mut now: std::collections::HashMap<usize, u32> = std::collections::HashMap::new();
+        for &(b, n) in &regs {
+            let mut buf = vec![0u8; n];
+            if !read(b, &mut buf) { continue; }
+            for (i, c) in buf.chunks_exact(4).enumerate() {
+                let v = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                if names.contains_key(&v) { now.insert(b + 4 * i, v); }
+            }
+        }
+        let secs = t0.elapsed().as_secs_f32();
+        if first {
+            first = false;
+            log(&format!("odsel: menu thread {th:#x}, regions {}", regs.iter().map(|(b, n)| format!("{b:#x}+{n:#x}")).collect::<Vec<_>>().join(" ")));
+            let mut by: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+            for (a, v) in &now { by.entry(names[v].clone()).or_default().push(*a); }
+            for (n, mut v) in by { v.sort(); log(&format!("odsel: {n}: {} places, first {}", v.len(), v.iter().take(8).map(|a| format!("{a:#x}")).collect::<Vec<_>>().join(" "))); }
+        } else if lines < 400 {
+            let mut ch: Vec<String> = Vec::new();
+            for (a, v) in &now { match seen.get(a) { Some(o) if o == v => {}, Some(o) => ch.push(format!("{a:#x} {} -> {}", names[o], names[v])), None => ch.push(format!("{a:#x} new {}", names[v])) } }
+            for (a, o) in &seen { if !now.contains_key(a) { ch.push(format!("{a:#x} {} -> gone ({:#x})", names[o], { let mut b = [0u8; 4]; if read(*a, &mut b) { u32::from_le_bytes(b) } else { 0 } })); } }
+            ch.sort();
+            // a list rebuild moves many at once: summarise
+            if ch.len() > 12 { log(&format!("odsel: {secs:.1} s: {} changes (list rebuilt?), e.g. {}", ch.len(), ch[..4].join("; "))); lines += 1; }
+            else { for c in ch { log(&format!("odsel: {secs:.1} s: {c}")); lines += 1; } }
+        }
+        seen = now;
     }
 }
