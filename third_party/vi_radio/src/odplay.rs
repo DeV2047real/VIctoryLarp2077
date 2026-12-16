@@ -279,10 +279,28 @@ unsafe extern "system" fn call_hook(thread: usize, module: usize, off: u32) {
         if t != 0 { std::ptr::write_unaligned(crate::game::rq(thread + 0x48) as *mut usize, t); MARKER_CALLS.fetch_add(1, Ordering::Relaxed); }
         if off & 0xff == 0 {
             MENU_THREAD.store(thread, Ordering::Relaxed);
-            // our function's third argument: the list function's first, the menu's object
+            // once: our function's arguments as the frame has them (expect two script stack addresses and 0/1)
+            static SAID: AtomicBool = AtomicBool::new(false);
             let state = crate::game::rq(thread + 0x48);
             let args = if state != 0 { crate::game::rq(state + 0x10) } else { 0 };
-            if args != 0 { MENU_OBJ.store(crate::game::rq(args + 16), Ordering::Relaxed); }
+            if args != 0 && !SAID.swap(true, Ordering::Relaxed) {
+                if let Ok(mut a) = ARG_NOTE.try_lock() { *a = format!("our fn frame {state:#x} args at {args:#x}: {:#x} {:#x} {:#x}",
+                    crate::game::rq(args), crate::game::rq(args + 8), crate::game::rq(args + 16)); }
+            }
+        }
+    }
+    // test 65: the menu's object: script functions of the menu thread get it as argument 0 (VM op 87 reads its fields).
+    // Count the heap pointers its calls get as argument 0; the watcher takes the most common.
+    if thread == MENU_THREAD.load(Ordering::Relaxed) && off & 0xffff_ff00 != MARKER {
+        let state = crate::game::rq(thread + 0x48);
+        let args = if state != 0 { crate::game::rq(state + 0x10) } else { 0 };
+        if args > 0x10000 {
+            let a0 = crate::game::rq(args);
+            if (0x1_0000_0000..0x7fff_0000_0000).contains(&a0) && a0 & 7 == 0 {
+                if let Ok(mut c) = ARG0S.try_lock() {
+                    if let Some(e) = c.iter_mut().find(|e| e.0 == a0) { e.1 += 1; } else if c.len() < 64 { c.push((a0, 1)); }
+                }
+            }
         }
     }
 }
@@ -497,7 +515,8 @@ fn start_sel_watch(ours: Vec<(u32, String)>) {
 }
 
 
-static MENU_OBJ: AtomicUsize = AtomicUsize::new(0);
+static ARG0S: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+static ARG_NOTE: Mutex<String> = Mutex::new(String::new());
 
 fn show_name(k: u32) -> &'static str {
     match k { 0x167d345f => "VCTS", 0xe7c61ca5 => "Safe Trap", 0x8ed8dc4e => "Final Act", 0x4229204a => "Drunk Kings", 0x52f89b7a => "FMM", _ => "WayBack" }
@@ -510,21 +529,31 @@ fn sel_watch(_ours: Vec<(u32, String)>) {
     let t0 = std::time::Instant::now();
     let mut blocks: Vec<(String, usize, Vec<u32>, Vec<u16>)> = Vec::new();
     let mut lines = 0usize;
+    let mut started: Option<std::time::Instant> = None;
     loop {
         std::thread::sleep(Duration::from_millis(100));
-        let obj = MENU_OBJ.load(Ordering::Relaxed);
-        if obj == 0 { continue; }
+        if MENU_THREAD.load(Ordering::Relaxed) == 0 { continue; }
+        let st = *started.get_or_insert_with(std::time::Instant::now);
         if blocks.is_empty() {
-            if !unsafe { crate::probe::readable(obj, 0x400) } { continue; }
-            blocks.push(("obj".into(), obj, vec![0; 0x100], vec![0; 0x100]));
-            for k in (0..0x100).step_by(8) {
-                let p = unsafe { crate::game::rq(obj + k) };
-                if p > 0x10000 && p & 7 == 0 && p != obj && unsafe { crate::probe::readable(p, 0x200) } && !blocks.iter().any(|b| b.1 == p) {
-                    blocks.push((format!("obj+{k:#x}"), p, vec![0; 0x80], vec![0; 0x80]));
+            // 20 s of the menu's calls, then the objects its functions get most
+            if st.elapsed().as_secs() < 20 { continue; }
+            let note = ARG_NOTE.lock().unwrap().clone();
+            let mut c = ARG0S.lock().unwrap().clone();
+            c.sort_by(|a, b| b.1.cmp(&a.1));
+            log(&format!("odsel: {note}; argument 0 pointers: {}", c.iter().take(12).map(|(p, n)| format!("{p:#x} x{n}")).collect::<Vec<_>>().join(", ")));
+            for (i, &(obj, _)) in c.iter().take(4).enumerate() {
+                if !unsafe { crate::probe::readable(obj, 0x400) } { continue; }
+                blocks.push((format!("obj{i}"), obj, vec![0; 0x100], vec![0; 0x100]));
+                for k in (0..0x100).step_by(8) {
+                    let p = unsafe { crate::game::rq(obj + k) };
+                    if p > 0x10000 && p & 7 == 0 && p != obj && unsafe { crate::probe::readable(p, 0x200) } && !blocks.iter().any(|b| b.1 == p) {
+                        blocks.push((format!("obj{i}+{k:#x}"), p, vec![0; 0x80], vec![0; 0x80]));
+                    }
                 }
             }
+            if blocks.is_empty() { log("odsel: no readable argument 0 object"); started = Some(std::time::Instant::now() + Duration::from_secs(3600)); continue; }
             for (_, b, v, _) in blocks.iter_mut() { let mut buf = vec![0u8; v.len() * 4]; if read(*b, &mut buf) { for (i, c) in buf.chunks_exact(4).enumerate() { v[i] = u32::from_le_bytes([c[0], c[1], c[2], c[3]]); } } }
-            log(&format!("odsel: menu object {obj:#x}; watching {}", blocks.iter().map(|b| format!("{} {:#x}", b.0, b.1)).collect::<Vec<_>>().join(", ")));
+            log(&format!("odsel: watching {}", blocks.iter().map(|b| format!("{} {:#x}", b.0, b.1)).collect::<Vec<_>>().join(", ")));
             for (name, b, v, _) in &blocks {
                 for row in v.chunks(8).enumerate() { log(&format!("odsel:   {name} +{:#05x}: {}", row.0 * 32, row.1.iter().map(|x| format!("{x:08x}")).collect::<Vec<_>>().join(" "))); }
                 let _ = b;
