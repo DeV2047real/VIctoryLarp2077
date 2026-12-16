@@ -11,7 +11,8 @@
 //! - The file is decoded by Windows (Media Foundation: mp3, m4a, flac, wav, wma) to 48 kHz stereo. At its end the
 //!   next episode of the show follows (and the menu shows it as playing).
 //!
-//! Not yet: the menu's time bar is the carrier's (scrubbing moves the carrier, not our file).
+//! - The time bar: the position (image+0x4bf3df0), length (0x4bf3cc0) and seek (0x4bf97b0) natives answer for our
+//!   file while it is on; a seek moves our file only (the carrier, 846 s, outlasts any song but is not moved).
 
 use crate::game::{rd, rq};
 use crate::log;
@@ -90,15 +91,73 @@ unsafe fn args_of(ctx: usize, n: usize) -> Vec<u32> {
 
 unsafe extern "system" fn spy<const I: usize>(ctx: usize) {
     let (name, argc, has_ret) = SPIES[I];
-    if !SPY_ON.load(Ordering::Relaxed) {
-        let f: unsafe extern "system" fn(usize) = std::mem::transmute(ORIG_SPY[I].load(Ordering::Relaxed));
-        return f(ctx);
-    }
-    let before = args_of(ctx, argc);
     let f: unsafe extern "system" fn(usize) = std::mem::transmute(ORIG_SPY[I].load(Ordering::Relaxed));
+    // the time bar while one of ours is on: our file's position, length and seek (not the carrier's)
+    let args = rq(ctx);
+    if args != 0 && rd(args) == OD_STATION && ACTIVE.load(Ordering::Relaxed) != 0 {
+        if name == FN_SEEK {
+            if let Some(len) = length_s() {
+                let to = f32::from_bits(rd(args + 8));
+                if to.is_finite() { seek(to as f64, len); }
+                let ret = rq(ctx + 8);
+                if ret != 0 { std::ptr::write_unaligned(ret as *mut u64, 1); }
+                return; // the carrier stays where it is
+            }
+        }
+        f(ctx);
+        let ret = rq(ctx + 8);
+        // the carrier (846 s) under songs that follow one another: rewound long before it ends (we're on the
+        // script's thread here, as the menu's own seek is)
+        if name == FN_POSITION && ret != 0 && f32::from_bits(rd(ret)) > CARRIER_REWIND_AT { rewind_carrier(); }
+        if ret != 0 {
+            let v = match name { FN_POSITION => Some(position_s()), FN_LENGTH => length_s(), _ => None };
+            if let Some(v) = v { std::ptr::write_unaligned(ret as *mut u64, 0); std::ptr::write_unaligned(ret as *mut f32, v as f32); }
+        }
+        return;
+    }
+    if !SPY_ON.load(Ordering::Relaxed) { return f(ctx); }
+    let before = args_of(ctx, argc);
     f(ctx);
     let ret = if has_ret && rq(ctx + 8) != 0 { Some(rd(rq(ctx + 8))) } else { None };
     spy_note(name, rq(ctx), argc, ret, &before);
+}
+
+/// Test 33/34: (station) -> play position, (station) -> length, (station, f32 s) -> 1: all in seconds.
+const FN_POSITION: usize = 0x4bf3df0;
+const FN_LENGTH: usize = 0x4bf3cc0;
+const FN_SEEK: usize = 0x4bf97b0;
+
+const CARRIER_REWIND_AT: f32 = 600.0;
+const SEEK_SPY: usize = 6;
+pub static REWINDS: AtomicU64 = AtomicU64::new(0);
+unsafe fn rewind_carrier() {
+    let orig = ORIG_SPY[SEEK_SPY].load(Ordering::Relaxed);
+    if orig == 0 || SPIES[SEEK_SPY].0 != FN_SEEK { return; }
+    let mut args = [OD_STATION as u64, 1.0f32.to_bits() as u64, 0, 0];
+    let mut ret = [0u64; 2];
+    let mut ctx = [args.as_mut_ptr() as u64, ret.as_mut_ptr() as u64, 2u64];
+    let f: unsafe extern "system" fn(usize) = std::mem::transmute(orig);
+    f(ctx.as_mut_ptr() as usize);
+    REWINDS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Our file on now (decoded), if it is the one the menu has on.
+unsafe fn current() -> Option<&'static Pcm> {
+    let p = PCM.load(Ordering::Acquire);
+    if p == 0 { return None; }
+    let pc = &*(p as *const Pcm);
+    (pc.key == ACTIVE.load(Ordering::Relaxed)).then_some(pc)
+}
+/// Seconds of our file played (0 while it decodes).
+unsafe fn position_s() -> f64 {
+    match current() { Some(pc) => (POS.load(Ordering::Relaxed) as f64).min(pc.data.len() as f64 / 2.0) / SR, None => 0.0 }
+}
+/// Our file's length in seconds (None while it decodes: the carrier's then).
+unsafe fn length_s() -> Option<f64> { current().map(|pc| pc.data.len() as f64 / 2.0 / SR) }
+fn seek(to: f64, len: f64) {
+    let at = to.clamp(0.0, (len - 0.5).max(0.0));
+    POS.store((at * SR) as u64 / FRAMES as u64 * FRAMES as u64, Ordering::SeqCst);
+    ENDED.store(false, Ordering::SeqCst);
 }
 
 fn find(key: u32) -> Option<&'static Ep> { EPS.get()?.iter().find(|e| e.key == key) }
@@ -345,7 +404,8 @@ pub fn start(eps: Vec<(u32, u32, PathBuf, usize, usize)>) {
 }
 
 pub fn stats() -> String {
-    format!("plays {} blocks {} on {:#x}", PLAYS.load(Ordering::Relaxed), BLOCKS.load(Ordering::Relaxed), ACTIVE.load(Ordering::Relaxed))
+    format!("plays {} blocks {} carrier rewinds {} on {:#x}", PLAYS.load(Ordering::Relaxed), BLOCKS.load(Ordering::Relaxed),
+        REWINDS.load(Ordering::Relaxed), ACTIVE.load(Ordering::Relaxed))
 }
 
 pub unsafe fn teardown() {
