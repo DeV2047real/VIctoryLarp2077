@@ -592,6 +592,13 @@ fn watch_lists() {
         log(&format!("odwatch2: {n} at {x:#x} ({}):{}", region_text(x), hex_around(x, 0x40, 0xc0)));
         let v = x as u64; unsafe { crate::watch::vi_watch_set(&v); }
     }
+    // twenty-sixth log: A and B are script memory (only the script VM reads them); B's entries start with a pointer
+    // shared by all of them: what it points at, and the text in the script area around the bytecode (0x28118...)
+    if let Some(b) = b {
+        let p = rq(b - 8);
+        log(&format!("odwatch2: B's pointer {p:#x} ({}):{}", region_text(p), hex_around(p, 0x40, 0x100)));
+        log(&format!("odwatch2: B from its start:{}", hex_around(b - 0x188, 0x80, 0x280)));
+    }
     log("odwatch2: watching for 8 minutes: open ON DEMAND now, step through the shows, open View Episodes, play one");
     for m in 1..=16 {
         std::thread::sleep(std::time::Duration::from_secs(30));

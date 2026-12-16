@@ -46,6 +46,13 @@ unsafe extern "system" fn handler(ep: *mut EXCEPTION_POINTERS) -> i32 {
             let v = core::ptr::read_unaligned(a as *const usize);
             if v >= image + 0x1000 && v < image + 0x6000000 { s.push_str(&format!(" [+{:#x}]{}", 8 * i, ann(image, v))); found += 1; if found >= 12 { break; } } }
         log(&s);
+        // the script VM keeps its program counter in rsi: the bytecode around it (ON DEMAND research)
+        let pc = ctx.Rsi as usize;
+        if pc > 0x10000 && readable(pc - 0x80, 0x100) {
+            let mut h = format!("watch{which} bytecode around rsi {pc:#x}:");
+            for i in 0..0x100usize { if i % 32 == 0 { h.push_str(&format!("\n      {:#x}:", pc - 0x80 + i)); } h.push_str(&format!(" {:02x}", core::ptr::read((pc - 0x80 + i) as *const u8))); }
+            log(&h);
+        }
     }
     -1 // EXCEPTION_CONTINUE_EXECUTION
 }
