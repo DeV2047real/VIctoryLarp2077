@@ -89,7 +89,26 @@ unsafe extern "system" fn resolve_hook(ctx: usize, key: u32, flag: usize, out: u
     if key.wrapping_sub(TITLE_KEY.load(Ordering::Relaxed) as u32) < NKEYS { return TITLE_OBJ.load(Ordering::Relaxed); }
     if key.wrapping_sub(ARTIST_KEY.load(Ordering::Relaxed) as u32) < NKEYS { return ARTIST_OBJ.load(Ordering::Relaxed); }
     let f: unsafe extern "system" fn(usize, u32, usize, usize) -> usize = std::mem::transmute(ORIG_RESOLVE.load(Ordering::Relaxed));
-    f(ctx, key, flag, out)
+    let r = f(ctx, key, flag, out);
+    if r == 0 && MISS_ON.load(Ordering::Relaxed) { note_miss(key); }
+    r
+}
+
+/// Keys the game asked for that have no text (odplay.rs logs them: which key a label of its menu wants).
+pub static MISS_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const MISS_MAX: usize = 64;
+static MISS: [AtomicU32; MISS_MAX] = [const { AtomicU32::new(0) }; MISS_MAX];
+static MISS_N: AtomicUsize = AtomicUsize::new(0);
+fn note_miss(key: u32) {
+    let n = MISS_N.load(Ordering::Acquire).min(MISS_MAX);
+    if key == 0 || MISS[..n].iter().any(|m| m.load(Ordering::Relaxed) == key) { return; }
+    let i = MISS_N.fetch_add(1, Ordering::AcqRel);
+    if i < MISS_MAX { MISS[i].store(key, Ordering::Release); }
+}
+/// Missing keys noted since `from` (and the new count).
+pub fn misses(from: usize) -> (Vec<u32>, usize) {
+    let n = MISS_N.load(Ordering::Acquire).min(MISS_MAX);
+    ((from.min(n)..n).map(|i| MISS[i].load(Ordering::Acquire)).filter(|&k| k != 0).collect(), n)
 }
 
 /// Fixed texts for other keys (odplay.rs: the ON DEMAND shows and episodes made from music folders).

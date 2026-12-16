@@ -80,7 +80,7 @@ fn routine_pattern() -> Vec<u8> {
      ins(15, &[]), ins(EQ, &[]), ins(160, &[3]), ins(RET_VOID, &[]), ins(PUSH_ARG0, &[]), ins(242, &[]), ins(JNZ32, &0x1du32.to_le_bytes())].concat()
 }
 
-pub struct Episode { pub title: String }
+pub struct Episode { pub title: String, pub path: std::path::PathBuf }
 pub struct Show { pub name: String, pub tag: String, pub episodes: Vec<Episode> }
 
 pub fn show_key(tag: &str) -> u32 { crate::songs::joaat(&format!("vlr_od_{tag}_show")) }
@@ -155,7 +155,7 @@ pub fn read_show(dir: &std::path::Path, n: usize) -> Option<Show> {
     let folder = dir.file_name()?.to_string_lossy().to_string();
     let meta = std::fs::read_to_string(dir.join("metadata.json")).unwrap_or_default();
     let name = json_str(&meta, "displayName").unwrap_or(folder);
-    let episodes = files.iter().map(|p| Episode { title: p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default() }).collect();
+    let episodes = files.iter().map(|p| Episode { title: p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), path: p.clone() }).collect();
     Some(Show { name, tag: format!("p{n}"), episodes })
 }
 
@@ -265,6 +265,8 @@ pub fn start() {
         log(&format!("odplay: show \"{}\" ({:#010x}), {} episodes", s.name, show_key(&s.tag), s.episodes.len()));
     }
     log(&format!("odplay: {texts} texts in"));
+    crate::odaudio::start(shows.iter().enumerate().flat_map(|(n, s)| s.episodes.iter().enumerate()
+        .map(move |(i, e)| (play_key(&s.tag, i), e.path.clone(), n, i))).collect());
     let _ = std::thread::Builder::new().name("odplay".into()).spawn(move || run(shows));
 }
 
@@ -273,7 +275,7 @@ fn run(shows: Vec<Show>) {
     let mut tries = 0u32;
     let mut home: Option<(usize, usize)> = None; // the block of code we last spliced in
     let mut skipped: Vec<usize> = Vec::new();
-    let mut last = (false, 0u64, 0u32); let mut said = 0u32;
+    let mut last = (false, 0u64, 0u32); let mut said = 0u32; let mut miss_seen = 0usize;
     while !crate::QUIT.load(Ordering::SeqCst) {
         tries += 1;
         // our own heap holds these patterns (and copies of what we read): never searched
@@ -300,11 +302,16 @@ fn run(shows: Vec<Show>) {
                 Err(e) => { log(&format!("odplay: pattern at {at:#x} left alone: {e}")); skipped.push(at); }
             }
         }
+        // texts the menu can't find (our show's name label asks for one of them)
+        if status().0 {
+            crate::songs::MISS_ON.store(true, Ordering::Relaxed);
+            let (m, n) = crate::songs::misses(miss_seen); miss_seen = n;
+            if !m.is_empty() { log(&format!("odplay: texts not found: {}", m.iter().map(|k| format!("{k:#010x}")).collect::<Vec<_>>().join(" "))); }
+        }
         let st = status();
-        // each change, the first 20 times
-        if st != last && said < 20 { last = st; said += 1;
-            log(&format!("odplay: our function has run: {}, marker calls {}, first show's episode count {}", st.0, st.1,
-                if st.2 == u32::MAX { "(no list)".to_string() } else { st.2.to_string() })); }
+        // when it first runs, and once a minute after
+        if (st.0 && !last.0) || (st.0 && tries % 20 == 0 && said < 30) { last = st; said += 1;
+            log(&format!("odplay: our function has run: {}, marker calls {}; {}", st.0, st.1, crate::odaudio::stats())); }
         std::thread::sleep(Duration::from_secs(3));
     }
 }
@@ -394,7 +401,7 @@ mod tests {
     }
     #[test]
     fn code_shape() {
-        let s = Show { name: "x".into(), tag: "p0".into(), episodes: vec![Episode { title: "a".into() }, Episode { title: "b".into() }] };
+        let s = Show { name: "x".into(), tag: "p0".into(), episodes: vec![Episode { title: "a".into(), path: "a.mp3".into() }, Episode { title: "b".into(), path: "b.mp3".into() }] };
         let c = our_code(&[s], 0x1000);
         assert_eq!(decode_op(&c[c.len() - 2..]), RET_VOID);
         assert_eq!(&c[..2], &word(FRAME));

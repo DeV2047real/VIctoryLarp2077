@@ -39,6 +39,7 @@ pub mod pad;
 pub mod ondemand;
 pub mod odnames;
 pub mod odplay;
+pub mod odaudio;
 
 /// The game build every address in this DLL is for: the Xbox Series master build 1.0.2.1 (larp maps it as
 /// larp-image-b99f876b74d4a77f.dll; other runtimes as <runtime>-image-<hash>.dll). Its PE header says this; it is only
@@ -367,6 +368,7 @@ pub unsafe extern "system" fn DllMain(hinst: HINSTANCE, reason: u32, _: *mut cor
         if !INSTANCE.is_null() { CloseHandle(INSTANCE); INSTANCE = std::ptr::null_mut(); }
         link::on_detach();
         #[cfg(feature = "dev")] { watch::vi_watch_clear(std::ptr::null()); natlog::vi_natlog_off(std::ptr::null()); }
+        odaudio::teardown();
         odplay::teardown();
         songs::teardown();
         dance::teardown(IMAGE.load(Ordering::SeqCst));

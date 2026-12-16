@@ -1,0 +1,311 @@
+//! Our ON DEMAND episodes play their music files (odplay.rs puts them in the menu).
+//!
+//! - The menu plays an episode with native image+0x4bf0ed0 (args: station hash, episode play key, two flags). The game
+//!   looks the key up as an audio asset; ours are not assets, so the station would play nothing. Our hook of that
+//!   native swaps our key for a carrier: one of the game's own episodes (a Vice City True Stories episode, or the
+//!   last of the game's episodes played), so the station plays a real stream, and remembers which of ours is on.
+//! - Native image+0x4bf3d20 (station hash) answers which episode the station plays: while ours is on it says ours, so
+//!   the menu marks our episode as the one playing.
+//! - The wave players of the ON DEMAND station (inject.rs's GenerateFrame hook asks `audio`) get our file instead of
+//!   the carrier's sound, 256 frames a mixer tick, raised by the carrier's headroom (as inject.rs does).
+//! - The file is decoded by Windows (Media Foundation: mp3, m4a, flac, wav, wma) to 48 kHz stereo. At its end the
+//!   next episode of the show follows (and the menu shows it as playing).
+//!
+//! Not yet: the menu's time bar is the carrier's (scrubbing moves the carrier, not our file).
+
+use crate::game::{rd, rq};
+use crate::log;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use windows::core::HSTRING;
+use windows::Win32::Media::MediaFoundation::*;
+
+pub const OD_STATION: u32 = 0x48548c26;
+/// Vice City True Stories' episodes (from the menu script): the carrier until one of the game's own is played.
+const CARRIER_DEFAULT: u32 = 0x13ee0a98;
+const FN_PLAY: usize = 0x4bf0ed0;
+const PRO_PLAY: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x28];          // push rsi; push rdi; sub rsp, 0x28
+const FN_NOW: usize = 0x4bf3d20;
+const PRO_NOW: [u8; 7] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30];     // push rsi; push rdi; push rbx; sub rsp, 0x30
+/// (radio object, station hash) -> station
+const FN_STATION: usize = 0x9c9040;
+const SR: f64 = 48000.0;
+const FRAMES: usize = 256;
+
+/// Our episodes: play key, file, show index, episode index.
+struct Ep { key: u32, path: PathBuf, show: usize, ep: usize }
+static EPS: OnceLock<Vec<Ep>> = OnceLock::new();
+
+/// Play key of ours that is on (0 = none), and the carrier key standing in for it.
+static ACTIVE: AtomicU32 = AtomicU32::new(0);
+static CARRIER: AtomicU32 = AtomicU32::new(CARRIER_DEFAULT);
+static STATION: AtomicUsize = AtomicUsize::new(0);
+/// The decoded file: a leaked Box<Pcm> (old ones are freed a swap later, see `publish`).
+struct Pcm { key: u32, data: Vec<i16> }
+static PCM: AtomicUsize = AtomicUsize::new(0);
+static OLD: Mutex<Vec<(usize, std::time::Instant)>> = Mutex::new(Vec::new());
+/// Frames played of the file, and the mixer tick that last moved it.
+static POS: AtomicU64 = AtomicU64::new(0);
+static TICK: AtomicU32 = AtomicU32::new(u32::MAX);
+static WANT: Mutex<Option<u32>> = Mutex::new(None);
+static WAKE: std::sync::Condvar = std::sync::Condvar::new();
+pub static PLAYS: AtomicU64 = AtomicU64::new(0);
+pub static BLOCKS: AtomicU64 = AtomicU64::new(0);
+static ENDED: AtomicBool = AtomicBool::new(false);
+
+static ORIG_PLAY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_NOW: AtomicUsize = AtomicUsize::new(0);
+static PATCHES: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
+
+fn find(key: u32) -> Option<&'static Ep> { EPS.get()?.iter().find(|e| e.key == key) }
+
+/// Native context: [0] = argument slots (8 bytes each; the result goes to [1]), +0x10 = i32 argument count.
+unsafe extern "system" fn play_hook(ctx: usize) {
+    let args = rq(ctx);
+    if args != 0 && rd(args) == OD_STATION {
+        let key = rd(args + 8);
+        if STATION.load(Ordering::Relaxed) == 0 { STATION.store(station(), Ordering::Relaxed); }
+        if let Some(e) = find(key) {
+            std::ptr::write_unaligned((args + 8) as *mut u32, CARRIER.load(Ordering::Relaxed));
+            begin(e.key);
+            log(&format!("odaudio: station {:#x} sound id {:#x}", STATION.load(Ordering::Relaxed),
+                { let st = STATION.load(Ordering::Relaxed); if st == 0 { 0 } else { rd(st + crate::inject::ST_SOUND_ID) & 0xffff } }));
+            log(&format!("odaudio: play {} (episode {} of show {}), carrier {:#x}", e.path.display(), e.ep + 1, e.show + 1, CARRIER.load(Ordering::Relaxed)));
+        } else {
+            if ACTIVE.swap(0, Ordering::SeqCst) != 0 { log(&format!("odaudio: the game's episode {key:#x} replaces ours")); }
+            if key != 0 { CARRIER.store(key, Ordering::Relaxed); }
+        }
+    }
+    let f: unsafe extern "system" fn(usize) = std::mem::transmute(ORIG_PLAY.load(Ordering::Relaxed));
+    f(ctx);
+}
+
+unsafe extern "system" fn now_hook(ctx: usize) {
+    let f: unsafe extern "system" fn(usize) = std::mem::transmute(ORIG_NOW.load(Ordering::Relaxed));
+    f(ctx);
+    let (args, ret) = (rq(ctx), rq(ctx + 8));
+    let a = ACTIVE.load(Ordering::Relaxed);
+    if a != 0 && args != 0 && ret != 0 && rd(args) == OD_STATION && rd(ret) == CARRIER.load(Ordering::Relaxed) {
+        std::ptr::write_unaligned(ret as *mut u32, a);
+    }
+}
+
+/// The ON DEMAND station: from the radio object's list (plain reads), else the game's own lookup.
+unsafe fn station() -> usize {
+    let image = crate::image_base();
+    let r = crate::game::radio_object(image);
+    if r == 0 { return 0; }
+    let n = crate::game::station_count(r).min(512) as usize;
+    if let Some(st) = (0..n).map(|i| crate::game::station_at(r, i)).find(|&st| st != 0 && crate::game::station_hash(st) == OD_STATION) {
+        return st;
+    }
+    let f: unsafe extern "system" fn(usize, u32) -> usize = std::mem::transmute(image + FN_STATION);
+    let st = f(r, OD_STATION);
+    log(&format!("odaudio: ON DEMAND station {st:#x} (not in the station list; the game's lookup)"));
+    st
+}
+
+fn begin(key: u32) {
+    ACTIVE.store(key, Ordering::SeqCst);
+    ENDED.store(false, Ordering::SeqCst);
+    PLAYS.fetch_add(1, Ordering::Relaxed);
+    *WANT.lock().unwrap() = Some(key);
+    WAKE.notify_one();
+}
+
+/// Called by inject.rs's GenerateFrame hook for every wave player that produced a block: ours if it plays for the
+/// ON DEMAND station while one of our episodes is on.
+pub unsafe fn audio(wp: usize, ob: usize, tick: u32) {
+    let a = ACTIVE.load(Ordering::Relaxed);
+    let st = STATION.load(Ordering::Relaxed);
+    if a == 0 || st == 0 { return; }
+    let sid = core::ptr::read_unaligned((st + crate::inject::ST_SOUND_ID) as *const u16);
+    if sid == 0xffff || core::ptr::read_unaligned((wp + crate::inject::WP_SOUND_ID) as *const u16) != sid { return; }
+    let p = PCM.load(Ordering::Acquire);
+    let pcm = if p != 0 && (*(p as *const Pcm)).key == a { Some(&*(p as *const Pcm)) } else { None };
+    // the first wave player of a tick moves the file on; the others of the same tick get the same block
+    let mut pos = POS.load(Ordering::Relaxed);
+    if pcm.is_some() {
+        let last = TICK.swap(tick, Ordering::AcqRel);
+        if last != tick { pos = POS.fetch_add(FRAMES as u64, Ordering::AcqRel); BLOCKS.fetch_add(1, Ordering::Relaxed); }
+        else { pos = pos.saturating_sub(FRAMES as u64); }
+    }
+    let h = core::ptr::read_unaligned((wp + crate::inject::WP_HEADROOM) as *const f32);
+    let hg = if h.is_finite() && h.abs() <= 24.0 { 10f32.powf(h / 20.0) } else { 1.0 };
+    let ch = (core::ptr::read_unaligned((wp + crate::inject::WP_CHANNELS) as *const u16) as usize).min(8);
+    for i in 0..ch {
+        let slot = core::ptr::read_unaligned((wp + crate::inject::WP_SLOTS + 2 * i) as *const u16);
+        if slot == 0xffff { continue; }
+        let dst = (ob + slot as usize * 0x400) as *mut f32;
+        for k in 0..FRAMES {
+            let v = match pcm {
+                Some(pc) => {
+                    let at = (pos as usize + k) * 2;
+                    if at + 1 < pc.data.len() {
+                        let (l, r) = (pc.data[at] as f32, pc.data[at + 1] as f32);
+                        (if ch == 1 { (l + r) * 0.5 } else if i & 1 == 0 { l } else { r }) / 32768.0
+                    } else { 0.0 }
+                }
+                None => 0.0, // still decoding: silence, never the carrier
+            };
+            *dst.add(k) = v * hg;
+        }
+    }
+    if let Some(pc) = pcm {
+        if (pos as usize + FRAMES) * 2 >= pc.data.len() && !ENDED.swap(true, Ordering::SeqCst) {
+            // the file is over: the show's next episode (the decode thread picks it)
+            *WANT.lock().unwrap() = Some(u32::MAX);
+            WAKE.notify_one();
+        }
+    }
+}
+
+fn publish(pcm: Pcm) {
+    let new = Box::into_raw(Box::new(pcm)) as usize;
+    POS.store(0, Ordering::SeqCst);
+    TICK.store(u32::MAX, Ordering::SeqCst);
+    let old = PCM.swap(new, Ordering::SeqCst);
+    let mut g = OLD.lock().unwrap();
+    // freed once no mixer tick can still be reading them (seconds later)
+    g.retain(|&(p, t)| if t.elapsed().as_secs() >= 5 { unsafe { drop(Box::from_raw(p as *mut Pcm)); } false } else { true });
+    if old != 0 { g.push((old, std::time::Instant::now())); }
+}
+
+fn next_after(key: u32) -> Option<u32> {
+    let eps = EPS.get()?;
+    let i = eps.iter().position(|e| e.key == key)?;
+    eps.get(i + 1).filter(|n| n.show == eps[i].show).map(|n| n.key)
+}
+
+fn worker() {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_LITE) { log(&format!("odaudio: Media Foundation: {e}")); return; }
+    }
+    loop {
+        let want = {
+            let mut g = WANT.lock().unwrap();
+            loop {
+                if crate::QUIT.load(Ordering::SeqCst) { return; }
+                if let Some(w) = g.take() { break w; }
+                g = WAKE.wait_timeout(g, std::time::Duration::from_millis(500)).unwrap().0;
+            }
+        };
+        let key = if want == u32::MAX {
+            let cur = ACTIVE.load(Ordering::SeqCst);
+            match next_after(cur) {
+                Some(n) => { ACTIVE.store(n, Ordering::SeqCst); ENDED.store(false, Ordering::SeqCst); n }
+                None => { log("odaudio: last episode of the show ended"); ACTIVE.store(0, Ordering::SeqCst); continue; }
+            }
+        } else { want };
+        let Some(e) = find(key) else { continue };
+        let t = std::time::Instant::now();
+        match unsafe { decode(&e.path) } {
+            Ok(data) => {
+                if ACTIVE.load(Ordering::SeqCst) != key { continue; } // something else was picked meanwhile
+                let secs = data.len() as f64 / 2.0 / SR;
+                publish(Pcm { key, data });
+                log(&format!("odaudio: {} decoded ({secs:.0} s, {} ms)", e.path.display(), t.elapsed().as_millis()));
+            }
+            Err(err) => log(&format!("odaudio: cannot decode {}: {err}", e.path.display())),
+        }
+    }
+}
+
+/// The whole file as 48 kHz interleaved stereo i16 (linear resampling; a mono file on both sides).
+unsafe fn decode(path: &std::path::Path) -> Result<Vec<i16>, String> {
+    let e = |what: &'static str| move |x: windows::core::Error| format!("{what}: {x}");
+    let audio = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+    let r = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(e("open"))?;
+    r.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).map_err(e("select"))?;
+    r.SetStreamSelection(audio, true).map_err(e("select"))?;
+    let want = MFCreateMediaType().map_err(e("type"))?;
+    want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).map_err(e("type"))?;
+    want.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float).map_err(e("type"))?;
+    r.SetCurrentMediaType(audio, None, &want).map_err(e("decoder"))?;
+    let cur = r.GetCurrentMediaType(audio).map_err(e("type"))?;
+    let rate = cur.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).map_err(e("rate"))?;
+    let ch = cur.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).map_err(e("channels"))? as usize;
+    if !(8000..=384_000).contains(&rate) || !(1..=8).contains(&ch) { return Err(format!("{ch} channels at {rate} Hz")); }
+    let mut src: Vec<f32> = Vec::new(); // stereo at the file's rate
+    loop {
+        if crate::QUIT.load(Ordering::SeqCst) { return Err("stopped".into()); }
+        let (mut flags, mut sample) = (0u32, None::<IMFSample>);
+        r.ReadSample(audio, 0, None, Some(&mut flags), None, Some(&mut sample)).map_err(e("decode"))?;
+        if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 { return Err(format!("decode: flags {flags:#x}")); }
+        if let Some(s) = sample {
+            let buf = s.ConvertToContiguousBuffer().map_err(e("buffer"))?;
+            let (mut p, mut len, mut max) = (std::ptr::null_mut::<u8>(), 0u32, 0u32);
+            buf.Lock(&mut p, Some(&mut max), Some(&mut len)).map_err(e("buffer"))?;
+            if len <= max && !p.is_null() && p as usize % 4 == 0 {
+                let d = std::slice::from_raw_parts(p as *const f32, len as usize / 4);
+                for f in d.chunks_exact(ch) {
+                    let (l, rr) = if ch == 1 { (f[0], f[0]) } else { (f[0], f[1]) };
+                    src.push(if l.is_finite() { l } else { 0.0 }); src.push(if rr.is_finite() { rr } else { 0.0 });
+                }
+            }
+            buf.Unlock().map_err(e("unlock"))?;
+        }
+        if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 { break; }
+    }
+    Ok(resample(&src, rate as f64))
+}
+
+fn resample(src: &[f32], rate: f64) -> Vec<i16> {
+    let n = src.len() / 2;
+    if n == 0 { return Vec::new(); }
+    let q = |x: f32| (x.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+    if rate == SR { return src.iter().map(|&x| q(x)).collect(); }
+    let out_n = (n as f64 * SR / rate) as usize;
+    let step = rate / SR;
+    let mut out = Vec::with_capacity(out_n * 2);
+    for i in 0..out_n {
+        let x = i as f64 * step;
+        let j = (x as usize).min(n - 1);
+        let k = (j + 1).min(n - 1);
+        let t = (x - j as f64) as f32;
+        for c in 0..2 { out.push(q(src[2 * j + c] * (1.0 - t) + src[2 * k + c] * t)); }
+    }
+    out
+}
+
+/// After odplay has its shows: the hooks, and the decode thread.
+pub fn start(eps: Vec<(u32, PathBuf, usize, usize)>) {
+    if eps.is_empty() || EPS.set(eps.into_iter().map(|(key, path, show, ep)| Ep { key, path, show, ep }).collect()).is_err() { return; }
+    let image = crate::image_base();
+    unsafe {
+        if let Err(e) = crate::inject::hook_only(image) { log(&format!("odaudio: no wave player hook: {e}")); return; }
+        let Some(page) = crate::hook::near_page(image) else { log("odaudio: no free page near the image"); return; };
+        let mut at = page;
+        for (site, pro, f, orig) in [(FN_PLAY, &PRO_PLAY[..], play_hook as *const () as usize, &ORIG_PLAY),
+                                     (FN_NOW, &PRO_NOW[..], now_hook as *const () as usize, &ORIG_NOW)] {
+            if let Err(e) = crate::hook::detour(&mut at, image + site, pro, f, false, orig, &PATCHES) {
+                log(&format!("odaudio: {e}")); crate::hook::undo_detours(&PATCHES); return;
+            }
+        }
+    }
+    std::thread::spawn(worker);
+    log("odaudio: play and now-playing hooks in");
+}
+
+pub fn stats() -> String {
+    format!("plays {} blocks {} on {:#x}", PLAYS.load(Ordering::Relaxed), BLOCKS.load(Ordering::Relaxed), ACTIVE.load(Ordering::Relaxed))
+}
+
+pub unsafe fn teardown() {
+    ACTIVE.store(0, Ordering::SeqCst);
+    if !PATCHES.lock().unwrap().is_empty() { crate::hook::undo_detours(&PATCHES); log(&format!("odaudio: hooks removed ({})", stats())); }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn resampling() {
+        let src: Vec<f32> = (0..441 * 2).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+        let out = super::resample(&src, 44100.0);
+        assert_eq!(out.len(), 480 * 2);
+        assert!(out.chunks(2).all(|c| c[0] == 16384 && c[1] == -16384));
+        assert_eq!(super::resample(&[0.25, 0.25], 48000.0), vec![8192, 8192]);
+    }
+}
