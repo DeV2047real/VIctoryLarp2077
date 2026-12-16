@@ -121,11 +121,33 @@ Spotify app on this PC plays, through the game's own audio. Build and install it
 ```
 
 It goes to `%LOCALAPPDATA%\larp\mods\vi_radio.asi`, which the runner loads at every start (VI Launcher too).
+The release zip carries a built copy in its `mods` folder, so a downloaded release has the station without building
+it; that copy reads its settings from `%LOCALAPPDATA%\larp\mods\vi_radio.toml` when none are beside it.
 This copy is built without the mod's self-update: it never downloads or replaces itself. Delete the file to
 remove the station; `LARP_NO_MODS=1` turns all mods off.
 
 It plays 4 dB louder than the game's own stations. `louder_db = 6` in a text file `vi_radio.toml` beside it sets
 another value (0 to 12; 0 is as loud as the game's).
+
+### Your music folders as On Demand shows
+
+The same mod adds your own music folders to the radio's **ON DEMAND** row, after the game's shows. Each folder
+is a show and each song in it an episode: the game's own Play, View Episodes, scrubbing (L2/R2) and next episode
+work with them, and On Demand opens on the show you picked last (or on the one playing). Add one line per folder
+to `%LOCALAPPDATA%\larp\mods\vi_radio.toml` (a text file; make it if it is not there) and start the game again:
+
+```
+od_playlist = C:\Users\You\Music\WayBack Radio
+od_playlist = C:\Users\You\Music\Blade Runner Blues
+```
+
+* The show's name is the folder's name; its picture is the folder's first `.jpg`, `.jpeg` or `.png` (square
+  pictures look best).
+* Songs, in file-name order, titled by their file names: `.mp3` (tested); `.wav`, `.flac`, `.m4a`, `.wma` and
+  `.ogg` go through Windows' own decoders and play where Windows has one.
+* A folder of more than 52 songs becomes "*name* Vol. 1", "Vol. 2", ... of about the same size: the game's
+  episode list crashed with 113 songs in one show.
+* The shows appear about a minute after the game has loaded (the mod waits for the radio to be ready).
 
 ## Something goes wrong?
 

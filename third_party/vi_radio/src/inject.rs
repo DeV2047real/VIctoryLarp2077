@@ -334,10 +334,36 @@ unsafe extern "system" fn generate_hook(wp: usize) -> usize {
     CALLS.fetch_add(1, Ordering::Relaxed);
     if r & 0xff != 0 {
         replace(wp);
+        od_audio(wp);
         #[cfg(feature = "dev")] crate::rec::on_block(IMAGE.load(Ordering::Relaxed), wp);
     }
     INFLIGHT.fetch_sub(1, Ordering::SeqCst);
     r
+}
+
+/// Our ON DEMAND episodes (odaudio.rs): the mixer's buffers and tick, as `replace` reads them.
+unsafe fn od_audio(wp: usize) {
+    let image = IMAGE.load(Ordering::Relaxed);
+    let g = rq(image + G_OUT); if g == 0 { return; }
+    let ob = rq(g + OUT_BUFS); if ob == 0 { return; }
+    let a = rq(image + G_AUDIO); if a == 0 { return; }
+    crate::odaudio::audio(wp, ob, rd(a + AUDIO_TICK));
+}
+
+/// The GenerateFrame hook without our station (ON DEMAND playback only); `install` adds the station later.
+pub unsafe fn hook_only(image: usize) -> Result<(), String> {
+    if INSTALLED.load(Ordering::SeqCst) { return Ok(()); }
+    let slot = image + VT_WAVE_PLAYER;
+    let cur = rq(slot);
+    if cur != image + FN_GENERATE {
+        return Err(format!("wave player vtable slot 0 reads image+{:#x} (want image+{FN_GENERATE:#x})", cur.wrapping_sub(image)));
+    }
+    IMAGE.store(image, Ordering::SeqCst);
+    SLOT.store(slot, Ordering::SeqCst);
+    if !write_slot(slot, generate_hook as *const () as usize) { return Err("VirtualProtect on the vtable failed".into()); }
+    INSTALLED.store(true, Ordering::SeqCst);
+    log("inject: wave player hook in (ON DEMAND playback only)");
+    Ok(())
 }
 
 unsafe fn write_slot(slot: usize, v: usize) -> bool {
@@ -350,7 +376,7 @@ unsafe fn write_slot(slot: usize, v: usize) -> bool {
 }
 
 pub unsafe fn install(image: usize, clone: usize) -> Result<(), String> {
-    if INSTALLED.load(Ordering::SeqCst) { return Ok(()); }
+    if INSTALLED.load(Ordering::SeqCst) && CLONE.load(Ordering::SeqCst) != 0 { return Ok(()); }
     if clone == 0 { return Err("no clone".into()); }
     let slot = image + VT_WAVE_PLAYER;
     let cur = rq(slot);
@@ -369,7 +395,7 @@ pub unsafe fn install(image: usize, clone: usize) -> Result<(), String> {
     IMAGE.store(image, Ordering::SeqCst);
     SLOT.store(slot, Ordering::SeqCst);
     CLONE.store(clone, Ordering::SeqCst);
-    if !write_slot(slot, generate_hook as *const () as usize) { return Err("VirtualProtect on the vtable failed".into()); }
+    if !INSTALLED.load(Ordering::SeqCst) && !write_slot(slot, generate_hook as *const () as usize) { return Err("VirtualProtect on the vtable failed".into()); }
     INSTALLED.store(true, Ordering::SeqCst);
     // the carrier: let our station's music stream be created (we overwrite everything it plays)
     crate::silence::set_pass(true);

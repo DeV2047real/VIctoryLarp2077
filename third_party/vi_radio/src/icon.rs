@@ -210,6 +210,7 @@ unsafe fn art(image: usize) {
 /// Keep our texture in The Vault's slot (lib.rs calls this a few times a second): swap it in once the game has
 /// streamed the icon in, again if the game reloads it or gives it another slot; forget the slot if it is released.
 pub unsafe fn keep(image: usize) {
+    keep_logos(image);
     if ICON_BUF.load(Ordering::SeqCst) == 0 { return; }
     tls_ready(image);
     if ICON_TEX.load(Ordering::SeqCst) == 0 {
@@ -228,7 +229,6 @@ pub unsafe fn keep(image: usize) {
         // in the same tick as the initial texture/slot setup (the first cover could otherwise stay blank forever).
         if let Ok(mut a) = ART.lock() { a.at = Some(Instant::now()); }
         log(&format!("icon: wheel loaded; texture {t:#x} created over pixels {buf:#x}"));
-        probe::dump(image, t, 0x70, "icon: texture");
     }
     art(image);
     let content = TEX.load(Ordering::SeqCst);
@@ -308,9 +308,273 @@ pub unsafe extern "system" fn vi_icon_install(_: *const u64) -> u32 {
     0
 }
 
+// ---- ON DEMAND show logos (odplay.rs): the same swap for donor icon keys our shows carry ----
+
+struct Logo { key: u64, buf: usize, tex: usize, entry: usize, slot: usize, pinned: usize }
+static LOGOS: Mutex<Vec<Logo>> = Mutex::new(Vec::new());
+
+// The game unloads a picture with image+0x516b5d0(registry value*, slot entry*): it takes the slot's texture, frees
+// that texture's memory (texture+0x18, for ours: our pixel buffer) and returns it to be destroyed. Test 49 crashed the
+// second time On Demand opened: our texture had been unloaded. A detour puts the game's own texture back in the slot
+// first, so the game frees its own; ours stays whole for the next load.
+const FN_UNLOAD: usize = 0x516b5d0;
+/// (registry value*, amount): a user lets go of a picture (unloaded when the count reaches 0)
+const FN_RELEASE: usize = 0x108700;
+const PRO_UNLOAD: [u8; 5] = [0x41, 0x57, 0x41, 0x56, 0x56]; // push r15; push r14; push rsi
+const MAX_SWAPS: usize = 16;
+/// the game's texture whose view shows our logo, per logo; the detour reads them without a lock
+static SWAP_GAME: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
+static ORIG_UNLOAD: AtomicUsize = AtomicUsize::new(0);
+static UNLOADS: AtomicUsize = AtomicUsize::new(0);
+static UNLOAD_PATCH: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
+
+/// Test 52: the carousel keeps the game's texture once its picture has loaded, so a slot swap is not seen. Instead the
+/// game texture's view points at our texture's descriptor record (as covers do on the wheel); before the game unloads
+/// that texture its view gets its own record back, so the game releases its own.
+static SWAP_REC: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
+
+/// our texture in the picture's slot (test 56), per logo
+static SWAP_OURS: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
+
+unsafe extern "system" fn unload_hook(value: usize, holder: usize) -> usize {
+    if holder != 0 {
+        let t = rq(holder);
+        if t != 0 {
+            for i in 0..MAX_SWAPS {
+                let ours = SWAP_OURS[i].load(Ordering::SeqCst);
+                let game = SWAP_GAME[i].load(Ordering::SeqCst);
+                if game == 0 || (t != ours && t != game) { continue; }
+                // the game's texture back in the slot, with its own record, so the game releases only what is its own
+                let rec = SWAP_REC[i].swap(0, Ordering::SeqCst);
+                SWAP_GAME[i].store(0, Ordering::SeqCst);
+                SWAP_OURS[i].store(0, Ordering::SeqCst);
+                let v = rq(game + 0x28);
+                if v != 0 && rec != 0 { wq(v + 0x18, rec); }
+                if t == ours { wq(holder, game); }
+                PINNED[i].store(0, Ordering::SeqCst);
+                UNLOADS.fetch_add(1, Ordering::Relaxed);
+                break;
+            }
+        }
+    }
+    let f: unsafe extern "system" fn(usize, usize) -> usize = std::mem::transmute(ORIG_UNLOAD.load(Ordering::SeqCst));
+    UNLOADING.fetch_add(1, Ordering::SeqCst);
+    let r = f(value, holder);
+    UNLOADING.fetch_sub(1, Ordering::SeqCst);
+    r
+}
+
+pub fn logo_unloads() -> usize { UNLOADS.load(Ordering::Relaxed) }
+
+/// Slot index the registry gives an icon key (None: not registered; Some(0): registered, not loaded).
+pub unsafe fn slot_of(image: usize, key: u64) -> Option<usize> { slot_index(image, key) }
+
+/// Show `px` (256x256 RGBA8) wherever the game draws picture `key` (a donor).
+pub fn add_logo(key: u64, px: &[u8]) -> bool {
+    if px.len() != PIXELS { return false; }
+    let mut logos = LOGOS.lock().unwrap();
+    if logos.len() >= MAX_SWAPS { return false; }
+    unsafe {
+        if ORIG_UNLOAD.load(Ordering::SeqCst) == 0 {
+            let image = crate::image_base();
+            let Some(page) = crate::hook::near_page(image) else { log("icon: no free page near the image"); return false };
+            let mut at = page;
+            if let Err(e) = crate::hook::detour(&mut at, image + FN_UNLOAD, &PRO_UNLOAD, unload_hook as *const () as usize, false, &ORIG_UNLOAD, &UNLOAD_PATCH) {
+                log(&format!("icon: no unload detour: {e}")); ORIG_UNLOAD.store(0, Ordering::SeqCst); return false;
+            }
+        }
+    }
+    let buf = unsafe { VirtualAlloc(std::ptr::null(), 0x40000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as usize;
+    if buf == 0 { return false; }
+    unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), buf as *mut u8, PIXELS); }
+    let slot = logos.len();
+    logos.push(Logo { key, buf, tex: 0, entry: 0, slot, pinned: 0 });
+    true
+}
+
+/// keep(): makes our texture once the game is up (title calls need its thread state, so not on the guard thread);
+/// the guard thread below puts it in the picture's slot the moment the game gives the picture one.
+unsafe fn keep_logos(image: usize) {
+    let Ok(mut logos) = LOGOS.try_lock() else { return };
+    if logos.is_empty() { return; }
+    let slots = rq(image + G_SLOTS);
+    if slots == 0 { return; }
+    for l in logos.iter_mut() {
+        if l.tex == 0 {
+            tls_ready(image);
+            let t = create_over(image, l.buf);
+            if t == 0 || view_record(t) == 0 { log(&format!("icon: show logo {:#x}: texture not made", l.key)); continue; }
+            l.tex = t;
+            snap_logo(t, l.slot);
+            EARLY_TEX[l.slot].store(t, Ordering::SeqCst);
+            EARLY_KEY[l.slot].store(l.key as usize, Ordering::SeqCst);
+            log(&format!("icon: show logo {:#x}: texture {t:#x} ready; it goes in the slot as soon as the game loads the picture", l.key));
+        }
+        l.pinned = PINNED[l.slot].load(Ordering::SeqCst);
+    }
+}
+
+// test 60: the swap happens on the guard thread (every millisecond), so the game's picture is never drawn first.
+// Test 59 swapped from keep() at 10 Hz after waiting for the picture to load: the clock showed for a moment.
+static EARLY_TEX: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
+static EARLY_KEY: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
+/// the slot index we hold a user count on, per logo
+static PINNED: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
+/// >0 while the game's unload runs: the guard must not put ours back into a slot being unloaded
+static UNLOADING: AtomicUsize = AtomicUsize::new(0);
+
+// test 61: tests 59/60 kept our texture in the slot and put back what the game's stream-in wrote into it. That left
+// the game's streamed memory with nothing to free it (a leak per visit), and on leaving the game freed our buffer as if
+// it were its own memory (risky over a long session). Now the game's own texture stays in the slot and keeps all of
+// its memory; we only rewrite its 32-byte descriptor record (what the GPU reads: address, size, format, layout) with
+// ours, within a millisecond of each stream-in. The game frees exactly what it made.
+static GAME_REC: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
+static GAME_REC_BYTES: Mutex<[[usize; 4]; MAX_SWAPS]> = Mutex::new([[0; 4]; MAX_SWAPS]);
+
+unsafe fn guard_records() {
+    if UNLOADING.load(Ordering::SeqCst) != 0 { return; }
+    let Ok(snaps) = SNAPS.try_lock() else { return };
+    let image = crate::image_base();
+    let slots = rq(image + G_SLOTS);
+    if slots == 0 { return; }
+    let lookup: unsafe extern "system" fn(u64) -> usize = std::mem::transmute(image + probe::FN_LOOKUP);
+    for i in 0..MAX_SWAPS {
+        let t = EARLY_TEX[i].load(Ordering::SeqCst);
+        if t == 0 { continue; }
+        let Some(sn) = snaps.iter().find(|x| x.tex == t) else { continue };
+        let v = lookup(EARLY_KEY[i].load(Ordering::SeqCst) as u64);
+        if v == 0 { continue; }
+        let idx = rq(v) >> 48;
+        if idx == 0 { continue; }
+        let e = slots + 16 * idx;
+        let cur = rq(e);
+        if cur == 0 || ours(cur) { continue; }
+        // not streamed in yet: the game shows its empty tile, as for its own shows
+        if rq(cur + 0x18) == 0 { continue; }
+        let rec = view_record(cur);
+        if rec == 0 { continue; }
+        let mut now = [0usize; 4];
+        for (k, x) in now.iter_mut().enumerate() { *x = rq(rec + 8 * k); }
+        if now == sn.rec_bytes { continue; }
+        if UNLOADING.load(Ordering::SeqCst) != 0 { return; }
+        // the game's bytes, to give back on unload of the mod
+        GAME_REC[i].store(rec, Ordering::SeqCst);
+        if let Ok(mut g) = GAME_REC_BYTES.lock() { g[i] = now; }
+        for k in 0..4 { wq(rec + 8 * k, sn.rec_bytes[k]); }
+        if PINNED[i].load(Ordering::SeqCst) != idx {
+            (*((e + 8) as *const std::sync::atomic::AtomicU16)).fetch_add(1, Ordering::SeqCst);
+            PINNED[i].store(idx, Ordering::SeqCst);
+            // once per show (the game streams the picture in again on every visit; each is set right silently)
+            log(&format!("icon: show logo {:#x}: slot {idx}: the game's picture shows ours", EARLY_KEY[i].load(Ordering::SeqCst)));
+        }
+    }
+}
+
+
+
+// test 58: every On Demand visit the game streams the picture in again INTO the slot's texture (ours): it writes its
+// memory at +0x18 (and drops it on leaving), whatever the counts say. Putting +0x18 back 10 times a second was not
+// enough (blank). The guard below keeps a copy of our texture's fields and its descriptor record as made, and puts
+// back whatever the game changed within a millisecond, before a frame is drawn with it.
+struct Snap { tex: usize, rec: usize, rec_bytes: [usize; 4] }
+static SNAPS: Mutex<Vec<Snap>> = Mutex::new(Vec::new());
+static GUARD: std::sync::Once = std::sync::Once::new();
+static GUARD_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+unsafe fn snap_logo(t: usize, slot: usize) {
+    let rec = view_record(t);
+    let mut rb4 = [0usize; 4];
+    if rec != 0 { for (i, v) in rb4.iter_mut().enumerate() { *v = rq(rec + 8 * i); } }
+    if let Ok(mut s) = SNAPS.lock() {
+        s.retain(|x| x.tex != t);
+        let _ = slot;
+        s.push(Snap { tex: t, rec, rec_bytes: rb4 });
+    }
+    GUARD_ON.store(true, Ordering::SeqCst);
+    GUARD.call_once(|| { let _ = std::thread::Builder::new().name("vi_logo_guard".into()).spawn(|| loop {
+        std::thread::sleep(Duration::from_millis(1));
+        if !GUARD_ON.load(Ordering::SeqCst) { continue; }
+        unsafe { guard_records(); }
+    }); });
+}
+
+
+
+// The art registry's tables (image+0x4f66960's second search): a u32 count at G_ART_TABLES - 8, then pointers to
+// tables {+0 values (u64 each), +0x10 keys (sorted u64), +0x20 u32 count, +0x30 u8 1 = in use}.
+const G_ART_TABLES: usize = 0x929cf20;
+
+/// The registry's value for an art key (0: unknown).
+pub unsafe fn art_value(image: usize, key: u64) -> u64 {
+    let lookup: unsafe extern "system" fn(u64) -> usize = std::mem::transmute(image + probe::FN_LOOKUP);
+    let e = lookup(key);
+    if e == 0 { 0 } else { rq(e) as u64 }
+}
+
+/// Every art key whose value has picture type `ty` (low 12 bits), with its slot (0: not loaded).
+pub unsafe fn art_keys_of_type(image: usize, ty: u64) -> Vec<(u64, usize)> {
+    let mut out = Vec::new();
+    let n = rd(image + G_ART_TABLES - 8) as usize;
+    if n == 0 || n > 4096 { log(&format!("icon: art tables: count {n}?")); return out; }
+    for t in 0..n {
+        let tab = rq(image + G_ART_TABLES + 8 * t);
+        if tab == 0 || !probe::readable(tab, 0x38) || rb(tab + 0x30) != 1 { continue; }
+        let (vals, keys, cnt) = (rq(tab), rq(tab + 0x10), rd(tab + 0x20) as usize);
+        if vals == 0 || keys == 0 || cnt == 0 || cnt > 1 << 22 || !probe::readable(keys, cnt * 8) || !probe::readable(vals, cnt * 8) { continue; }
+        for i in 0..cnt {
+            let v = rq(vals + 8 * i) as u64;
+            if v & 0xfff == ty { out.push((rq(keys + 8 * i) as u64, (v >> 48) as usize)); }
+        }
+    }
+    out
+}
+
+unsafe fn remove_logos() {
+    GUARD_ON.store(false, Ordering::SeqCst);
+    for i in 0..MAX_SWAPS { EARLY_TEX[i].store(0, Ordering::SeqCst); }
+    std::thread::sleep(Duration::from_millis(5));
+    if let Ok(g) = GAME_REC_BYTES.lock() {
+        let snaps = SNAPS.lock();
+        for i in 0..MAX_SWAPS {
+            let rec = GAME_REC[i].swap(0, Ordering::SeqCst);
+            if rec == 0 { continue; }
+            // only if it still holds ours (a stream-in since may have written the game's own again)
+            let ours_bytes = snaps.as_ref().ok().and_then(|s| s.iter().find(|x| x.rec != 0 && (0..4).all(|k| rq(rec + 8 * k) == x.rec_bytes[k])).map(|_| ()));
+            if ours_bytes.is_some() { for k in 0..4 { wq(rec + 8 * k, g[i][k]); } }
+        }
+    }
+    if let Ok(mut s) = SNAPS.lock() { s.clear(); }
+    if let Ok(mut logos) = LOGOS.lock() {
+        for l in logos.iter_mut() {
+            l.pinned = PINNED[l.slot].swap(0, Ordering::SeqCst);
+            let rec = SWAP_REC[l.slot].swap(0, Ordering::SeqCst);
+            let game = SWAP_GAME[l.slot].swap(0, Ordering::SeqCst);
+            let ours = SWAP_OURS[l.slot].swap(0, Ordering::SeqCst);
+            if l.entry != 0 && rec != 0 && l.tex != 0 && rq(l.entry + 0x18) == view_record(l.tex) { wq(l.entry + 0x18, rec); }
+            // the slot: the game's texture back where ours is
+            if game != 0 && ours != 0 && l.pinned != 0 {
+                let e = rq(crate::image_base() + G_SLOTS) + 16 * l.pinned;
+                if rq(e) == ours { wq(e, game); }
+            }
+            if l.pinned != 0 {
+                let image = crate::image_base();
+                let lookup: unsafe extern "system" fn(u64) -> usize = std::mem::transmute(image + probe::FN_LOOKUP);
+                let v = lookup(l.key);
+                if v != 0 && (rq(v) >> 48) as usize == l.pinned {
+                    let release: unsafe extern "system" fn(usize, u32) = std::mem::transmute(image + FN_RELEASE);
+                    release(v, 1);
+                }
+            }
+        }
+        logos.clear();
+    }
+    if !UNLOAD_PATCH.lock().unwrap().is_empty() { crate::hook::undo_detours(&UNLOAD_PATCH); }
+}
+
 /// Undo the swap (the texture itself stays; nothing frees it).
 #[no_mangle]
 pub unsafe extern "system" fn vi_icon_remove(_: *const u64) -> u32 {
+    remove_logos();
     // never installed (icon decoding failed, or start-up stopped early, e.g. on another game build): touch nothing
     if TEX.load(Ordering::SeqCst) == 0 && SLOT_ENTRY.load(Ordering::SeqCst) == 0 && OLD_ROW_ICON.load(Ordering::SeqCst) == 0 { return 0; }
     let image = match crate::find_image() { Some((b, _)) => b, None => return 1 };

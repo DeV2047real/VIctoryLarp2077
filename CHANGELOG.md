@@ -4,8 +4,19 @@ Changes of VIctoryLarp2077 and of larp-amd (`iceboerg00/larp-amd`) on top of [ga
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier entries are larp-amd's.
 
-## [Unreleased]
+## [1.4] - 2026-12-16
 
+* **Your music folders as On Demand shows.** The radio mod adds each folder named on an `od_playlist = <folder>` line
+  of `%LOCALAPPDATA%\larp\mods\vi_radio.toml` to the radio's ON DEMAND row, after the game's shows: the folder's name
+  is the show's, its first picture the show's logo, each song an episode. The game's own Play, View Episodes,
+  scrubbing (L2/R2), next episode and time bar work with them, and On Demand opens on the show picked last, or on
+  the one playing. Folders of more than 52 songs become volumes ("Vol. 1", "Vol. 2", ...): the game's episode list
+  crashed with 113 songs in one show.
+* **The release zip carries the radio mod** (`mods\vi_radio.asi`, built without self-update). That copy reads its
+  settings from `%LOCALAPPDATA%\larp\mods\vi_radio.toml` when none are beside it.
+* **First start picks this runner's own release.** The main and VODKA-based runners are published in one
+  repository; a first start downloads the newest release of its own kind (tags ending in `-vodka` for the
+  VODKA-based one), never the other's.
 * **`LARP_PAD_EFFECTS_LOG=1` logs each change of a DualSense trigger's effect**, as the xmem runner's
   `VICTORY_PAD_EFFECTS_LOG` does (it logged only the R2 notch before).
 * **DualSense: adaptive triggers on by default, as the PS5 build makes them.** The title's trigger effects are read

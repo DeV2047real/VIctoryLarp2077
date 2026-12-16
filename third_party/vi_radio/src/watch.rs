@@ -16,6 +16,9 @@ static HANDLER: AtomicUsize = AtomicUsize::new(0);
 const NREAD: usize = 128;
 static KEYS: [AtomicUsize; NREAD] = [const { AtomicUsize::new(0) }; NREAD];
 static COUNTS: [AtomicU32; NREAD] = [const { AtomicU32::new(0) }; NREAD];
+/// rbp, rsp, rsi of the first hit inside the script VM's handlers (image+0x3de2000..0x3dec000): the script thread,
+/// the VM frame (program object at rsp+0x50) and the program counter
+pub static VM_CTX: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
 
 unsafe extern "system" fn handler(ep: *mut EXCEPTION_POINTERS) -> i32 {
     let rec = &*(*ep).ExceptionRecord; let ctx = &mut *(*ep).ContextRecord;
@@ -36,6 +39,13 @@ unsafe extern "system" fn handler(ep: *mut EXCEPTION_POINTERS) -> i32 {
             }
         }
     }
+    {
+        let image = crate::image_base(); let rip = ctx.Rip as usize;
+        if rip >= image + 0x3de2000 && rip < image + 0x3dec000 && VM_CTX[0].load(Ordering::Relaxed) == 0 {
+            VM_CTX[1].store(ctx.Rsp as usize, Ordering::Relaxed); VM_CTX[2].store(ctx.Rsi as usize, Ordering::Relaxed);
+            VM_CTX[0].store(ctx.Rbp as usize, Ordering::Release);
+        }
+    }
     if first {
         let image = crate::image_base();
         let mut s = format!("watch{which} hit #{n} tid {} rip {} rsp {:#x} rax {:#x} rcx {:#x} rdx {:#x} r8 {:#x} r9 {:#x} rsi {:#x} rdi {:#x}; stack:",
@@ -46,6 +56,13 @@ unsafe extern "system" fn handler(ep: *mut EXCEPTION_POINTERS) -> i32 {
             let v = core::ptr::read_unaligned(a as *const usize);
             if v >= image + 0x1000 && v < image + 0x6000000 { s.push_str(&format!(" [+{:#x}]{}", 8 * i, ann(image, v))); found += 1; if found >= 12 { break; } } }
         log(&s);
+        // the script VM keeps its program counter in rsi: the bytecode around it (ON DEMAND research)
+        let pc = ctx.Rsi as usize;
+        if pc > 0x10000 && readable(pc - 0x80, 0x100) {
+            let mut h = format!("watch{which} bytecode around rsi {pc:#x}:");
+            for i in 0..0x100usize { if i % 32 == 0 { h.push_str(&format!("\n      {:#x}:", pc - 0x80 + i)); } h.push_str(&format!(" {:02x}", core::ptr::read((pc - 0x80 + i) as *const u8))); }
+            log(&h);
+        }
     }
     -1 // EXCEPTION_CONTINUE_EXECUTION
 }
@@ -82,6 +99,9 @@ unsafe fn apply() -> u32 {
     }
     CloseHandle(snap); n
 }
+
+/// Re-apply the watchpoints (threads started since the last call have none).
+pub fn reapply() -> u32 { unsafe { apply() } }
 
 #[no_mangle]
 pub unsafe extern "system" fn vi_watch_set(arg: *const u64) -> u32 {

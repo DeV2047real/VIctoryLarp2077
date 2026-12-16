@@ -36,6 +36,8 @@ pub mod files;
 pub mod art;
 pub mod update;
 pub mod pad;
+pub mod odplay;
+pub mod odaudio;
 
 /// The game build every address in this DLL is for: the Xbox Series master build 1.0.2.1 (larp maps it as
 /// larp-image-b99f876b74d4a77f.dll; other runtimes as <runtime>-image-<hash>.dll). Its PE header says this; it is only
@@ -68,6 +70,17 @@ pub fn log(msg: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let _ = writeln!(f, "{:>6} {}", t % 100000, msg);
+    }
+}
+
+/// The settings file, `vi_radio.toml`: beside this DLL, or else in `%LOCALAPPDATA%\larp\mods` (a release package's
+/// own copy of the mod, loaded from the package's `mods` folder, then reads the player's settings).
+pub fn settings_path() -> std::path::PathBuf {
+    let here = our_dir().join("vi_radio.toml");
+    if here.is_file() { return here; }
+    match std::env::var_os("LOCALAPPDATA") {
+        Some(l) => { let p = std::path::PathBuf::from(l).join("larp").join("mods").join("vi_radio.toml"); if p.is_file() { p } else { here } }
+        None => here,
     }
 }
 
@@ -182,6 +195,8 @@ pub fn image_base() -> usize { IMAGE.load(Ordering::SeqCst) }
 unsafe fn wait_ready(image: usize) -> Option<usize> {
     let t0 = std::time::Instant::now();
     let mut last = String::new();
+    // when everything but the station text was first there
+    let mut rest_since: Option<std::time::Instant> = None;
     loop {
         let r = game::radio_object(image);
         let missing: Vec<&str> = if r == 0 { vec!["radio object"] } else {
@@ -189,10 +204,12 @@ unsafe fn wait_ready(image: usize) -> Option<usize> {
              ("station texts", setup::text_known()), ("icon slots", icon::ready(image))]
                 .iter().filter(|p| !p.1).map(|p| p.0).collect()
         };
-        // the text entry may sit elsewhere on some launch: then set_name scans for it, so don't wait for it forever
-        let only_text = missing == ["station texts"] && t0.elapsed().as_secs() >= 120;
+        // the text entry is no longer at the known address on this game build (every recent launch waited the
+        // full 2 min, then set_name's scan found it at once): go on 15 s after everything else is there
+        if missing == ["station texts"] { rest_since.get_or_insert_with(std::time::Instant::now); } else { rest_since = None; }
+        let only_text = rest_since.is_some_and(|t| t.elapsed().as_secs() >= 15);
         if missing.is_empty() || only_text {
-            if only_text { log("ready: station text not at the known address after 2 min; going on (set_name scans)"); }
+            if only_text { log("ready: station text not at the known address; going on (set_name scans)"); }
             let waited = t0.elapsed().as_secs();
             if waited >= 2 {
                 log(&format!("ready after {waited} s; settling 5 s"));
@@ -332,9 +349,12 @@ fn start_up() -> u32 { unsafe {
                         std::process::id(), base, r, clone, clone + setup::NAME_OFF, tbuf, abuf, sgen);
     let _ = std::fs::write(our_dir().join("vi_radio_state.json"), state);
     log(&format!("step 2 done: clone {clone:#x}, state file written"));
+    // music folders as ON DEMAND shows (od_playlist = <folder> in vi_radio.toml; needs the text hook)
+    if tbuf != 0 { odplay::start(); }
     // step 5: the Spotify link (play/pause by station, song text, dance gate), in-process
     if tbuf != 0 { link::start(); }
-    // self-update from GitHub releases (installed copies only, see update.rs)
+    // this build is VIctoryLarp2077's: it comes with the runner, so it no longer replaces itself with the original
+    // mod's GitHub releases (they lack the ON DEMAND shows); update::start() only confirms a good start
     update::start();
     // from here on: keep our icon in The Vault's slot (the game streams that icon in when the wheel first shows our
     // row, and may stream it again later) until an unload asks us to stop (vi_link_stop -> QUIT)
@@ -360,6 +380,8 @@ pub unsafe extern "system" fn DllMain(hinst: HINSTANCE, reason: u32, _: *mut cor
         if !INSTANCE.is_null() { CloseHandle(INSTANCE); INSTANCE = std::ptr::null_mut(); }
         link::on_detach();
         #[cfg(feature = "dev")] { watch::vi_watch_clear(std::ptr::null()); natlog::vi_natlog_off(std::ptr::null()); }
+        odaudio::teardown();
+        odplay::teardown();
         songs::teardown();
         dance::teardown(IMAGE.load(Ordering::SeqCst));
         inject::teardown(); // before silence: it sets the guard back to blocking

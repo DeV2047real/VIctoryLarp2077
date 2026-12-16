@@ -83,11 +83,135 @@ unsafe extern "system" fn artist_key_hook(handle: usize) -> u32 {
     let k = f(handle);
     if ours_tuned() { (ARTIST_KEY.load(Ordering::Relaxed) as u32).wrapping_add(gen()) } else { k }
 }
+/// Show keys (the game's and ours) whose name the ON DEMAND carousel's label asks for: the pick moving (odplay.rs).
+pub static FOCUS_KEYS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static LAST_FOCUS: AtomicU32 = AtomicU32::new(0);
+/// The show whose name the ON DEMAND carousel's label showed last: the pick when the menu was left.
+pub fn last_focus() -> u32 { LAST_FOCUS.load(Ordering::Relaxed) }
+
 unsafe extern "system" fn resolve_hook(ctx: usize, key: u32, flag: usize, out: usize) -> usize {
+    if key != LAST_FOCUS.load(Ordering::Relaxed) && FOCUS_KEYS.try_lock().is_ok_and(|k| k.contains(&key)) {
+        LAST_FOCUS.store(key, Ordering::Relaxed);
+            }
+    let n = EXTRA_N.load(Ordering::Acquire);
+    for i in 0..n { if EXTRA_KEY[i].load(Ordering::Relaxed) == key {
+        let obj = EXTRA_OBJ[i].load(Ordering::Relaxed);
+        // a show name (the carousel label): what the game's lookup does when it finds a text, with the bank the game's
+        // show names come from: the caller's handle names the bank, and `out` (the label's handle) is registered
+        // with it (image+0x37580d0's end). Test 41: without it our label stayed blank.
+        let bank = SHOW_BANK.load(Ordering::Relaxed);
+        if bank != 0 && LABEL_KEYS.try_lock().is_ok_and(|k| k.contains(&key)) {
+            std::ptr::write_unaligned(ctx as *mut usize, bank);
+            if out != 0 {
+                let reg: unsafe extern "system" fn(usize, usize, u32) = std::mem::transmute(crate::image_base() + FN_REGISTER);
+                reg(out, bank, 0);
+            }
+            BANKED.fetch_add(1, Ordering::Relaxed);
+        }
+        return obj;
+    } }
     if key.wrapping_sub(TITLE_KEY.load(Ordering::Relaxed) as u32) < NKEYS { return TITLE_OBJ.load(Ordering::Relaxed); }
     if key.wrapping_sub(ARTIST_KEY.load(Ordering::Relaxed) as u32) < NKEYS { return ARTIST_OBJ.load(Ordering::Relaxed); }
     let f: unsafe extern "system" fn(usize, u32, usize, usize) -> usize = std::mem::transmute(ORIG_RESOLVE.load(Ordering::Relaxed));
-    f(ctx, key, flag, out)
+    let r = f(ctx, key, flag, out);
+    // the bank the game's show names are in (the lookup leaves it in the caller's handle)
+    if r != 0 && SHOW_BANK.load(Ordering::Relaxed) == 0 && GAME_SHOW_KEYS.contains(&key) {
+        let b = rq(ctx);
+        if (b & 0xffff_ffff) != 0 && (b >> 32) != 0xffff_ffff { SHOW_BANK.store(b, Ordering::SeqCst); }
+    }
+    if r == 0 && MISS_ON.load(Ordering::Relaxed) { note_miss(key); }
+    if r != 0 && MISS_ON.load(Ordering::Relaxed) { note_found(key, r); }
+    r
+}
+
+/// Keys the game asked for that have no text (odplay.rs logs them: which key a label of its menu wants).
+pub static MISS_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const MISS_MAX: usize = 64;
+static MISS: [AtomicU32; MISS_MAX] = [const { AtomicU32::new(0) }; MISS_MAX];
+static MISS_N: AtomicUsize = AtomicUsize::new(0);
+fn note_miss(key: u32) {
+    let n = MISS_N.load(Ordering::Acquire).min(MISS_MAX);
+    if key == 0 || MISS[..n].iter().any(|m| m.load(Ordering::Relaxed) == key) { return; }
+    let i = MISS_N.fetch_add(1, Ordering::AcqRel);
+    if i < MISS_MAX { MISS[i].store(key, Ordering::Release); }
+}
+/// Research: keys whose text names a game show (which key the menu's show-name label uses), once each.
+const SHOWS: [&[u8]; 4] = [b"true stories", b"safe trap", b"drunk kings", b"final act"];
+static FOUND: [AtomicU32; 32] = [const { AtomicU32::new(0) }; 32];
+static FOUND_N: AtomicUsize = AtomicUsize::new(0);
+unsafe fn note_found(key: u32, obj: usize) {
+    let n = FOUND_N.load(Ordering::Acquire).min(32);
+    if n >= 32 || FOUND[..n].iter().any(|f| f.load(Ordering::Relaxed) == key) { return; }
+    if obj < 0x10000 || obj % 8 != 0 { return; }
+    let sp = rq(obj + 8);
+    if sp < 0x10000 { return; }
+    let mut t = Vec::new();
+    for i in 0..96 { let b = rb(sp + i); if b == 0 { break; } t.push(b.to_ascii_lowercase()); }
+    if !SHOWS.iter().any(|w| t.windows(w.len()).any(|x| x == *w)) { return; }
+    let i = FOUND_N.fetch_add(1, Ordering::AcqRel);
+    if i < 32 { FOUND[i].store(key, Ordering::Release); }
+    // the label path asks the object itself for its text (vtable +8, image+0xc3f3e0): give our show names the
+    // vtable of a game show's name (test 41; ours had the station label's, which the label path shows as blank)
+    let vt = rq(obj);
+    let image = crate::image_base();
+    if LABEL_VT.load(Ordering::Relaxed) == 0 && vt > image && vt < image + 0xc00_0000 {
+        LABEL_VT.store(vt, Ordering::SeqCst);
+        relabel(vt);
+    }
+}
+
+
+/// The game's show names (test 38): Vice City True Stories, The Safe Trap, Final Act, Drunk Kings.
+const GAME_SHOW_KEYS: [u32; 4] = [0x167d345f, 0xe7c61ca5, 0x8ed8dc4e, 0x4229204a];
+/// Their text bank handle ({u32, u32}, as the lookup leaves it in its first argument); 0 = not seen yet.
+pub static SHOW_BANK: AtomicUsize = AtomicUsize::new(0);
+pub static BANKED: AtomicUsize = AtomicUsize::new(0);
+/// (handle*, bank, 0): registers a text handle with a bank (image+0x9b30d0)
+const FN_REGISTER: usize = 0x9b30d0;
+/// Vtable of a game show name's text object (0 = not seen yet); keys of ours that are show names.
+static LABEL_VT: AtomicUsize = AtomicUsize::new(0);
+static LABEL_KEYS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// Our show names: their text objects take the game show names' vtable once it is seen.
+pub fn label_keys(keys: &[u32]) {
+    LABEL_KEYS.lock().unwrap().extend_from_slice(keys);
+    let vt = LABEL_VT.load(Ordering::SeqCst);
+    if vt != 0 { unsafe { relabel(vt); } }
+}
+unsafe fn relabel(vt: usize) -> usize {
+    let Ok(keys) = LABEL_KEYS.try_lock() else { return 0 };
+    let n = EXTRA_N.load(Ordering::Acquire);
+    let mut done = 0;
+    for i in 0..n {
+        if keys.contains(&EXTRA_KEY[i].load(Ordering::Relaxed)) {
+            let o = EXTRA_OBJ[i].load(Ordering::Relaxed);
+            if o != 0 { std::ptr::write_volatile(o as *mut usize, vt); done += 1; }
+        }
+    }
+    done
+}
+
+/// Fixed texts for other keys (odplay.rs: the ON DEMAND shows and episodes made from music folders).
+const EXTRA_MAX: usize = 1024;
+static EXTRA_KEY: [AtomicU32; EXTRA_MAX] = [const { AtomicU32::new(0) }; EXTRA_MAX];
+static EXTRA_OBJ: [AtomicUsize; EXTRA_MAX] = [const { AtomicUsize::new(0) }; EXTRA_MAX];
+static EXTRA_N: AtomicUsize = AtomicUsize::new(0);
+static EXTRA_LOCK: Mutex<()> = Mutex::new(());
+
+/// Make `key` resolve to `text` (needs install() first; false if not installed or full). The text object and its
+/// string stay for the life of the process.
+pub fn add_text(key: u32, text: &str) -> bool {
+    let model = crate::setup::TEXT_OBJ.load(Ordering::SeqCst);
+    if model == 0 || ORIG_RESOLVE.load(Ordering::SeqCst) == 0 { return false; }
+    let _g = EXTRA_LOCK.lock().unwrap();
+    let n = EXTRA_N.load(Ordering::Acquire);
+    let mut bytes: Vec<u8> = text.as_bytes().iter().copied().filter(|&b| b != 0).collect(); bytes.push(0);
+    let buf = Box::leak(bytes.into_boxed_slice()).as_ptr() as usize;
+    let obj = Box::leak(Box::new([unsafe { rq(model) }, buf])).as_ptr() as usize;
+    for i in 0..n { if EXTRA_KEY[i].load(Ordering::Relaxed) == key { EXTRA_OBJ[i].store(obj, Ordering::Release); return true; } }
+    if n >= EXTRA_MAX { return false; }
+    EXTRA_OBJ[n].store(obj, Ordering::Relaxed); EXTRA_KEY[n].store(key, Ordering::Relaxed);
+    EXTRA_N.store(n + 1, Ordering::Release);
+    true
 }
 
 /// Write `text` into a song buffer (UTF-8, cut to fit, NUL-terminated).

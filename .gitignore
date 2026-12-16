@@ -1,3 +1,6 @@
 /target
 **/*.rs.bk
 
+
+# the radio mod built in place
+third_party/vi_radio/target/
