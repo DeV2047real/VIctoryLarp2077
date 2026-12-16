@@ -168,36 +168,13 @@ pub fn read_show(dir: &std::path::Path, n: usize) -> Option<Show> {
 
 // ---- logos ----
 
-/// Icon keys our logos take over (the wheel's UI table has no spare one, test 44). Test 45: 0x42f49cf5ecb2d171 is
-/// "Fuck, Marry, Murder"'s art (listed), so it is out. 0x2381b30237aeb399 is the picture of a title/subtitle card
-/// (texts 0x4b984fa2, 0x935aee3e) set up elsewhere, not On Demand, and not loaded while On Demand is open.
-const SPARE_ART: [u64; 1] = [0x2381b30237aeb399];
+/// Art ID of a show's logo: our own, unknown to the game (icon.rs answers lookups for it).
+pub fn art_key(tag: &str) -> u64 { 0x564c_5200_0000_0000 | crate::songs::joaat(&format!("vlr_od_{tag}_art")) as u64 }
 
-/// Keys the icon registry knows and nothing has loaded yet (a loaded one is on screen somewhere: never taken).
-unsafe fn donors() -> Vec<u64> {
-    let image = crate::image_base();
-    SPARE_ART.iter().copied().filter(|&k| {
-        let s = crate::icon::slot_of(image, k);
-        log(&format!("odplay: spare art {k:#x}: icon slot {s:?}"));
-        s == Some(0)
-    }).collect()
-}
-
-/// Each show with a picture gets a donor icon key and its picture in that key's slot (icon.rs).
+/// Each show with a picture gets an art ID of its own, with its picture (icon.rs).
 fn logos(shows: &mut [Show]) {
     let image = crate::image_base();
-    unsafe {
-        let vcts = u64::from_le_bytes(VCTS_VALUE);
-        log(&format!("odplay: Vice City True Stories' art value {vcts:#x}: icon slot {:?}", crate::icon::slot_of(image, vcts)));
-        for (n, k) in [("Vice City True Stories", vcts), ("Fuck, Marry, Murder", 0x42f49cf5ecb2d171u64), ("the card", 0x2381b30237aeb399)] {
-            log(&format!("odplay: {n}'s art {k:#x} registry entry {}", crate::icon::entry_dump(image, k)));
-            if let Some(i) = crate::icon::slot_of(image, k).filter(|&i| i != 0) {
-                let t = crate::game::rq(crate::game::rq(image + crate::icon::G_SLOTS) + 16 * i);
-                if t != 0 { log(&format!("odplay:   its texture {t:#x}: {}x{}", crate::game::rq(t + 0x48) & 0xffff, (crate::game::rq(t + 0x48) >> 16) & 0xffff)); }
-            }
-        }
-    }
-    let mut keys = unsafe { donors() }.into_iter();
+    let vcts = u64::from_le_bytes(VCTS_VALUE);
     for s in shows.iter_mut() {
         let Some(p) = s.logo.clone() else { log(&format!("odplay: \"{}\" has no picture: Vice City True Stories' art", s.name)); continue };
         let px = match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| crate::art::decode_icon(&b).map_err(|e| e.to_string())) {
@@ -205,10 +182,10 @@ fn logos(shows: &mut [Show]) {
             Ok(None) => { log(&format!("odplay: {} is no usable picture", p.display())); continue; }
             Err(e) => { log(&format!("odplay: {}: {e}", p.display())); continue; }
         };
-        let Some(key) = keys.next() else { log("odplay: no donor icon key left for a logo"); break };
-        if crate::icon::add_logo(key, &px) {
-            s.icon = key;
-            log(&format!("odplay: \"{}\" logo {} -> icon key {key:#x} (slot {:?})", s.name, p.display(), unsafe { crate::icon::slot_of(image, key) }));
+        let key = art_key(&s.tag);
+        match unsafe { crate::icon::own_art(image, key, vcts, &px) } {
+            Ok(slot) => { s.icon = key; log(&format!("odplay: \"{}\" logo {} -> art {key:#x} (slot {slot})", s.name, p.display())); }
+            Err(e) => log(&format!("odplay: \"{}\" logo: {e}; Vice City True Stories' art", s.name)),
         }
     }
 }
@@ -365,8 +342,8 @@ fn run(shows: Vec<Show>) {
         let st = status();
         // when it first runs, and once a minute after
         if (st.0 && !last.0) || (st.0 && tries % 20 == 0 && said < 30) { last = st; said += 1;
-            log(&format!("odplay: our function has run: {}, marker calls {}; {}; show names banked {}", st.0, st.1, crate::odaudio::stats(),
-                crate::songs::BANKED.load(Ordering::Relaxed))); }
+            log(&format!("odplay: our function has run: {}, marker calls {}; {}; show names banked {}, art lookups {}", st.0, st.1, crate::odaudio::stats(),
+                crate::songs::BANKED.load(Ordering::Relaxed), crate::icon::own_hits())); }
         std::thread::sleep(Duration::from_secs(3));
     }
 }
