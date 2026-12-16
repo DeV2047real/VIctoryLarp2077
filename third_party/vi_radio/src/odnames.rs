@@ -27,7 +27,7 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 /// As the radio menu and the episode list showed them (2026-12-15 screenshots).
 const CHUNK: usize = 16 << 20;
-const MOST_PARENTS: usize = 12;
+const MOST_PARENTS: usize = 24;
 
 /// Region of `a`: (base, size, kind, protect).
 fn region_of(a: usize) -> (usize, usize, &'static str, u32) {
@@ -434,6 +434,40 @@ fn links2(start: usize, count: usize, base: usize) {
     log(&format!("odlink2: {hits} index entries land on them; index {count} entries; done in {:.0} s", t0.elapsed().as_secs_f32()));
 }
 
+/// Nineteenth log: no sorted number table and no index entry leads to the show lists (the hash index has only 493
+/// entries, the episodes among them). The list of show 0x2176bd sits at data start +0x5ec994, and a second copy of that
+/// stretch lives in a 16 MB heap block. The game must hold pointers to what it uses: which 8-byte pointers lead into
+/// the five show lists and the episode records, and what surrounds them (a station object, a number map...)?
+fn links3(base: usize) {
+    let t0 = std::time::Instant::now();
+    let first = base + 0x5ec994;
+    if rd32(first) != Some(0x2176bd) { log(&format!("odlink3: show list 0x2176bd is not at {first:#x}:{}", hex_around(first, 0x20, 0x40))); return; }
+    // the five lists: "{number} 0 02 aa aa aa aa" within 0x400 of each other
+    let mut lists = vec![first];
+    let mut a = first + 4;
+    while a < first + 0x400 && lists.len() < 5 {
+        let mut b = [0u8; 13];
+        if read(a, &mut b) && b[4..8] == [0; 4] && b[8] == 2 && b[9..13] == [0xaa; 4] { lists.push(a); }
+        a += 4;
+    }
+    log(&format!("odlink3: show lists {:x?} numbers {:x?}", lists, lists.iter().map(|&l| rd32(l).unwrap_or(0)).collect::<Vec<_>>()));
+    // the episode records: the run of type 0x11 records 0x50 apart near the episode offsets
+    let rec = base + 0xfe414; // Drunk Kings #402's offset: a record a little after it
+    let mut ranges: Vec<(usize, usize)> = lists.iter().map(|&l| (l, l + 0x7f)).collect();
+    ranges.push((rec - 0x600, rec + 0x600));
+    ranges.push((base + 0x5ec994 - 0x100, base + 0x5ec994 - 1));
+    ranges.sort();
+    let found = find_pointers_into(&ranges);
+    log(&format!("odlink3: pointers searched in {:.0} s", t0.elapsed().as_secs_f32()));
+    for (i, r) in ranges.iter().enumerate() {
+        for &w in found.get(&i).map(Vec::as_slice).unwrap_or(&[]) {
+            let v = rq(w);
+            log(&format!("odlink3: pointer at {w:#x} ({}) -> {v:#x} (+{:#x} into {:#x}..):{}", region_text(w), v - r.0, r.0, hex_around(w, 0x60, 0x100)));
+        }
+    }
+    log(&format!("odlink3: done in {:.0} s", t0.elapsed().as_secs_f32()));
+}
+
 pub fn catalog() {
     if !catalog_enabled() { return; }
     std::thread::sleep(std::time::Duration::from_secs(60));
@@ -497,7 +531,7 @@ pub fn catalog() {
             let (lo, hi) = (offs.iter().flatten().min().copied().unwrap_or(0) as usize, offs.iter().flatten().max().copied().unwrap_or(0) as usize);
             log(&format!("odcat2: data +{lo:#x}..+{:#x}:{}", hi + 0x80, hex_around(base + lo, 0x100, hi - lo + 0x180)));
             if unlock_enabled() { unlock_locked(base + offs[6].unwrap_or(0) as usize + 0x10); }
-            links2(start, count, base);
+            links3(base);
             for (e, off) in EPISODES.iter().zip(&offs) {
                 let Some(off) = off else { continue };
                 let o = base + *off as usize;
