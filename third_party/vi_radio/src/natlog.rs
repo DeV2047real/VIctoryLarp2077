@@ -105,8 +105,35 @@ const OD_KEYS: [u32; 20] = [0x48548c26, 0x167d345f, 0xe7c61ca5, 0x52f89b7a, 0x8e
     0x397e2a72, 0x38485e07];
 static OD_LINES: AtomicUsize = AtomicUsize::new(0);
 static OD_SEEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static OD_DUMPS: AtomicUsize = AtomicUsize::new(0);
+thread_local! { static OD_RING: std::cell::RefCell<(usize, Vec<[usize; 12]>, u32)> = const { std::cell::RefCell::new((0, Vec::new(), 0)) }; }
 thread_local! { static OD_FOLLOW: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
 unsafe fn od_note(image: usize, f: usize, args: usize, av: &[usize; 3], argc_hint: usize, r: usize, retp: usize) {
+    // twenty-third test: the calls that come before the menu's first availability checks (where its show and episode
+    // lists come from): a ring of the last 400 calls per thread, dumped at the first 4 checks on a thread
+    let mut ent = [0usize; 12];
+    ent[0] = f; ent[1..4].copy_from_slice(av);
+    if ok_ptr(args) { for i in 0..3 { ent[4 + i] = rq(args + 8 * (3 + i)); } }
+    ent[7] = if ok_ptr(retp) { rq(retp) } else { 0 };
+    if let Some(&p) = av.iter().find(|&&v| ok_ptr(v) && v.abs_diff(args) < 0x40000) {
+        ent[8] = p; for i in 0..3 { ent[9 + i] = safe_u32(p + 8 * i).unwrap_or(0) as usize | (safe_u32(p + 8 * i + 4).unwrap_or(0) as usize) << 32; }
+    }
+    let is_check = f.wrapping_sub(image) == 0x4bf66f0;
+    OD_RING.with(|r| {
+        let mut r = r.borrow_mut();
+        if r.1.len() < 400 { r.1.push(ent); } else { let i = r.0; r.1[i] = ent; }
+        r.0 = (r.0 + 1) % 400;
+        if is_check && r.2 < 4 && OD_DUMPS.fetch_add(1, Ordering::Relaxed) < 16 {
+            r.2 += 1;
+            let (start, n) = (if r.1.len() < 400 { 0 } else { r.0 }, r.1.len());
+            log(&format!("odring: {} check #{} (episode {:#x}): the {n} calls before it on this thread:", GetCurrentThreadId(), r.2, av[1]));
+            for k in 0..n {
+                let e = r.1[(start + k) % 400];
+                log(&format!("odring:   image+{:#x} ({:#x} {:#x} {:#x} | {:#x} {:#x} {:#x}) -> {:#x}{}", e[0].wrapping_sub(image), e[1], e[2], e[3], e[4], e[5], e[6], e[7],
+                    if e[8] != 0 { format!("  [*{:#x}: {:#x} {:#x} {:#x}]", e[8], e[9], e[10], e[11]) } else { String::new() }));
+            }
+        }
+    });
     let hit = av.iter().any(|&v| OD_KEYS.contains(&(v as u32))) || OD_KEYS.contains(&(r as u32));
     let follow = OD_FOLLOW.with(|c| { let n = c.get(); if hit { c.set(40); } else if n > 0 { c.set(n - 1); } n > 0 });
     if !hit && !follow { return; }
@@ -115,7 +142,7 @@ unsafe fn od_note(image: usize, f: usize, args: usize, av: &[usize; 3], argc_hin
     let _ = argc_hint;
     let key = (f as u64).wrapping_mul(31) ^ (av[0] as u64).rotate_left(7) ^ (av[1] as u64).rotate_left(19) ^ (av[2] as u64).rotate_left(29) ^ (r as u64).rotate_left(41);
     { let mut seen = match OD_SEEN.try_lock() { Ok(s) => s, Err(_) => return }; if seen.contains(&key) { return; } if seen.len() < 20000 { seen.push(key); } }
-    if OD_LINES.fetch_add(1, Ordering::Relaxed) >= 3000 { return; }
+    if OD_LINES.fetch_add(1, Ordering::Relaxed) >= 600 { return; }
     let rq8 = if ok_ptr(retp) { rq(retp) } else { 0 };
     log(&format!("odnat: {} {} image+{:#x} args {:#x} {:#x} {:#x} | {:#x} {:#x} {:#x} -> {:#x} (ret qword {:#x})",
         GetCurrentThreadId(), if hit { "HIT" } else { "   " }, f.wrapping_sub(image), av[0], av[1], av[2], more[0], more[1], more[2], r, rq8));
