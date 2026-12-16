@@ -346,13 +346,28 @@ unsafe fn keep_logos(image: usize) {
             l.tex = t;
         }
         if cur != l.tex {
-            if !ours(cur) { l.old = cur; }
+            if !ours(cur) {
+                l.old = cur;
+                // its picture's shape (the desc copy at +0x48: u16 width, u16 height): test 46's logo drew at that shape
+                log(&format!("icon: show logo {:#x}: the game's texture is {}x{}, registry entry {}", l.key, rw(cur + 0x48), rw(cur + 0x4a), entry_dump(image, l.key)));
+                crate::probe::dump(image, cur, 0x70, "icon: show logo donor texture");
+            }
             l.entry = e;
             wq(e, l.tex);
             log(&format!("icon: show logo {:#x}: slot entry {e:#x} texture {cur:#x} -> ours {:#x}", l.key, l.tex));
         }
     }
     logos.retain(|l| l.buf != 0);
+}
+
+#[inline] unsafe fn rw(a: usize) -> u16 { core::ptr::read_unaligned(a as *const u16) }
+
+/// The registry entry of an icon key: its 32 bytes (packed value first).
+pub unsafe fn entry_dump(image: usize, key: u64) -> String {
+    let lookup: unsafe extern "system" fn(u64) -> usize = std::mem::transmute(image + probe::FN_LOOKUP);
+    let e = lookup(key);
+    if e == 0 || !probe::readable(e, 32) { return "none".into(); }
+    format!("{e:#x}: {:#018x} {:#018x} {:#018x} {:#018x}", rq(e), rq(e + 8), rq(e + 16), rq(e + 24))
 }
 
 unsafe fn remove_logos() {

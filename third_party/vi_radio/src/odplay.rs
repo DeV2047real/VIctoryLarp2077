@@ -189,6 +189,13 @@ fn logos(shows: &mut [Show]) {
     unsafe {
         let vcts = u64::from_le_bytes(VCTS_VALUE);
         log(&format!("odplay: Vice City True Stories' art value {vcts:#x}: icon slot {:?}", crate::icon::slot_of(image, vcts)));
+        for (n, k) in [("Vice City True Stories", vcts), ("Fuck, Marry, Murder", 0x42f49cf5ecb2d171u64), ("the card", 0x2381b30237aeb399)] {
+            log(&format!("odplay: {n}'s art {k:#x} registry entry {}", crate::icon::entry_dump(image, k)));
+            if let Some(i) = crate::icon::slot_of(image, k).filter(|&i| i != 0) {
+                let t = crate::game::rq(crate::game::rq(image + crate::icon::G_SLOTS) + 16 * i);
+                if t != 0 { log(&format!("odplay:   its texture {t:#x}: {}x{}", crate::game::rq(t + 0x48) & 0xffff, (crate::game::rq(t + 0x48) >> 16) & 0xffff)); }
+            }
+        }
     }
     let mut keys = unsafe { donors() }.into_iter();
     for s in shows.iter_mut() {
