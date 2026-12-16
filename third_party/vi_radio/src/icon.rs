@@ -392,6 +392,14 @@ unsafe fn keep_logos(image: usize) {
             if t == 0 || view_record(t) == 0 { log(&format!("icon: show logo {:#x}: texture not made", l.key)); continue; }
             l.tex = t;
         }
+        // test 50: a show-type picture came out blank; what the game's texture and its slot look like next to ours
+        if l.entry == 0 {
+            log(&format!("icon: show logo {:#x}: slot {e:#x}: {:#018x} {:#018x}", l.key, rq(e), rq(e + 8)));
+            probe::dump(image, cur, 0x70, "icon: show logo game texture");
+            probe::dump(image, rq(cur + 0x28), 0x30, "icon: show logo game view");
+            probe::dump(image, l.tex, 0x70, "icon: show logo our texture");
+            probe::dump(image, rq(l.tex + 0x28), 0x30, "icon: show logo our view");
+        }
         // the game's texture first: the detour must find it the moment ours is in the slot
         SWAP_GAME[l.slot].store(cur, Ordering::SeqCst);
         SWAP_OURS[l.slot].store(l.tex, Ordering::SeqCst);
