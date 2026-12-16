@@ -85,7 +85,13 @@ unsafe extern "system" fn artist_key_hook(handle: usize) -> u32 {
 }
 unsafe extern "system" fn resolve_hook(ctx: usize, key: u32, flag: usize, out: usize) -> usize {
     let n = EXTRA_N.load(Ordering::Acquire);
-    for i in 0..n { if EXTRA_KEY[i].load(Ordering::Relaxed) == key { return EXTRA_OBJ[i].load(Ordering::Relaxed); } }
+    for i in 0..n { if EXTRA_KEY[i].load(Ordering::Relaxed) == key {
+        // research: who asks for our texts (each key once): does the show-name label ask for our show's key?
+        if MISS_ON.load(Ordering::Relaxed) && i < 64 && !EXTRA_SEEN[i].swap(true, Ordering::Relaxed) {
+            if let Ok(mut g) = FOUND_LOG.try_lock() { g.push(format!("{key:#010x} (ours) asked from {}", trace())); }
+        }
+        return EXTRA_OBJ[i].load(Ordering::Relaxed);
+    } }
     if key.wrapping_sub(TITLE_KEY.load(Ordering::Relaxed) as u32) < NKEYS { return TITLE_OBJ.load(Ordering::Relaxed); }
     if key.wrapping_sub(ARTIST_KEY.load(Ordering::Relaxed) as u32) < NKEYS { return ARTIST_OBJ.load(Ordering::Relaxed); }
     let f: unsafe extern "system" fn(usize, u32, usize, usize) -> usize = std::mem::transmute(ORIG_RESOLVE.load(Ordering::Relaxed));
@@ -109,10 +115,10 @@ fn note_miss(key: u32) {
 }
 /// The game's functions on the stack (image offsets), nearest first: who asked for a text.
 fn trace() -> String {
-    let mut f = [std::ptr::null_mut::<core::ffi::c_void>(); 24];
-    let n = unsafe { windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(0, 24, f.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+    let mut f = [std::ptr::null_mut::<core::ffi::c_void>(); 40];
+    let n = unsafe { windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(0, 40, f.as_mut_ptr(), std::ptr::null_mut()) } as usize;
     let image = crate::image_base();
-    f[..n].iter().map(|&p| p as usize).filter(|&p| p > image && p < image + 0xc00_0000).take(8)
+    f[..n].iter().map(|&p| p as usize).filter(|&p| p > image && p < image + 0xc00_0000).take(14)
         .map(|p| format!("{:#x}", p - image)).collect::<Vec<_>>().join(" < ")
 }
 
@@ -146,6 +152,7 @@ const EXTRA_MAX: usize = 1024;
 static EXTRA_KEY: [AtomicU32; EXTRA_MAX] = [const { AtomicU32::new(0) }; EXTRA_MAX];
 static EXTRA_OBJ: [AtomicUsize; EXTRA_MAX] = [const { AtomicUsize::new(0) }; EXTRA_MAX];
 static EXTRA_N: AtomicUsize = AtomicUsize::new(0);
+static EXTRA_SEEN: [std::sync::atomic::AtomicBool; 64] = [const { std::sync::atomic::AtomicBool::new(false) }; 64];
 static EXTRA_LOCK: Mutex<()> = Mutex::new(());
 
 /// Make `key` resolve to `text` (needs install() first; false if not installed or full). The text object and its
