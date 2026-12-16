@@ -573,6 +573,37 @@ fn script_code() {
     log("odcode: done");
 }
 
+/// Twenty-fifth log: no bytecode holds the hashes; the places with many of them are game data: (A) an array of
+/// 0x1c-byte entries {show text key, episode hash, flag, f32 position, f32 position, f32 length, flags} (20 entries), (B) an
+/// array of 0x18-byte entries {ptr, u32 episode hash, u32 flag, f32} (21 entries), (C) a sorted {episode hash, u32 key}
+/// table. Watch the Drunk Kings #402 entry of each while the user opens ON DEMAND: whoever reads them builds the menu.
+#[cfg(feature = "dev")]
+fn watch_lists() {
+    let found = find_u32s(&[0x6478a208], 200);
+    let mut a = None; let mut b = None; let mut c = None;
+    for &p in found.get(&0x6478a208).map(Vec::as_slice).unwrap_or(&[]) {
+        if a.is_none() && rd32(p - 4) == Some(0x4229204a) { a = Some(p - 4); }
+        else if b.is_none() && p % 8 == 0 && rq(p - 8) > 0x1_0000_0000 && rq(p - 8) < 0x8000_0000_0000 && rd32(p + 4).is_some_and(|f| f <= 1) { b = Some(p); }
+        else if c.is_none() && rd32(p + 4).is_some_and(|k| k == 0x06d90cdf) { c = Some(p); }
+    }
+    log(&format!("odwatch2: A {a:x?} B {b:x?} C {c:x?}"));
+    for (n, x) in [("A", a), ("B", b), ("C", c)] {
+        let Some(x) = x else { continue };
+        log(&format!("odwatch2: {n} at {x:#x} ({}):{}", region_text(x), hex_around(x, 0x40, 0xc0)));
+        let v = x as u64; unsafe { crate::watch::vi_watch_set(&v); }
+    }
+    log("odwatch2: watching for 8 minutes: open ON DEMAND now, step through the shows, open View Episodes, play one");
+    for m in 1..=16 {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        let n = crate::watch::reapply();
+        if m % 2 == 0 { log(&format!("odwatch2: {} min ({n} threads)", m / 2)); unsafe { crate::watch::vi_watch_dump(std::ptr::null()); } }
+    }
+    unsafe { crate::watch::vi_watch_clear(std::ptr::null()); }
+    log("odwatch2: done");
+}
+#[cfg(not(feature = "dev"))]
+fn watch_lists() { log("odwatch2: needs the dev build"); }
+
 pub fn catalog() {
     if !catalog_enabled() { return; }
     std::thread::sleep(std::time::Duration::from_secs(60));
@@ -636,7 +667,7 @@ pub fn catalog() {
             let (lo, hi) = (offs.iter().flatten().min().copied().unwrap_or(0) as usize, offs.iter().flatten().max().copied().unwrap_or(0) as usize);
             log(&format!("odcat2: data +{lo:#x}..+{:#x}:{}", hi + 0x80, hex_around(base + lo, 0x100, hi - lo + 0x180)));
             let first_record = if unlock_enabled() { unlock_locked(base + offs[6].unwrap_or(0) as usize + 0x10) } else { 0 };
-            let _ = first_record; let _ = script_lists; let _ = od_natives; script_code();
+            let _ = first_record; let _ = script_lists; let _ = od_natives; let _ = script_code; watch_lists();
             for (e, off) in EPISODES.iter().zip(&offs) {
                 let Some(off) = off else { continue };
                 let o = base + *off as usize;
