@@ -73,6 +73,17 @@ pub fn log(msg: &str) {
     }
 }
 
+/// The settings file, `vi_radio.toml`: beside this DLL, or else in `%LOCALAPPDATA%\larp\mods` (a release package's
+/// own copy of the mod, loaded from the package's `mods` folder, then reads the player's settings).
+pub fn settings_path() -> std::path::PathBuf {
+    let here = our_dir().join("vi_radio.toml");
+    if here.is_file() { return here; }
+    match std::env::var_os("LOCALAPPDATA") {
+        Some(l) => { let p = std::path::PathBuf::from(l).join("larp").join("mods").join("vi_radio.toml"); if p.is_file() { p } else { here } }
+        None => here,
+    }
+}
+
 pub fn our_dir() -> std::path::PathBuf {
     let p = our_path();
     p.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from("."))

@@ -423,9 +423,13 @@ fn package_launch(args: &[OsString]) -> anyhow::Result<(PathBuf, Command)> {
     Ok((home, ps))
 }
 
-/// Where the newest release is read from, in order, `;` between them (GitHub's API, then the
-/// gtahub mirror's Forgejo API, which answer alike): `LARP_RELEASES_URL` names others.
-const RELEASES: &str = "https://api.github.com/repos/DeV2047real/VIctoryLarp2077/releases/latest;https://git.gtahub.st/api/v1/repos/DeV2047/VIctoryLarp2077/releases/latest";
+/// Where the releases are read from, in order, `;` between them (GitHub's API, then the
+/// gtahub mirror's Forgejo API, which answer alike, newest first): `LARP_RELEASES_URL` names others.
+const RELEASES: &str = "https://api.github.com/repos/DeV2047real/VIctoryLarp2077/releases;https://git.gtahub.st/api/v1/repos/DeV2047/VIctoryLarp2077/releases";
+
+/// Which of the repository's releases are this runner's: the VODKA-based runner's tags end in
+/// `-vodka` (`v1.4-vodka`), the other runner's do not. Both are published in one repository.
+const FLAVOR: &str = "vodka";
 
 /// Downloads the newest release's `VIctoryLarp2077*.zip`, checks it against the SHA-256 its
 /// release notes give ("SHA-256 of the zip: `...`"), and unpacks it into `home`. Files already in
@@ -441,7 +445,13 @@ Write-Host "First start: VIctoryLarp2077 is set up in $dest from the newest rele
 $rel = $null; $asset = $null; $why = @()
 foreach ($url in ($api -split ';' | Where-Object { $_ })) {
     try {
-        $r = Invoke-RestMethod -Uri $url -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'VIctoryLarp2077-setup' }
+        $resp = Invoke-RestMethod -Uri $url -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'VIctoryLarp2077-setup' }
+        # Windows PowerShell 5.1 gives a JSON array as one item: unrolled here
+        $all = @($resp | ForEach-Object { $_ })
+        # newest first; drafts, pre-releases and the other runner's releases are passed over
+        $vodka = $env:VLARP_SETUP_FLAVOR -eq 'vodka'
+        $r = $all | Where-Object { -not $_.draft -and -not $_.prerelease -and (("$($_.tag_name)" -like '*-vodka*') -eq $vodka) } | Select-Object -First 1
+        if (-not $r) { $why += "$url : no release of this runner ($env:VLARP_SETUP_FLAVOR)"; continue }
         $a = @($r.assets | Where-Object { $_.name -like 'VIctoryLarp2077*.zip' })[0]
         if ($a) { $rel = $r; $asset = $a; Write-Host "Release $($r.tag_name) from $url"; break }
         $why += "$url : release $($r.tag_name) has no VIctoryLarp2077*.zip attached"
@@ -483,6 +493,7 @@ fn set_up(home: &Path) -> anyhow::Result<()> {
         .arg(&script)
         .env("VLARP_SETUP_HOME", home)
         .env("VLARP_SETUP_RELEASES", releases.as_deref().unwrap_or(RELEASES))
+        .env("VLARP_SETUP_FLAVOR", FLAVOR)
         .status();
     let _ = std::fs::remove_file(&script);
     let status = status.context("starting powershell.exe for the first-start setup")?;

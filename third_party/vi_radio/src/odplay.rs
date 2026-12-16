@@ -328,7 +328,7 @@ pub static SPLICES: AtomicU64 = AtomicU64::new(0);
 
 pub fn start() {
     if STARTED.swap(true, Ordering::SeqCst) { return; }
-    let toml = std::fs::read_to_string(crate::our_dir().join("vi_radio.toml")).unwrap_or_default();
+    let toml = std::fs::read_to_string(crate::settings_path()).unwrap_or_default();
     let mut shows: Vec<Show> = folders(&toml).iter().enumerate().filter_map(|(n, d)| {
         let s = read_show(d, n);
         if s.is_none() { log(&format!("odplay: {} has no songs (or can't be read)", d.display())); }

@@ -265,7 +265,7 @@ fn run() {
     let st = State::load(&dir);
     // VIctoryLarp2077's build: updates come with the runner. The original mod's releases would replace it with one
     // that has no ON DEMAND shows, so they are only looked at when asked for (auto_update = true).
-    if !opted_in(&std::fs::read_to_string(dir.join("vi_radio.toml")).unwrap_or_default()) {
+    if !opted_in(&std::fs::read_to_string(crate::settings_path()).unwrap_or_default()) {
         log("update: this build comes with VIctoryLarp2077; not checking the original mod's releases");
         return;
     }

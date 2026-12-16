@@ -39,3 +39,6 @@ node_modules/
 *.vkt
 *.vkt.*.partial
 /replay-output/
+
+# the radio mod built in place
+third_party/vi_radio/target/
