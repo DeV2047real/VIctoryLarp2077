@@ -332,6 +332,7 @@ fn run(shows: Vec<Show>) {
     let mut tries = 0u32;
     let mut home: Option<(usize, usize)> = None; // the block of code we last spliced in
     let mut skipped: Vec<usize> = Vec::new();
+    let mut routine_said = false;
     let mut last = (false, 0u64, 0u32); let mut said = 0u32; let mut miss_seen = 0usize; let mut bank_said = false;
     while !crate::QUIT.load(Ordering::SeqCst) {
         tries += 1;
@@ -356,6 +357,8 @@ fn run(shows: Vec<Show>) {
                     if let Some(r) = regs.iter().find(|&&(b, n)| at >= b && at < b + n) { home = Some(*r); }
                     SPLICES.fetch_add(1, Ordering::SeqCst); log(&format!("odplay: {m}"));
                 }
+                // the routine's block may not be committed yet: try again on later passes (said once)
+                Err(e) if e.starts_with("no add-episode routine") => { if !routine_said { routine_said = true; log(&format!("odplay: pattern at {at:#x}: {e}; trying again")); } }
                 Err(e) => { log(&format!("odplay: pattern at {at:#x} left alone: {e}")); skipped.push(at); }
             }
         }
@@ -383,7 +386,11 @@ unsafe fn splice(shows: &[Show], at: usize, tail: &[u8], rpat: &[u8], regs: &[(u
     let (rb, rn) = *regs.iter().find(|&&(b, n)| at >= b && at < b + n).ok_or("no region")?;
     // our code, once: the add-episode routine (same block of code), copied with the availability answer patched
     if TARGETS[0].load(Ordering::SeqCst) == 0 {
-        let routine = *find(rpat, &[(rb, rn)]).first().ok_or("no add-episode routine in its block (not the script)")?;
+        // the routine sits about 1 MB before the list function, usually in the same block; on some launches the
+        // script's memory is split into more blocks (test 67), so the blocks within 32 MB of it count too
+        let near: Vec<(usize, usize)> = regs.iter().copied().filter(|&(b, n)| b + n + 0x200_0000 > at && b < at + 0x200_0000).collect();
+        let routine = find(rpat, &[(rb, rn)]).first().copied().or_else(|| find(rpat, &near).first().copied())
+            .ok_or("no add-episode routine near it (not the script)")?;
         let mut r = vec![0u8; ROUTINE_LEN];
         if !read(routine, &mut r) { return Err("can't read the routine".into()); }
         patch_routine(&mut r)?;
