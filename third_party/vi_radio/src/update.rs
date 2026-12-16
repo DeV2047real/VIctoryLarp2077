@@ -65,12 +65,10 @@ fn aside(me: &Path, what: &str) -> PathBuf {
 }
 fn file_name(me: &Path) -> String { me.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
 
-/// `auto_update = false` (any spacing, `#` comments) in `vi_radio.toml`.
-fn opted_out(toml: &str) -> bool {
-    toml.lines().any(|l| {
-        let l: String = l.split('#').next().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
-        l.eq_ignore_ascii_case("auto_update=false")
-    })
+/// `auto_update = true` (any spacing, `#` comments) in `vi_radio.toml`; off unless set in this build.
+fn opted_in(toml: &str) -> bool {
+    toml.lines().map(|l| l.split('#').next().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect::<String>())
+        .any(|l| l.eq_ignore_ascii_case("auto_update=true"))
 }
 
 /// Stable versions sort after release candidates with the same major/minor/patch.
@@ -265,8 +263,10 @@ fn run() {
     let (dir, me) = (crate::our_dir(), crate::our_path());
     confirm(&dir, &me, VERSION);
     let st = State::load(&dir);
-    if opted_out(&std::fs::read_to_string(dir.join("vi_radio.toml")).unwrap_or_default()) {
-        log("update: auto_update = false in vi_radio.toml; not checking");
+    // VIctoryLarp2077's build: updates come with the runner. The original mod's releases would replace it with one
+    // that has no ON DEMAND shows, so they are only looked at when asked for (auto_update = true).
+    if !opted_in(&std::fs::read_to_string(dir.join("vi_radio.toml")).unwrap_or_default()) {
+        log("update: this build comes with VIctoryLarp2077; not checking the original mod's releases");
         return;
     }
     match check_and_apply(&dir, &me, VERSION, st.skip.as_deref()) {
@@ -509,12 +509,8 @@ mod tests {
 
     #[test]
     fn opt_out() {
-        assert!(opted_out("auto_update = false\n"));
-        assert!(opted_out("# settings\n  auto_update=false   # no updates\n"));
-        assert!(opted_out("AUTO_UPDATE = FALSE"));
-        assert!(!opted_out("auto_update = true\n"));
-        assert!(!opted_out("# auto_update = false\n"));
-        assert!(!opted_out(""));
+        assert!(opted_in("auto_update = true\n")); assert!(!opted_in("")); assert!(!opted_in("auto_update = false\n"));
+        assert!(!opted_in("# auto_update = true\n"));
     }
 
     #[test]

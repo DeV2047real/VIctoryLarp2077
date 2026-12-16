@@ -220,7 +220,6 @@ unsafe fn donors() -> Vec<u64> {
     let loaded = all.iter().filter(|a| a.1 != 0).count();
     let free: Vec<u64> = all.iter().filter(|&&(k, s)| s == 0 && !GAME_ART.contains(&k) && !wheel_icons.contains(&k)).map(|a| a.0).collect();
     log(&format!("odplay: pictures of type {ty:#x}: {} ({loaded} loaded), {} free to borrow", all.len(), free.len()));
-    for c in all.chunks(8).take(12) { log(&format!("odplay:   {}", c.iter().map(|(k, s)| format!("{k:#018x}{}", if *s != 0 { "*" } else { "" })).collect::<Vec<_>>().join(" "))); }
     free
 }
 
@@ -360,7 +359,7 @@ fn run(shows: Vec<Show>) {
     let mut home: Option<(usize, usize)> = None; // the block of code we last spliced in
     let mut skipped: Vec<usize> = Vec::new();
     let mut routine_said = false;
-    let mut last = (false, 0u64, 0u32); let mut said = 0u32; let mut miss_seen = 0usize; let mut bank_said = false;
+    let mut last = (false, 0u64, 0u32);
     while !crate::QUIT.load(Ordering::SeqCst) {
         tries += 1;
         // our own heap holds these patterns (and copies of what we read): never searched
@@ -389,19 +388,11 @@ fn run(shows: Vec<Show>) {
                 Err(e) => { log(&format!("odplay: pattern at {at:#x} left alone: {e}")); skipped.push(at); }
             }
         }
-        // texts the menu can't find (our show's name label asks for one of them)
-        if status().0 {
-            crate::songs::MISS_ON.store(true, Ordering::Relaxed);
-            crate::odaudio::SPY_ON.store(true, Ordering::Relaxed);
-            let (m, n) = crate::songs::misses(miss_seen); miss_seen = n;
-            for l in std::mem::take(&mut *crate::songs::FOUND_LOG.lock().unwrap()) { log(&format!("odplay: text {l}")); }
-            let b = crate::songs::SHOW_BANK.load(Ordering::Relaxed);
-            if b != 0 && !bank_said { bank_said = true; log(&format!("odplay: text bank of the game's show names {b:#x}")); }
-            if !m.is_empty() { log(&format!("odplay: texts not found: {}", m.iter().map(|k| format!("{k:#010x}")).collect::<Vec<_>>().join(" "))); }
-        }
+        // once our function runs: the text hook looks at the game's show-name texts (their objects' vtable, for ours)
+        if status().0 { crate::songs::MISS_ON.store(true, Ordering::Relaxed); }
         let st = status();
         // when it first runs, and once a minute after
-        if (st.0 && !last.0) || (st.0 && tries % 20 == 0 && said < 30) { last = st; said += 1;
+        if st.0 && !last.0 { last = st;
             log(&format!("odplay: our function has run: {}, marker calls {}; {}; show names banked {}", st.0, st.1, crate::odaudio::stats(),
                 crate::songs::BANKED.load(Ordering::Relaxed))); }
         std::thread::sleep(Duration::from_secs(3));

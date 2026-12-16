@@ -1722,9 +1722,6 @@ fn into_destination(
             let whole = request.destination_size as usize;
             let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), whole) };
             let written = fill(&mut out[..len])?;
-            if super::findbytes::on() {
-                super::findbytes::search("decoded", basename(&text(request.name)), request.offset, &out[..written]);
-            }
             // Every byte of the destination is written: those the request
             // does not bring are zeros. The buffer's bytes are not zeroed
             // when it is made (`larp_gpu::mips`, a pooled buffer holds an
@@ -1742,10 +1739,7 @@ fn into_destination(
     // SAFETY: the title's destination holds `destination_size` bytes, at
     // least `len`, and nothing else writes it until completion.
     let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
-    let done = fill(&mut *out);
-    if let (Ok(n), true) = (&done, super::findbytes::on()) {
-        super::findbytes::search("decoded", basename(&text(request.name)), request.offset, &out[..(*n).min(len)]);
-    }
+    let done = fill(out);
     // The GPU side is told the bytes changed once they are in: `fill` reads
     // the file and decodes, and told before it a submission or a texture
     // drain that began meanwhile took the destination half written, with

@@ -95,10 +95,6 @@ unsafe extern "system" fn resolve_hook(ctx: usize, key: u32, flag: usize, out: u
             }
     let n = EXTRA_N.load(Ordering::Acquire);
     for i in 0..n { if EXTRA_KEY[i].load(Ordering::Relaxed) == key {
-        // research: who asks for our texts (each key once): does the show-name label ask for our show's key?
-        if MISS_ON.load(Ordering::Relaxed) && i < 64 && !EXTRA_SEEN[i].swap(true, Ordering::Relaxed) {
-            if let Ok(mut g) = FOUND_LOG.try_lock() { g.push(format!("{key:#010x} (ours) asked from {}", trace())); }
-        }
         let obj = EXTRA_OBJ[i].load(Ordering::Relaxed);
         // a show name (the carousel label): what the game's lookup does when it finds a text, with the bank the game's
         // show names come from: the caller's handle names the bank, and `out` (the label's handle) is registered
@@ -138,22 +134,11 @@ fn note_miss(key: u32) {
     if key == 0 || MISS[..n].iter().any(|m| m.load(Ordering::Relaxed) == key) { return; }
     let i = MISS_N.fetch_add(1, Ordering::AcqRel);
     if i < MISS_MAX { MISS[i].store(key, Ordering::Release); }
-    if i < 16 { if let Ok(mut g) = FOUND_LOG.try_lock() { g.push(format!("{key:#010x} not found, asked from {}", trace())); } }
 }
-/// The game's functions on the stack (image offsets), nearest first: who asked for a text.
-fn trace() -> String {
-    let mut f = [std::ptr::null_mut::<core::ffi::c_void>(); 40];
-    let n = unsafe { windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(0, 40, f.as_mut_ptr(), std::ptr::null_mut()) } as usize;
-    let image = crate::image_base();
-    f[..n].iter().map(|&p| p as usize).filter(|&p| p > image && p < image + 0xc00_0000).take(14)
-        .map(|p| format!("{:#x}", p - image)).collect::<Vec<_>>().join(" < ")
-}
-
 /// Research: keys whose text names a game show (which key the menu's show-name label uses), once each.
 const SHOWS: [&[u8]; 4] = [b"true stories", b"safe trap", b"drunk kings", b"final act"];
 static FOUND: [AtomicU32; 32] = [const { AtomicU32::new(0) }; 32];
 static FOUND_N: AtomicUsize = AtomicUsize::new(0);
-pub static FOUND_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 unsafe fn note_found(key: u32, obj: usize) {
     let n = FOUND_N.load(Ordering::Acquire).min(32);
     if n >= 32 || FOUND[..n].iter().any(|f| f.load(Ordering::Relaxed) == key) { return; }
@@ -171,21 +156,10 @@ unsafe fn note_found(key: u32, obj: usize) {
     let image = crate::image_base();
     if LABEL_VT.load(Ordering::Relaxed) == 0 && vt > image && vt < image + 0xc00_0000 {
         LABEL_VT.store(vt, Ordering::SeqCst);
-        let model = crate::setup::TEXT_OBJ.load(Ordering::Relaxed);
-        let mvt = if model != 0 { rq(model) } else { 0 };
-        let dump = |o: usize| (0..6).map(|k| format!("{:#x}", rq(o + 8 * k))).collect::<Vec<_>>().join(" ");
-        let msg = format!("game show name object {obj:#x} vtable image+{:#x} [{}]; our model's vtable image+{:#x} [{}]; {} of ours get the game's",
-            vt - image, dump(obj), mvt.wrapping_sub(image), if model != 0 { dump(model) } else { String::new() }, relabel(vt));
-        if let Ok(mut g) = FOUND_LOG.try_lock() { g.push(msg); }
+        relabel(vt);
     }
-    if let Ok(mut g) = FOUND_LOG.try_lock() { g.push(format!("{key:#010x} = \"{}\" from {}", String::from_utf8_lossy(&t), trace())); }
 }
 
-/// Missing keys noted since `from` (and the new count).
-pub fn misses(from: usize) -> (Vec<u32>, usize) {
-    let n = MISS_N.load(Ordering::Acquire).min(MISS_MAX);
-    ((from.min(n)..n).map(|i| MISS[i].load(Ordering::Acquire)).filter(|&k| k != 0).collect(), n)
-}
 
 /// The game's show names (test 38): Vice City True Stories, The Safe Trap, Final Act, Drunk Kings.
 const GAME_SHOW_KEYS: [u32; 4] = [0x167d345f, 0xe7c61ca5, 0x8ed8dc4e, 0x4229204a];
@@ -221,7 +195,6 @@ const EXTRA_MAX: usize = 1024;
 static EXTRA_KEY: [AtomicU32; EXTRA_MAX] = [const { AtomicU32::new(0) }; EXTRA_MAX];
 static EXTRA_OBJ: [AtomicUsize; EXTRA_MAX] = [const { AtomicUsize::new(0) }; EXTRA_MAX];
 static EXTRA_N: AtomicUsize = AtomicUsize::new(0);
-static EXTRA_SEEN: [std::sync::atomic::AtomicBool; 64] = [const { std::sync::atomic::AtomicBool::new(false) }; 64];
 static EXTRA_LOCK: Mutex<()> = Mutex::new(());
 
 /// Make `key` resolve to `text` (needs install() first; false if not installed or full). The text object and its

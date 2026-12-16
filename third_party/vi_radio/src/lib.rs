@@ -36,8 +36,6 @@ pub mod files;
 pub mod art;
 pub mod update;
 pub mod pad;
-pub mod ondemand;
-pub mod odnames;
 pub mod odplay;
 pub mod odaudio;
 
@@ -340,13 +338,12 @@ fn start_up() -> u32 { unsafe {
                         std::process::id(), base, r, clone, clone + setup::NAME_OFF, tbuf, abuf, sgen);
     let _ = std::fs::write(our_dir().join("vi_radio_state.json"), state);
     log(&format!("step 2 done: clone {clone:#x}, state file written"));
-    // research: the ON DEMAND tab (dump_on_demand = true in vi_radio.toml; read-only, see ondemand.rs)
-    ondemand::start(base, r);
     // music folders as ON DEMAND shows (od_playlist = <folder> in vi_radio.toml; needs the text hook)
     if tbuf != 0 { odplay::start(); }
     // step 5: the Spotify link (play/pause by station, song text, dance gate), in-process
     if tbuf != 0 { link::start(); }
-    // self-update from GitHub releases (installed copies only, see update.rs)
+    // this build is VIctoryLarp2077's: it comes with the runner, so it no longer replaces itself with the original
+    // mod's GitHub releases (they lack the ON DEMAND shows); update::start() only confirms a good start
     update::start();
     // from here on: keep our icon in The Vault's slot (the game streams that icon in when the wheel first shows our
     // row, and may stream it again later) until an unload asks us to stop (vi_link_stop -> QUIT)
