@@ -587,6 +587,7 @@ fn watch_lists() {
         else if c.is_none() && rd32(p + 4).is_some_and(|k| k == 0x06d90cdf) { c = Some(p); }
     }
     log(&format!("odwatch2: A {a:x?} B {b:x?} C {c:x?}"));
+    A_AT.store(a.unwrap_or(0), std::sync::atomic::Ordering::Relaxed); B_AT.store(b.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
     for (n, x) in [("A", a), ("B", b), ("C", c)] {
         let Some(x) = x else { continue };
         log(&format!("odwatch2: {n} at {x:#x} ({}):{}", region_text(x), hex_around(x, 0x40, 0xc0)));
@@ -616,6 +617,8 @@ fn watch_lists() { log("odwatch2: needs the dev build"); }
 /// Twenty-eighth test: the script VM's opcodes and operands are decoded now (opcode word * 0x3315, operand bytes
 /// xor key then * 0x6d), so save the whole menu script: its code, its program object and the script's data areas,
 /// as od_dump_<address>.bin files next to the log. Returns true once saved.
+static A_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static B_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[cfg(feature = "dev")]
 fn dump_script() -> bool {
     use std::sync::atomic::Ordering;
@@ -634,20 +637,31 @@ fn dump_script() -> bool {
                 log(&format!("odscript: [{base:#x}+{:#x}] -> {v:#x} ({}):{}", 8 * i, region_text(v), hex_around(v, 0, 0x60)));
             } }
     }
-    let targets = [code, rsi, rq(s + 0x10), rq(s + 0x18), rq(s + 0x20), rq(s + 0x28), rq(prog + 0xe0), rq(prog + 0xf0)];
-    // save the whole region of the code, the pc, and each data area the state points at (up to 64 MB each, once)
+    // test 28: the code (pc) sits in one 85 MB block; also every area the state points at, and the blocks of A and B
+    let mut targets: Vec<(usize, usize)> = vec![(rsi, 256 << 20)];
+    if code != 0 { targets.push((code, 256 << 20)); }
+    for i in 0..0x40 { let v = rq(s + 8 * i); if v > 0x10000 && v < 0x8000_0000_0000 { targets.push((v, 64 << 20)); } }
     let dir = std::path::Path::new(&std::env::var("LOCALAPPDATA").unwrap_or_default()).join("larp").join("mods");
-    let mut saved: Vec<usize> = Vec::new();
-    for t in targets {
-        let Some(&(rb, rs)) = regions().iter().find(|&&(b, n)| t >= b && t < b + n) else { continue };
-        if saved.contains(&rb) || rs > 64 << 20 { log(&format!("odscript: skip region {rb:#x} +{rs:#x}")); continue; }
+    let all = regions();
+    let mut saved: Vec<usize> = Vec::new(); let mut any = false;
+    for (t, cap) in targets {
+        let Some(&(rb, rs)) = all.iter().find(|&&(b, n)| t >= b && t < b + n) else { continue };
+        if saved.contains(&rb) { continue; }
         saved.push(rb);
+        if rs > cap { log(&format!("odscript: skip region {rb:#x} +{rs:#x}")); continue; }
         let mut buf = vec![0u8; rs];
         if !read(rb, &mut buf) { log(&format!("odscript: can't read {rb:#x}")); continue; }
         let f = dir.join(format!("od_dump_{rb:x}.bin"));
-        match std::fs::write(&f, &buf) { Ok(()) => log(&format!("odscript: saved {rb:#x} +{rs:#x} to {}", f.display())), Err(e) => log(&format!("odscript: {e}")) }
+        match std::fs::write(&f, &buf) { Ok(()) => { any = true; log(&format!("odscript: saved {rb:#x} +{rs:#x} to {}", f.display())) } Err(e) => log(&format!("odscript: {e}")) }
     }
-    true
+    // A and B (1 MB around each; A's block is too big to save whole)
+    for (n, x) in [("A", A_AT.load(Ordering::Relaxed)), ("B", B_AT.load(Ordering::Relaxed))] {
+        if x == 0 { continue; }
+        let lo = (x & !0xfff).saturating_sub(0x80000); let mut buf = vec![0u8; 0x100000];
+        if read(lo, &mut buf) { let f = dir.join(format!("od_dump_{lo:x}.bin")); if std::fs::write(&f, &buf).is_ok() { log(&format!("odscript: saved {n} area {lo:#x} +0x100000")); } }
+    }
+    any
+
 }
 
 pub fn catalog() {
