@@ -91,6 +91,7 @@ unsafe extern "system" fn resolve_hook(ctx: usize, key: u32, flag: usize, out: u
     let f: unsafe extern "system" fn(usize, u32, usize, usize) -> usize = std::mem::transmute(ORIG_RESOLVE.load(Ordering::Relaxed));
     let r = f(ctx, key, flag, out);
     if r == 0 && MISS_ON.load(Ordering::Relaxed) { note_miss(key); }
+    if r != 0 && MISS_ON.load(Ordering::Relaxed) { note_found(key, r); }
     r
 }
 
@@ -105,6 +106,25 @@ fn note_miss(key: u32) {
     let i = MISS_N.fetch_add(1, Ordering::AcqRel);
     if i < MISS_MAX { MISS[i].store(key, Ordering::Release); }
 }
+/// Research: keys whose text names a game show (which key the menu's show-name label uses), once each.
+const SHOWS: [&[u8]; 4] = [b"true stories", b"safe trap", b"drunk kings", b"final act"];
+static FOUND: [AtomicU32; 32] = [const { AtomicU32::new(0) }; 32];
+static FOUND_N: AtomicUsize = AtomicUsize::new(0);
+pub static FOUND_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+unsafe fn note_found(key: u32, obj: usize) {
+    let n = FOUND_N.load(Ordering::Acquire).min(32);
+    if n >= 32 || FOUND[..n].iter().any(|f| f.load(Ordering::Relaxed) == key) { return; }
+    if obj < 0x10000 || obj % 8 != 0 { return; }
+    let sp = rq(obj + 8);
+    if sp < 0x10000 { return; }
+    let mut t = Vec::new();
+    for i in 0..96 { let b = rb(sp + i); if b == 0 { break; } t.push(b.to_ascii_lowercase()); }
+    if !SHOWS.iter().any(|w| t.windows(w.len()).any(|x| x == *w)) { return; }
+    let i = FOUND_N.fetch_add(1, Ordering::AcqRel);
+    if i < 32 { FOUND[i].store(key, Ordering::Release); }
+    if let Ok(mut g) = FOUND_LOG.try_lock() { g.push(format!("{key:#010x} = \"{}\"", String::from_utf8_lossy(&t))); }
+}
+
 /// Missing keys noted since `from` (and the new count).
 pub fn misses(from: usize) -> (Vec<u32>, usize) {
     let n = MISS_N.load(Ordering::Acquire).min(MISS_MAX);

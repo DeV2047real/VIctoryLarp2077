@@ -1,6 +1,6 @@
 //! Music folders as new ON DEMAND shows (first step: the listing). `od_playlist = <folder>` lines in vi_radio.toml
-//! (radioExt-style folders: songs, metadata.json with "displayName", a .jpg/.jpeg logo) each become a show after the
-//! game's own, one episode per song.
+//! (radioExt-style folders: songs and a .jpg/.jpeg logo) each become a show after the game's own, named after its
+//! folder, one episode per song.
 //!
 //! How (decoded 2026-12-16, tests 27-28b): the ON DEMAND menu is a script. Its virtual machine reads 2-byte opcodes
 //! (index = word * 0x3315 & 0xffff into a 530-entry handler table at image+0x6553900) and operand bytes encoded per
@@ -153,16 +153,9 @@ pub fn read_show(dir: &std::path::Path, n: usize) -> Option<Show> {
     files.sort_by_key(|p| p.file_name().map(|f| f.to_string_lossy().to_lowercase()));
     if files.is_empty() { return None; }
     let folder = dir.file_name()?.to_string_lossy().to_string();
-    let meta = std::fs::read_to_string(dir.join("metadata.json")).unwrap_or_default();
-    let name = json_str(&meta, "displayName").unwrap_or(folder);
+    let name = folder; // the show is named after its folder
     let episodes = files.iter().map(|p| Episode { title: p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), path: p.clone() }).collect();
     Some(Show { name, tag: format!("p{n}"), episodes })
-}
-
-fn json_str(json: &str, key: &str) -> Option<String> {
-    let at = json.find(&format!("\"{key}\""))? + key.len() + 2;
-    let rest = json[at..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
-    Some(rest[..rest.find('"')?].to_string())
 }
 
 // ---- memory ----
@@ -307,6 +300,7 @@ fn run(shows: Vec<Show>) {
             crate::songs::MISS_ON.store(true, Ordering::Relaxed);
             crate::odaudio::SPY_ON.store(true, Ordering::Relaxed);
             let (m, n) = crate::songs::misses(miss_seen); miss_seen = n;
+            for l in std::mem::take(&mut *crate::songs::FOUND_LOG.lock().unwrap()) { log(&format!("odplay: show text {l}")); }
             if !m.is_empty() { log(&format!("odplay: texts not found: {}", m.iter().map(|k| format!("{k:#010x}")).collect::<Vec<_>>().join(" "))); }
         }
         let st = status();
@@ -376,7 +370,6 @@ mod tests {
         let t = "x = 1\nod_playlist = C:\\Users\\Me\\Music\\WayBack Radio\n# od_playlist = no\nod_playlist=\"D:\\A B\"\n";
         let f = folders(t);
         assert_eq!(f, vec![std::path::PathBuf::from("C:\\Users\\Me\\Music\\WayBack Radio"), std::path::PathBuf::from("D:\\A B")]);
-        assert_eq!(json_str("{ \"displayName\" : \"WayBack FM Radio\", \"fm\": 1 }", "displayName").as_deref(), Some("WayBack FM Radio"));
     }
     /// Against a saved script block (od_dump_2810000000.bin from test 28b): the patterns, the routine patch, and our
     /// code written out for a disassembler. `cargo test --release -- --ignored odplay` with OD_DUMP and OD_OUT set.
