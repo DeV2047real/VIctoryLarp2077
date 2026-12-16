@@ -539,6 +539,40 @@ fn script_lists() {
     log("odscript: done");
 }
 
+/// Twenty-fourth log: no native hands the menu its episode hashes; it holds them itself, so they are constants in the
+/// menu script's bytecode (pushes of 4-byte values, not 8-aligned). Find every byte-aligned copy of the 21 episode hashes;
+/// places with 10+ of them within 64 KB are the script code: dump it (bytes before the first to after the last).
+fn script_code() {
+    let t0 = std::time::Instant::now();
+    let keys: HashSet<u32> = OD_ALL[..21].iter().copied().collect();
+    let mut low = vec![false; 1 << 16];
+    for &k in &keys { low[(k & 0xffff) as usize] = true; }
+    let mut hits: Vec<(usize, u32)> = Vec::new();
+    each_chunk(|at, b| {
+        for i in 0..b.len().saturating_sub(4) {
+            let v = u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+            if low[(v & 0xffff) as usize] && keys.contains(&v) && i % 8 != 0 && hits.len() < 4000 { hits.push((at + i, v)); }
+        }
+    });
+    log(&format!("odcode: {} unaligned copies in {:.0} s", hits.len(), t0.elapsed().as_secs_f32()));
+    hits.sort();
+    let mut i = 0;
+    let mut shown = 0;
+    while i < hits.len() {
+        let mut j = i;
+        while j + 1 < hits.len() && hits[j + 1].0 - hits[j].0 < 0x4000 { j += 1; }
+        let kinds = hits[i..=j].iter().map(|h| h.1).collect::<HashSet<_>>().len();
+        if kinds >= 10 && shown < 6 {
+            shown += 1;
+            let (lo, hi) = (hits[i].0, hits[j].0);
+            log(&format!("odcode: {kinds} hashes in {lo:#x}..{hi:#x} ({}); at {:x?}", region_text(lo), hits[i..=j].iter().take(40).collect::<Vec<_>>()));
+            log(&format!("odcode: dump:{}", hex_around(lo, 0x200, (hi - lo + 0x300).min(0x4000))));
+        }
+        i = j + 1;
+    }
+    log("odcode: done");
+}
+
 pub fn catalog() {
     if !catalog_enabled() { return; }
     std::thread::sleep(std::time::Duration::from_secs(60));
@@ -602,7 +636,7 @@ pub fn catalog() {
             let (lo, hi) = (offs.iter().flatten().min().copied().unwrap_or(0) as usize, offs.iter().flatten().max().copied().unwrap_or(0) as usize);
             log(&format!("odcat2: data +{lo:#x}..+{:#x}:{}", hi + 0x80, hex_around(base + lo, 0x100, hi - lo + 0x180)));
             let first_record = if unlock_enabled() { unlock_locked(base + offs[6].unwrap_or(0) as usize + 0x10) } else { 0 };
-            let _ = first_record; let _ = script_lists; od_natives();
+            let _ = first_record; let _ = script_lists; let _ = od_natives; script_code();
             for (e, off) in EPISODES.iter().zip(&offs) {
                 let Some(off) = off else { continue };
                 let o = base + *off as usize;
