@@ -12,11 +12,16 @@
 //! not (the locked ones stay locked: we never touch it). Our episodes are unknown to the game, so they go through a
 //! copy of that routine in our own memory whose availability answer is always yes.
 //!
-//! The script's code sits in writable memory. Once the function shows up (found by its last show's encoded bytes),
-//! its final add-show call is replaced by a jump to our code: that call, our episodes and show, then the function's
-//! own return. Nothing else in the script changes.
+//! The script's code sits in writable memory. Once the function shows up (found by its last show's encoded bytes), that
+//! block is rewritten as `push &local[0]; push &local[6]; push arg0; call <marker>; push local[0]; return`. Script
+//! calls are module-relative (32-bit offsets), and the runtime reserves the address space around the script's code, so
+//! our code can't sit within their reach. Instead a hook on the VM's call setup (image+0x3de2390 `(thread, module,
+//! offset)`, which stores the callee's start in the new frame) turns marker offsets 0xffffff00+n into our code's
+//! address. Returns use the full 64-bit address the frame saved, so our code returns like any script function. Our
+//! function (3 arguments) adds the game's last show (moved from the rewritten block), then ours.
 use crate::log;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 use windows_sys::Win32::System::Memory::{VirtualAlloc, VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_RESERVE,
@@ -37,19 +42,21 @@ fn ins(op: u16, operands: &[u8]) -> Vec<u8> {
 fn decode_op(b: &[u8]) -> u16 { (u16::from_le_bytes([b[0], b[1]]) as u32 * 0x3315) as u16 }
 
 // opcodes used here
-const NOP: u16 = 0; const PUSH_ARG0: u16 = 2; const PUSH_LOCAL0: u16 = 13; const ADDR_LOCAL: u16 = 22; const POP_LOCAL: u16 = 23;
+const NOP: u16 = 0; const PUSH_ARG0: u16 = 2; const PUSH_ARG1: u16 = 3; const PUSH_ARG2: u16 = 4; const FRAME: u16 = 131; const PUSH_LOCAL0: u16 = 13; const ADDR_LOCAL: u16 = 22; const POP_LOCAL: u16 = 23;
 const PUSH0: u16 = 33; const PUSH1: u16 = 34; const PUSH32: u16 = 46; const PUSH64: u16 = 48; const STORE64: u16 = 116;
 const RESERVE: u16 = 368; const CALL: u16 = 133; const CALL_SHORT: u16 = 134; const NATIVE: u16 = 139; const RET_VOID: u16 = 144;
 const RET: u16 = 145; const JNZ32: u16 = 164; const EQ: u16 = 201;
 // build 1.0.2.1's menu script: the module calls and values the last show (VCTS) uses
 const M2_VALUE: [u8; 5] = [0x02, 0x15, 0xb0, 0x02, 0x00];  // m2:0x2b015
 const ADD_SHOW: [u8; 5] = [0x00, 0xe2, 0x21, 0x11, 0x00];  // m0:0x1121e2
-const ADD_EPISODE_OFF: u32 = 0x112124;                     // m0:0x112124
 const SHOW_CALL: [u8; 3] = [0x02, 0xeb, 0x8b];             // m2:0x8beb
 const VCTS_SHOW: u32 = 0x167d345f;
 const VCTS_VALUE: [u8; 8] = [0x7a, 0x61, 0x94, 0x0c, 0x89, 0x70, 0x42, 0xd2];
 const VCTS_LOCAL: u8 = 6;
-const OUR_LOCAL: u8 = 0x7e;     // a scratch local the function last uses before its last show
+/// Marker call offsets: 0xffffff00 + index into TARGETS (0 = our function, 1 = the add-episode copy).
+const MARKER: u32 = 0xffff_ff00;
+static TARGETS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+fn marker(n: u32) -> Vec<u8> { let mut v = vec![0u8]; v.extend((MARKER | n).to_le_bytes()); v }
 const ROUTINE_LEN: usize = 0xbe;
 const ROUTINE_NATIVE_AT: usize = 0x56;
 
@@ -61,7 +68,11 @@ fn tail_pattern() -> Vec<u8> {
     [ins(ADDR_LOCAL, &[0]), value(VCTS_SHOW), value(VCTS_SHOW), ins(PUSH64, &VCTS_VALUE), ins(RESERVE, &[1, 2]),
      ins(CALL_SHORT, &SHOW_CALL), ins(ADDR_LOCAL, &[VCTS_LOCAL]), ins(CALL, &ADD_SHOW), ins(PUSH_LOCAL0, &[]), ins(RET, &[])].concat()
 }
-const SPLICE_FROM_END: usize = 3 + 7 + 2 + 2; // push &local[6]; call add-show; push local0; return
+/// What the found block becomes (the rest of it is never reached).
+fn splice_code() -> Vec<u8> {
+    [ins(ADDR_LOCAL, &[0]), ins(ADDR_LOCAL, &[VCTS_LOCAL]), ins(PUSH_ARG0, &[]), ins(CALL, &marker(0)),
+     ins(PUSH_LOCAL0, &[]), ins(RET, &[])].concat()
+}
 /// The add-episode routine's first instructions.
 fn routine_pattern() -> Vec<u8> {
     [ins(131, &[0x68]), ins(3, &[]), ins(PUSH0, &[]), ins(RESERVE, &[1, 2]), ins(115, &[0]), ins(26, &[]), ins(32, &[1]),
@@ -76,30 +87,33 @@ pub fn episode_key(tag: &str, i: usize) -> u32 { crate::songs::joaat(&format!("v
 pub fn title_key(tag: &str, i: usize) -> u32 { crate::songs::joaat(&format!("vlr_od_{tag}_{i}_title")) }
 pub fn play_key(tag: &str, i: usize) -> u32 { crate::songs::joaat(&format!("vlr_od_{tag}_{i}_play")) }
 
-/// Our code for the splice: the add-show call it replaces, our shows, the function's return. `clone_off` is the
-/// routine copy's offset from module 0's code; `ran` the address of a u64 our code sets to 1 when it runs.
-fn our_code(shows: &[Show], clone_off: u32, ran: u64) -> Vec<u8> {
+/// Our function, called from the rewritten block with (&local[0] = the show list, &local[6] = the last show's episodes,
+/// the list function's argument). `ran` is the address of a u64 it sets to 1.
+fn our_code(shows: &[Show], ran: u64) -> Vec<u8> {
     let mut c = Vec::new();
+    c.extend(ins(FRAME, &[0x31])); // 3 arguments, 1 local (our episode list)
     c.extend(ins(PUSH64, &ran.to_le_bytes())); c.extend(ins(PUSH1, &[])); c.extend(ins(STORE64, &[0]));
-    c.extend(ins(ADDR_LOCAL, &[VCTS_LOCAL])); c.extend(ins(CALL, &ADD_SHOW));
-    let mut call_clone = vec![0u8]; call_clone.extend(clone_off.to_le_bytes());
+    // the game's last show, as the rewritten block had it
+    c.extend(ins(PUSH_ARG0, &[])); c.extend(value(VCTS_SHOW)); c.extend(value(VCTS_SHOW));
+    c.extend(ins(PUSH64, &VCTS_VALUE)); c.extend(ins(RESERVE, &[1, 2])); c.extend(ins(CALL_SHORT, &SHOW_CALL));
+    c.extend(ins(PUSH_ARG1, &[])); c.extend(ins(CALL, &ADD_SHOW));
     for s in shows {
-        c.extend(ins(PUSH0, &[])); c.extend(ins(POP_LOCAL, &[OUR_LOCAL]));
+        c.extend(ins(PUSH0, &[])); c.extend(ins(POP_LOCAL, &[0]));
         for i in 0..s.episodes.len() {
-            c.extend(ins(ADDR_LOCAL, &[OUR_LOCAL]));
+            c.extend(ins(ADDR_LOCAL, &[0]));
             c.extend(value(episode_key(&s.tag, i)));
             c.extend(value(title_key(&s.tag, i)));
             c.extend(ins(PUSH1, &[]));
             c.extend(value(play_key(&s.tag, i)));
-            c.extend(ins(PUSH_ARG0, &[]));
-            c.extend(ins(CALL, &call_clone));
+            c.extend(ins(PUSH_ARG2, &[]));
+            c.extend(ins(CALL, &marker(1)));
         }
         let k = show_key(&s.tag);
-        c.extend(ins(ADDR_LOCAL, &[0])); c.extend(value(k)); c.extend(value(k));
+        c.extend(ins(PUSH_ARG0, &[])); c.extend(value(k)); c.extend(value(k));
         c.extend(ins(PUSH64, &VCTS_VALUE)); c.extend(ins(RESERVE, &[1, 2])); c.extend(ins(CALL_SHORT, &SHOW_CALL));
-        c.extend(ins(ADDR_LOCAL, &[OUR_LOCAL])); c.extend(ins(CALL, &ADD_SHOW));
+        c.extend(ins(ADDR_LOCAL, &[0])); c.extend(ins(CALL, &ADD_SHOW));
     }
-    c.extend(ins(PUSH_LOCAL0, &[])); c.extend(ins(RET, &[]));
+    c.extend(ins(RET_VOID, &[]));
     c
 }
 
@@ -190,15 +204,38 @@ fn memfind(h: &[u8], n: &[u8]) -> Option<usize> {
     }
     None
 }
-/// A page at or above `lo` (64 KB steps), below `hi`.
-fn alloc_between(lo: usize, hi: usize, size: usize) -> Option<usize> {
-    let mut a = (lo + 0xffff) & !0xffff;
-    while a + size < hi {
-        let p = unsafe { VirtualAlloc(a as *const _, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as usize;
-        if p != 0 { return Some(p); }
-        a += 0x10000;
+// ---- the call hook ----
+
+const FN_CALL_SETUP: usize = 0x3de2390;
+const PRO_CALL_SETUP: [u8; 7] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20]; // push rsi; push rdi; push rbx; sub rsp, 0x20
+static ORIG_CALL: AtomicUsize = AtomicUsize::new(0);
+static PATCHES: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
+pub static MARKER_CALLS: AtomicU64 = AtomicU64::new(0);
+
+unsafe extern "system" fn call_hook(thread: usize, module: usize, off: u32) {
+    let f: unsafe extern "system" fn(usize, usize, u32) = std::mem::transmute(ORIG_CALL.load(Ordering::Relaxed));
+    f(thread, module, off);
+    if off & 0xffff_ff00 == MARKER {
+        let t = TARGETS.get((off & 0xff) as usize).map_or(0, |t| t.load(Ordering::Acquire));
+        // the new frame (thread+0x48) starts with the pc the call setup just stored: ours instead
+        if t != 0 { std::ptr::write_unaligned(crate::game::rq(thread + 0x48) as *mut usize, t); MARKER_CALLS.fetch_add(1, Ordering::Relaxed); }
     }
-    None
+}
+
+unsafe fn install_hook(image: usize) -> Result<(), String> {
+    if ORIG_CALL.load(Ordering::SeqCst) != 0 { return Ok(()); }
+    let page = crate::hook::near_page(image).ok_or("no free page near the image")?;
+    let mut at = page;
+    crate::hook::detour(&mut at, image + FN_CALL_SETUP, &PRO_CALL_SETUP, call_hook as *const () as usize, false, &ORIG_CALL, &PATCHES)?;
+    Ok(())
+}
+
+/// Spliced blocks and their bytes before, put back on unload (the marker calls need the hook).
+static SPLICED: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
+
+pub unsafe fn teardown() {
+    for (at, old) in SPLICED.lock().unwrap().drain(..) { let _ = write(at, &old); }
+    if !PATCHES.lock().unwrap().is_empty() { crate::hook::undo_detours(&PATCHES); log("odplay: blocks restored, call hook removed"); }
 }
 
 // ---- the thread ----
@@ -230,57 +267,77 @@ fn run(shows: Vec<Show>) {
     let tail = tail_pattern(); let rpat = routine_pattern();
     let mut tries = 0u32;
     let mut home: Option<(usize, usize)> = None; // the block of code we last spliced in
+    let mut skipped: Vec<usize> = Vec::new();
+    let mut last = (false, 0u64);
     while !crate::QUIT.load(Ordering::SeqCst) {
         tries += 1;
-        // until the first splice every 3 s through all candidate blocks; then that block every 6 s (a reloaded
-        // script) and all of them every minute
-        let all = regions();
-        let regs: Vec<(usize, usize)> = match home { Some(h) if tries % 10 != 0 => all.iter().copied().filter(|&r| r == h).collect(), _ => all };
+        // our own heap holds these patterns (and copies of what we read): never searched
+        let ours = [tail.as_ptr() as usize, rpat.as_ptr() as usize, skipped.as_ptr() as usize];
+        let all: Vec<(usize, usize)> = regions().into_iter().filter(|&(b, n)| !ours.iter().any(|&p| p >= b && p < b + n)).collect();
+        // the script's code was in the title's memory at 0x28_1000_0000 / 0x29_1000_0000: that range every few
+        // seconds, everything every 10th pass; once spliced, that block (a reloaded script) and everything rarely
+        let regs: Vec<(usize, usize)> = match home {
+            Some(h) if tries % 10 != 0 => all.iter().copied().filter(|&r| r == h).collect(),
+            None if tries % 10 != 1 => all.iter().copied().filter(|&(b, _)| (0x10_0000_0000..0x80_0000_0000).contains(&b)).collect(),
+            _ => all,
+        };
         let t0 = std::time::Instant::now();
         let found = find(&tail, &regs);
-        if tries == 1 { log(&format!("odplay: watching for the ON DEMAND list function ({} blocks, {} MB, {} ms a pass)",
+        if tries <= 2 { log(&format!("odplay: looking for the ON DEMAND list function ({} blocks, {} MB, {} ms)",
             regs.len(), regs.iter().map(|r| r.1).sum::<usize>() >> 20, t0.elapsed().as_millis())); }
-        for site_end in found {
-            if let Some(r) = regs.iter().find(|&&(b, n)| site_end >= b && site_end < b + n) { home = Some(*r); }
-            match unsafe { splice(&shows, site_end, &tail, &rpat, &regs) } {
-                Ok(m) => { SPLICES.fetch_add(1, Ordering::SeqCst); log(&format!("odplay: {m}")); }
-                Err(e) => log(&format!("odplay: list function at {site_end:#x}: {e}")),
+        for at in found {
+            if skipped.contains(&at) { continue; }
+            match unsafe { splice(&shows, at, &tail, &rpat, &regs) } {
+                Ok(m) => {
+                    if let Some(r) = regs.iter().find(|&&(b, n)| at >= b && at < b + n) { home = Some(*r); }
+                    SPLICES.fetch_add(1, Ordering::SeqCst); log(&format!("odplay: {m}"));
+                }
+                Err(e) => { log(&format!("odplay: pattern at {at:#x} left alone: {e}")); skipped.push(at); }
             }
         }
-        std::thread::sleep(Duration::from_secs(if home.is_some() { 6 } else { 3 }));
+        let st = status();
+        if st != last { last = st; log(&format!("odplay: our function has run: {}, marker calls {}", st.0, st.1)); }
+        std::thread::sleep(Duration::from_secs(3));
     }
 }
 
 /// Splice our shows into the list function whose last show block starts at `at`.
 unsafe fn splice(shows: &[Show], at: usize, tail: &[u8], rpat: &[u8], regs: &[(usize, usize)]) -> Result<String, String> {
     let (rb, rn) = *regs.iter().find(|&&(b, n)| at >= b && at < b + n).ok_or("no region")?;
-    // the add-episode routine: in the same block of code; module 0's code starts ADD_EPISODE_OFF before it
-    let routine = *find(rpat, &[(rb, rn)]).first().ok_or("add-episode routine not found")?;
-    let m0 = routine.checked_sub(ADD_EPISODE_OFF as usize).ok_or("module 0 below 0")?;
-    let mut r = vec![0u8; ROUTINE_LEN];
-    if !read(routine, &mut r) { return Err("can't read the routine".into()); }
-    patch_routine(&mut r)?;
-    // our page: after the code block, within reach of both a 32-bit module offset and a 32-bit jump
-    let page = alloc_between(rb + rn, m0 + 0x7000_0000, 0x10000).ok_or("no page within reach")?;
-    let ran = page;
-    let clone = page + 0x100;
-    let entry = clone + ((ROUTINE_LEN + 0xf) & !0xf);
-    let code = our_code(shows, (clone - m0) as u32, ran as u64);
-    if entry + code.len() > page + 0x10000 { return Err("too many episodes for one page".into()); }
-    std::ptr::copy_nonoverlapping(r.as_ptr(), clone as *mut u8, r.len());
-    std::ptr::copy_nonoverlapping(code.as_ptr(), entry as *mut u8, code.len());
-    // the jump: `push 1; jnz rel32` (8 bytes) over `push &local[6]; call add-show` (10); the 2 left are never reached
-    let site = at + tail.len() - SPLICE_FROM_END;
-    let rel = (entry as i64 - (site as i64 + 4)) as i32;
-    if (site as i64 + 4 + rel as i64) as usize != entry { return Err("our page is out of jump reach".into()); }
-    let jump = [ins(PUSH1, &[]), ins(JNZ32, &rel.to_le_bytes())].concat();
+    // our code, once: the add-episode routine (same block of code), copied with the availability answer patched
+    if TARGETS[0].load(Ordering::SeqCst) == 0 {
+        let routine = *find(rpat, &[(rb, rn)]).first().ok_or("no add-episode routine in its block (not the script)")?;
+        let mut r = vec![0u8; ROUTINE_LEN];
+        if !read(routine, &mut r) { return Err("can't read the routine".into()); }
+        patch_routine(&mut r)?;
+        let page = VirtualAlloc(std::ptr::null(), 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) as usize;
+        if page == 0 { return Err("VirtualAlloc failed".into()); }
+        let (ran, clone) = (page, page + 0x100);
+        let entry = clone + ((ROUTINE_LEN + 0xf) & !0xf);
+        let code = our_code(shows, ran as u64);
+        if entry + code.len() > page + 0x10000 { return Err("too many episodes for one page".into()); }
+        std::ptr::copy_nonoverlapping(r.as_ptr(), clone as *mut u8, r.len());
+        std::ptr::copy_nonoverlapping(code.as_ptr(), entry as *mut u8, code.len());
+        install_hook(crate::image_base())?;
+        TARGETS[1].store(clone, Ordering::SeqCst); TARGETS[0].store(entry, Ordering::SeqCst);
+        RAN.store(ran, Ordering::SeqCst);
+        log(&format!("odplay: our code at {entry:#x} ({} bytes: {} shows, {} episodes), routine {routine:#x} copied to {clone:#x}, call hook in",
+            code.len(), shows.len(), shows.iter().map(|s| s.episodes.len()).sum::<usize>()));
+    }
+    let new = splice_code();
     let mut check = vec![0u8; tail.len()];
     if !read(at, &mut check) || check != tail { return Err("changed under us".into()); }
-    if !write(site, &jump) { return Err("can't write the jump".into()); }
-    Ok(format!("spliced at {site:#x}: module 0 {m0:#x}, routine {routine:#x} -> copy {clone:#x}, our code {entry:#x} ({} bytes, {} shows, {} episodes), ran flag {ran:#x}",
-        code.len(), shows.len(), shows.iter().map(|s| s.episodes.len()).sum::<usize>()))
+    if !write(at, &new) { return Err("can't write".into()); }
+    SPLICED.lock().unwrap().push((at, check));
+    Ok(format!("list function spliced at {at:#x}"))
 }
 
+static RAN: AtomicUsize = AtomicUsize::new(0);
+/// Whether our function has run (the menu built its lists with our shows) and how many marker calls the hook saw.
+pub fn status() -> (bool, u64) {
+    let r = RAN.load(Ordering::SeqCst);
+    (r != 0 && unsafe { crate::game::rq(r) } == 1, MARKER_CALLS.load(Ordering::Relaxed))
+}
 
 #[cfg(test)]
 mod tests {
@@ -311,22 +368,23 @@ mod tests {
         let at = memfind(&d, &tail).unwrap(); assert!(memfind(&d[at + 1..], &tail).is_none());
         let r = memfind(&d, &rp).unwrap(); assert!(memfind(&d[r + 1..], &rp).is_none());
         assert_eq!(base + r, 0x28_1411_22a4);
-        assert_eq!(base + at + tail.len() - SPLICE_FROM_END, 0x28_1421_9bb6);
+        assert_eq!(base + at, 0x28_1421_9b7e);
+        assert!(splice_code().len() <= tail.len());
         let mut routine = d[r..r + ROUTINE_LEN].to_vec(); patch_routine(&mut routine).unwrap();
         let dir = std::path::PathBuf::from("C:\\Users\\DeVaughn RTX\\Music\\WayBack Radio");
         let show = read_show(&dir, 0).unwrap();
         assert_eq!(show.episodes.len(), 14); assert_eq!(show.name, "WayBack FM Radio");
-        let code = our_code(&[show], 0x1234567, 0x2815_9000_0000);
+        let code = our_code(&[show], 0x2815_9000_0000);
         let out = std::env::var("OD_OUT").unwrap();
         std::fs::write(format!("{out}\\routine.bin"), &routine).unwrap();
+        std::fs::write(format!("{out}\\splice.bin"), splice_code()).unwrap();
         std::fs::write(format!("{out}\\code.bin"), &code).unwrap();
     }
     #[test]
     fn code_shape() {
         let s = Show { name: "x".into(), tag: "p0".into(), episodes: vec![Episode { title: "a".into() }, Episode { title: "b".into() }] };
-        let c = our_code(&[s], 0x123456, 0x1000);
-        // every instruction decodes to a known opcode and the code ends with the function's return
-        assert_eq!(decode_op(&c[c.len() - 2..]), RET);
-        assert_eq!(&c[..2], &word(PUSH64));
+        let c = our_code(&[s], 0x1000);
+        assert_eq!(decode_op(&c[c.len() - 2..]), RET_VOID);
+        assert_eq!(&c[..2], &word(FRAME));
     }
 }

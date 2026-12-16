@@ -367,6 +367,7 @@ pub unsafe extern "system" fn DllMain(hinst: HINSTANCE, reason: u32, _: *mut cor
         if !INSTANCE.is_null() { CloseHandle(INSTANCE); INSTANCE = std::ptr::null_mut(); }
         link::on_detach();
         #[cfg(feature = "dev")] { watch::vi_watch_clear(std::ptr::null()); natlog::vi_natlog_off(std::ptr::null()); }
+        odplay::teardown();
         songs::teardown();
         dance::teardown(IMAGE.load(Ordering::SeqCst));
         inject::teardown(); // before silence: it sets the guard back to blocking
