@@ -510,6 +510,8 @@ static ORIG_NATIVE: AtomicUsize = AtomicUsize::new(0);
 static NATIVE_PATCH: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
 /// our shows' keys, in the order the list function adds them
 static OUR_SHOWS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// the show picked when ON DEMAND was left
+static PICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static FOCUS_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 unsafe extern "system" fn native_hook(thread: usize, id: u32, args: usize, res: usize, n: i32) -> u32 {
@@ -517,12 +519,15 @@ unsafe extern "system" fn native_hook(thread: usize, id: u32, args: usize, res: 
     if id == NATIVE_FOCUS && args > 0x10000 && thread == MENU_THREAD.load(Ordering::Relaxed) {
         let count = std::ptr::read_unaligned((args + 8) as *const u32) as usize;
         let pos = std::ptr::read_unaligned((args + 16) as *const u64);
-        let focus = crate::songs::last_focus();
-        let playing = crate::odaudio::game_episode_playing();
-        let mut msg = format!("opens at position {pos} of {count} (last shown {focus:#010x}, game episode playing {playing})");
-        // the radio row's carousel opens through the same native (test 68: position 19 of 23): never that one
+        // test 69: the label shows the kept show's name a moment before this call (it builds the tile first), so the
+        // pick is what it showed when the radio row's carousel opened (it opens just before ON DEMAND's)
         let r = crate::game::radio_object(crate::image_base());
         let wheel = if r != 0 { (crate::game::wheel_count(r) & 0xffff) as usize } else { 0 };
+        if count == wheel { PICK.store(crate::songs::last_focus(), Ordering::Relaxed); }
+        let focus = PICK.load(Ordering::Relaxed);
+        let playing = crate::odaudio::game_episode_playing();
+        let mut msg = format!("opens at position {pos} of {count} (picked {focus:#010x}, game episode playing {playing})");
+        // the radio row's carousel opens through the same native (test 68: position 19 of 23): never that one
         if count == wheel { msg += " (radio row)"; }
         else if let Ok(ours) = OUR_SHOWS.try_lock() {
             if let Some(i) = ours.iter().position(|&k| k == focus) {
