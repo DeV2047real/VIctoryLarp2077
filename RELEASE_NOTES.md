@@ -54,3 +54,6 @@ so the first start compiles all shaders again. The texture cache is kept.
 
 * `VIctoryLarp2077-1.4.zip`: the complete package (use this).
 * `victorylarp2077.exe`: only for this same package.
+
+SHA-256 of the zip: `923f24537ac4d1e907ad75c1cbef89a1364da208c2653df4fbb0c9ab5842be7a`
+SHA-256 of victorylarp2077.exe: `9a01011c6f88030448989d9dd6432b7ded5c65f421e5f2bd896ee5c262ea974b`
