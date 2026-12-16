@@ -292,20 +292,31 @@ pub fn catalog() {
         if EPISODES.iter().any(|e| offset_in(start, count, e.0).is_none()) { continue; }
         let offs: Vec<Option<u32>> = EPISODES.iter().map(|e| offset_in(start, count, e.0)).collect();
         log(&format!("odcat2: index {start:#x}: episode offsets {:x?}", offs));
-        // the data's start: the Safe Trap object (offset o) holds its show or title key in its first 0x100 bytes,
-        // and Drunk Kings' likewise; candidates from every copy of the Safe Trap keys
-        let (Some(o_st), Some(o_dk)) = (offs[2], offs[6]) else { continue };
-        let keys = find_u32s_in(&[0xe7c61ca5, 0xdc1b415b], 4000, start.saturating_sub(0x0400_0000), start + 0x0100_0000);
-        let mut bases = HashSet::new();
-        for &c in keys.values().flatten() {
-            for k in (0..0x100usize).step_by(4) {
-                let Some(base) = c.checked_sub(k + o_st as usize) else { continue };
-                let dk = base + o_dk as usize;
-                if contains_u32(dk, 0x100, 0x4229204a).is_some() || contains_u32(dk, 0x100, 0x38485e07).is_some() {
-                    bases.insert(base);
-                }
+        // the data's start (thirteenth log: the episode objects hold no text keys, so they cannot point the way): RAGE
+        // metadata objects start with a type byte and then flags, unset ones 0xaaaaaaaa. Every place in the 128 MB before
+        // the index with "?? aa aa aa aa" proposes a start for one sample entry; the start most other samples agree with
+        // wins. The index's own count sits just before it (u32 at -8).
+        let total = rd32(start - 8).unwrap_or(0) as usize;
+        let n = if total > count && total < 2_000_000 { total } else { count };
+        log(&format!("odcat2: index {start:#x}: count before it {total} (sorted run {count})"));
+        let span = 0x0800_0000usize;
+        let lo = start.saturating_sub(span);
+        let mut buf = vec![0u8; span + 0x0100_0000];
+        let got = (0..buf.len() / 0x1000).filter(|i| read(lo + i * 0x1000, &mut buf[i * 0x1000..(i + 1) * 0x1000])).count();
+        let flagged = |a: usize| a >= lo && a + 5 <= lo + buf.len() && buf[a - lo + 1..a - lo + 5] == [0xaa; 4];
+        let samples: Vec<usize> = (0..64).filter_map(|k| rd32(start + 8 * (k * n / 64) + 4)).map(|o| o as usize).collect();
+        let mut best = (0usize, 0usize);
+        for &o0 in samples.iter().take(4) {
+            for p in 0..buf.len().saturating_sub(5) {
+                if buf[p + 1..p + 5] != [0xaa; 4] { continue; }
+                let Some(b) = (lo + p).checked_sub(o0) else { continue };
+                let score = samples.iter().filter(|&&o| flagged(b + o)).count();
+                if score > best.1 { best = (b, score); }
             }
         }
+        log(&format!("odcat2: index {start:#x}: {got} pages read; best start {:#x} with {} of {} samples flagged", best.0, best.1, samples.len()));
+        let mut bases = HashSet::new();
+        if best.1 >= 8 { bases.insert(best.0); }
         log(&format!("odcat2: index {start:#x}: data starts at {:x?}", bases));
         if bases.is_empty() {
             // a guess to look at: the data right after a header at the start of the index's allocation
