@@ -90,12 +90,30 @@ unsafe extern "system" fn resolve_hook(ctx: usize, key: u32, flag: usize, out: u
         if MISS_ON.load(Ordering::Relaxed) && i < 64 && !EXTRA_SEEN[i].swap(true, Ordering::Relaxed) {
             if let Ok(mut g) = FOUND_LOG.try_lock() { g.push(format!("{key:#010x} (ours) asked from {}", trace())); }
         }
-        return EXTRA_OBJ[i].load(Ordering::Relaxed);
+        let obj = EXTRA_OBJ[i].load(Ordering::Relaxed);
+        // a show name (the carousel label): what the game's lookup does when it finds a text, with the bank the game's
+        // show names come from: the caller's handle names the bank, and `out` (the label's handle) is registered
+        // with it (image+0x37580d0's end). Test 41: without it our label stayed blank.
+        let bank = SHOW_BANK.load(Ordering::Relaxed);
+        if bank != 0 && LABEL_KEYS.try_lock().is_ok_and(|k| k.contains(&key)) {
+            std::ptr::write_unaligned(ctx as *mut usize, bank);
+            if out != 0 {
+                let reg: unsafe extern "system" fn(usize, usize, u32) = std::mem::transmute(crate::image_base() + FN_REGISTER);
+                reg(out, bank, 0);
+            }
+            BANKED.fetch_add(1, Ordering::Relaxed);
+        }
+        return obj;
     } }
     if key.wrapping_sub(TITLE_KEY.load(Ordering::Relaxed) as u32) < NKEYS { return TITLE_OBJ.load(Ordering::Relaxed); }
     if key.wrapping_sub(ARTIST_KEY.load(Ordering::Relaxed) as u32) < NKEYS { return ARTIST_OBJ.load(Ordering::Relaxed); }
     let f: unsafe extern "system" fn(usize, u32, usize, usize) -> usize = std::mem::transmute(ORIG_RESOLVE.load(Ordering::Relaxed));
     let r = f(ctx, key, flag, out);
+    // the bank the game's show names are in (the lookup leaves it in the caller's handle)
+    if r != 0 && SHOW_BANK.load(Ordering::Relaxed) == 0 && GAME_SHOW_KEYS.contains(&key) {
+        let b = rq(ctx);
+        if (b & 0xffff_ffff) != 0 && (b >> 32) != 0xffff_ffff { SHOW_BANK.store(b, Ordering::SeqCst); }
+    }
     if r == 0 && MISS_ON.load(Ordering::Relaxed) { note_miss(key); }
     if r != 0 && MISS_ON.load(Ordering::Relaxed) { note_found(key, r); }
     r
@@ -160,6 +178,13 @@ pub fn misses(from: usize) -> (Vec<u32>, usize) {
     ((from.min(n)..n).map(|i| MISS[i].load(Ordering::Acquire)).filter(|&k| k != 0).collect(), n)
 }
 
+/// The game's show names (test 38): Vice City True Stories, The Safe Trap, Final Act, Drunk Kings.
+const GAME_SHOW_KEYS: [u32; 4] = [0x167d345f, 0xe7c61ca5, 0x8ed8dc4e, 0x4229204a];
+/// Their text bank handle ({u32, u32}, as the lookup leaves it in its first argument); 0 = not seen yet.
+pub static SHOW_BANK: AtomicUsize = AtomicUsize::new(0);
+pub static BANKED: AtomicUsize = AtomicUsize::new(0);
+/// (handle*, bank, 0): registers a text handle with a bank (image+0x9b30d0)
+const FN_REGISTER: usize = 0x9b30d0;
 /// Vtable of a game show name's text object (0 = not seen yet); keys of ours that are show names.
 static LABEL_VT: AtomicUsize = AtomicUsize::new(0);
 static LABEL_KEYS: Mutex<Vec<u32>> = Mutex::new(Vec::new());

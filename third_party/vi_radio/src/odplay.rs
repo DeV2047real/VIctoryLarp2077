@@ -269,7 +269,7 @@ fn run(shows: Vec<Show>) {
     let mut tries = 0u32;
     let mut home: Option<(usize, usize)> = None; // the block of code we last spliced in
     let mut skipped: Vec<usize> = Vec::new();
-    let mut last = (false, 0u64, 0u32); let mut said = 0u32; let mut miss_seen = 0usize;
+    let mut last = (false, 0u64, 0u32); let mut said = 0u32; let mut miss_seen = 0usize; let mut bank_said = false;
     while !crate::QUIT.load(Ordering::SeqCst) {
         tries += 1;
         // our own heap holds these patterns (and copies of what we read): never searched
@@ -302,12 +302,15 @@ fn run(shows: Vec<Show>) {
             crate::odaudio::SPY_ON.store(true, Ordering::Relaxed);
             let (m, n) = crate::songs::misses(miss_seen); miss_seen = n;
             for l in std::mem::take(&mut *crate::songs::FOUND_LOG.lock().unwrap()) { log(&format!("odplay: text {l}")); }
+            let b = crate::songs::SHOW_BANK.load(Ordering::Relaxed);
+            if b != 0 && !bank_said { bank_said = true; log(&format!("odplay: text bank of the game's show names {b:#x}")); }
             if !m.is_empty() { log(&format!("odplay: texts not found: {}", m.iter().map(|k| format!("{k:#010x}")).collect::<Vec<_>>().join(" "))); }
         }
         let st = status();
         // when it first runs, and once a minute after
         if (st.0 && !last.0) || (st.0 && tries % 20 == 0 && said < 30) { last = st; said += 1;
-            log(&format!("odplay: our function has run: {}, marker calls {}; {}", st.0, st.1, crate::odaudio::stats())); }
+            log(&format!("odplay: our function has run: {}, marker calls {}; {}; show names banked {}", st.0, st.1, crate::odaudio::stats(),
+                crate::songs::BANKED.load(Ordering::Relaxed))); }
         std::thread::sleep(Duration::from_secs(3));
     }
 }
