@@ -394,6 +394,46 @@ fn links(start: usize, count: usize, base: usize) {
     log("odlink: done");
 }
 
+/// Eighteenth log: the hash index holds the episodes but no show, station or title keys, and no run of 0x50-step
+/// pointers led to the records. Every object is preceded by its own number (0x202240 then type 0x11; 0x2176bd then the
+/// show list), so the game may find numbers through sorted {number, offset} pairs: look for 0x20222f, 0x202230, 0x202231
+/// 8 bytes apart. And which hash-index entries land on the show lists and on object 0x20222e (the episodes' parent).
+fn links2(start: usize, count: usize, base: usize) {
+    let t0 = std::time::Instant::now();
+    let found = find_u32s(&[0x202230, 0x2176c3, 0x20222e, 0x2176bd], 400);
+    log(&format!("odlink2: numbers searched in {:.0} s", t0.elapsed().as_secs_f32()));
+    let mut lists = Vec::new();
+    for (&n, at) in &found {
+        for &a in at {
+            let (p, q) = (rd32(a - 8), rd32(a + 8));
+            if p == Some(n - 1) && q == Some(n + 1) {
+                log(&format!("odlink2: {n:#x} in sorted pairs at {a:#x} ({}):{}", region_text(a), hex_around(a, 0x40, 0xa0)));
+            }
+            if p == Some(n - 2) && q == Some(n + 2) || rd32(a - 4) == Some(n - 1) && rd32(a + 4) == Some(n + 1) {
+                log(&format!("odlink2: {n:#x} in a sorted u32 run at {a:#x} ({}):{}", region_text(a), hex_around(a, 0x40, 0xa0)));
+            }
+            // an object's own number: followed by 0 or a type byte with aa flags
+            let mut b = [0u8; 12];
+            if read(a, &mut b) && (b[5..9] == [0xaa; 4] || b[9..12] == [0xaa; 3] || b[6..8] == [0xaa; 2]) {
+                log(&format!("odlink2: object {n:#x} at {a:#x} (+{:#x} from data start):{}", a.wrapping_sub(base), hex_around(a, 0x40, 0x100)));
+                if n == 0x2176bd || n == 0x2176c3 { lists.push(a); }
+                if n == 0x20222e { lists.push(a); }
+            }
+        }
+    }
+    // hash-index entries whose offset lands within 0x20 of those objects
+    let mut hits = 0;
+    for i in 0..count {
+        let (Some(h), Some(o)) = (rd32(start + 8 * i), rd32(start + 8 * i + 4)) else { continue };
+        let at = base + o as usize;
+        if let Some(&l) = lists.iter().find(|&&l| at + 0x20 >= l && at <= l + 0x20) {
+            hits += 1;
+            log(&format!("odlink2: index entry {h:#010x} -> +{o:#x} lands {} bytes from object at {l:#x}", at as isize - l as isize));
+        }
+    }
+    log(&format!("odlink2: {hits} index entries land on them; index {count} entries; done in {:.0} s", t0.elapsed().as_secs_f32()));
+}
+
 pub fn catalog() {
     if !catalog_enabled() { return; }
     std::thread::sleep(std::time::Duration::from_secs(60));
@@ -457,7 +497,7 @@ pub fn catalog() {
             let (lo, hi) = (offs.iter().flatten().min().copied().unwrap_or(0) as usize, offs.iter().flatten().max().copied().unwrap_or(0) as usize);
             log(&format!("odcat2: data +{lo:#x}..+{:#x}:{}", hi + 0x80, hex_around(base + lo, 0x100, hi - lo + 0x180)));
             if unlock_enabled() { unlock_locked(base + offs[6].unwrap_or(0) as usize + 0x10); }
-            links(start, count, base);
+            links2(start, count, base);
             for (e, off) in EPISODES.iter().zip(&offs) {
                 let Some(off) = off else { continue };
                 let o = base + *off as usize;
