@@ -325,6 +325,7 @@ const MAX_SWAPS: usize = 16;
 static SWAP_GAME: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
 static ORIG_UNLOAD: AtomicUsize = AtomicUsize::new(0);
 static UNLOADS: AtomicUsize = AtomicUsize::new(0);
+static LENDS: AtomicUsize = AtomicUsize::new(0);
 static UNLOAD_PATCH: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
 
 /// Test 52: the carousel keeps the game's texture once its picture has loaded, so a slot swap is not seen. Instead the
@@ -396,24 +397,26 @@ unsafe fn keep_logos(image: usize) {
         // test 51: the slot first holds an empty texture the picture streams into; wait until it is in and settled
         if rq(cur + 0x18) == 0 { l.seen = 0; continue; }
         if l.seen != cur { l.seen = cur; l.ticks = 0; continue; }
-        if l.ticks < 3 { l.ticks += 1; continue; }
+        if l.ticks < 1 { l.ticks += 1; continue; }
         let view = rq(cur + 0x28);
         if view == 0 { continue; }
-        if l.tex == 0 {
-            tls_ready(image);
-            let t = create_over(image, l.buf);
-            if t == 0 || view_record(t) == 0 { log(&format!("icon: show logo {:#x}: texture not made", l.key)); continue; }
-            l.tex = t;
-        }
-        let ours_rec = view_record(l.tex);
         let rec = rq(view + 0x18);
-        if rec == ours_rec || rec == 0 { continue; }
+        if rec == 0 || (l.tex != 0 && rec == view_record(l.tex) && SWAP_GAME[l.slot].load(Ordering::SeqCst) == cur) { continue; }
+        // test 53: worked once, then blank: a record we lent can be released with the game's view (it reloads this
+        // picture every few tenths of a second). Each lend gets a new texture of ours, so a released record is never
+        // lent again.
+        tls_ready(image);
+        let t = create_over(image, l.buf);
+        if t == 0 || view_record(t) == 0 { log(&format!("icon: show logo {:#x}: texture not made", l.key)); continue; }
+        l.tex = t;
+        let ours_rec = view_record(t);
         // the game's record first: the unload detour must find it the moment the view is ours
         SWAP_REC[l.slot].store(rec, Ordering::SeqCst);
         SWAP_GAME[l.slot].store(cur, Ordering::SeqCst);
         l.entry = view;
         wq(view + 0x18, ours_rec);
-        log(&format!("icon: show logo {:#x}: texture {cur:#x} view {view:#x}: record {rec:#x} -> ours {ours_rec:#x} (unloads so far {})", l.key, logo_unloads()));
+        LENDS.fetch_add(1, Ordering::Relaxed);
+        if LENDS.load(Ordering::Relaxed) <= 40 { log(&format!("icon: show logo {:#x}: texture {cur:#x} view {view:#x}: record {rec:#x} -> ours {ours_rec:#x} (unloads so far {})", l.key, logo_unloads())); }
     }
 }
 
