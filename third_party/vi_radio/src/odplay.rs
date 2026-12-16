@@ -300,7 +300,7 @@ fn run(shows: Vec<Show>) {
             crate::songs::MISS_ON.store(true, Ordering::Relaxed);
             crate::odaudio::SPY_ON.store(true, Ordering::Relaxed);
             let (m, n) = crate::songs::misses(miss_seen); miss_seen = n;
-            for l in std::mem::take(&mut *crate::songs::FOUND_LOG.lock().unwrap()) { log(&format!("odplay: show text {l}")); }
+            for l in std::mem::take(&mut *crate::songs::FOUND_LOG.lock().unwrap()) { log(&format!("odplay: text {l}")); }
             if !m.is_empty() { log(&format!("odplay: texts not found: {}", m.iter().map(|k| format!("{k:#010x}")).collect::<Vec<_>>().join(" "))); }
         }
         let st = status();

@@ -105,7 +105,17 @@ fn note_miss(key: u32) {
     if key == 0 || MISS[..n].iter().any(|m| m.load(Ordering::Relaxed) == key) { return; }
     let i = MISS_N.fetch_add(1, Ordering::AcqRel);
     if i < MISS_MAX { MISS[i].store(key, Ordering::Release); }
+    if i < 16 { if let Ok(mut g) = FOUND_LOG.try_lock() { g.push(format!("{key:#010x} not found, asked from {}", trace())); } }
 }
+/// The game's functions on the stack (image offsets), nearest first: who asked for a text.
+fn trace() -> String {
+    let mut f = [std::ptr::null_mut::<core::ffi::c_void>(); 24];
+    let n = unsafe { windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(0, 24, f.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+    let image = crate::image_base();
+    f[..n].iter().map(|&p| p as usize).filter(|&p| p > image && p < image + 0xc00_0000).take(8)
+        .map(|p| format!("{:#x}", p - image)).collect::<Vec<_>>().join(" < ")
+}
+
 /// Research: keys whose text names a game show (which key the menu's show-name label uses), once each.
 const SHOWS: [&[u8]; 4] = [b"true stories", b"safe trap", b"drunk kings", b"final act"];
 static FOUND: [AtomicU32; 32] = [const { AtomicU32::new(0) }; 32];
@@ -122,7 +132,7 @@ unsafe fn note_found(key: u32, obj: usize) {
     if !SHOWS.iter().any(|w| t.windows(w.len()).any(|x| x == *w)) { return; }
     let i = FOUND_N.fetch_add(1, Ordering::AcqRel);
     if i < 32 { FOUND[i].store(key, Ordering::Release); }
-    if let Ok(mut g) = FOUND_LOG.try_lock() { g.push(format!("{key:#010x} = \"{}\"", String::from_utf8_lossy(&t))); }
+    if let Ok(mut g) = FOUND_LOG.try_lock() { g.push(format!("{key:#010x} = \"{}\" from {}", String::from_utf8_lossy(&t), trace())); }
 }
 
 /// Missing keys noted since `from` (and the new count).
