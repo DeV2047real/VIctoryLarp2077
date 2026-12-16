@@ -273,7 +273,8 @@ pub fn catalog() {
     let t0 = std::time::Instant::now();
     log("odcat2: looking for the audio metadata index holding the ON DEMAND episode ids (read-only)");
     let ids: Vec<u32> = EPISODES.iter().map(|e| e.0).collect();
-    let found = find_u32s(&ids, 400);
+    // the metadata lives in one large block (twelfth log: 0x10e6e0000 +0x3af20000); search the big blocks first
+    let found = find_u32s_in(&ids, 400, 0x1_0000_0000, 0x1_8000_0000);
     log(&format!("odcat2: ids searched in {:.0} s", t0.elapsed().as_secs_f32()));
     // index hits: the id, then an offset below 16 MB, with sorted neighbours
     let mut indexes: Vec<(usize, usize)> = Vec::new();
@@ -288,12 +289,13 @@ pub fn catalog() {
         }
     }
     for &(start, count) in &indexes {
+        if EPISODES.iter().any(|e| offset_in(start, count, e.0).is_none()) { continue; }
         let offs: Vec<Option<u32>> = EPISODES.iter().map(|e| offset_in(start, count, e.0)).collect();
         log(&format!("odcat2: index {start:#x}: episode offsets {:x?}", offs));
         // the data's start: the Safe Trap object (offset o) holds its show or title key in its first 0x100 bytes,
         // and Drunk Kings' likewise; candidates from every copy of the Safe Trap keys
         let (Some(o_st), Some(o_dk)) = (offs[2], offs[6]) else { continue };
-        let keys = find_u32s(&[0xe7c61ca5, 0xdc1b415b], 400);
+        let keys = find_u32s_in(&[0xe7c61ca5, 0xdc1b415b], 4000, start.saturating_sub(0x0400_0000), start + 0x0100_0000);
         let mut bases = HashSet::new();
         for &c in keys.values().flatten() {
             for k in (0..0x100usize).step_by(4) {
@@ -313,6 +315,9 @@ pub fn catalog() {
         }
         for &base in bases.iter().take(3) {
             log(&format!("odcat2: data {base:#x} ({}); before it:{}", region_text(base), hex_around(base, 0x40, 0x80)));
+            // everything from just before the first episode to past the last: the shows' objects may sit between
+            let (lo, hi) = (offs.iter().flatten().min().copied().unwrap_or(0) as usize, offs.iter().flatten().max().copied().unwrap_or(0) as usize);
+            log(&format!("odcat2: data +{lo:#x}..+{:#x}:{}", hi + 0x80, hex_around(base + lo, 0x100, hi - lo + 0x180)));
             for (e, off) in EPISODES.iter().zip(&offs) {
                 let Some(off) = off else { continue };
                 let o = base + *off as usize;
