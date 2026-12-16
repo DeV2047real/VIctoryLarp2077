@@ -311,7 +311,7 @@ pub unsafe extern "system" fn vi_icon_install(_: *const u64) -> u32 {
 
 // ---- ON DEMAND show logos (odplay.rs): the same swap for donor icon keys our shows carry ----
 
-struct Logo { key: u64, buf: usize, tex: usize, entry: usize, slot: usize }
+struct Logo { key: u64, buf: usize, tex: usize, entry: usize, slot: usize, seen: usize, ticks: u32 }
 static LOGOS: Mutex<Vec<Logo>> = Mutex::new(Vec::new());
 
 // The game unloads a picture with image+0x516b5d0(registry value*, slot entry*): it takes the slot's texture, frees
@@ -369,7 +369,7 @@ pub fn add_logo(key: u64, px: &[u8]) -> bool {
     if buf == 0 { return false; }
     unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), buf as *mut u8, PIXELS); }
     let slot = logos.len();
-    logos.push(Logo { key, buf, tex: 0, entry: 0, slot });
+    logos.push(Logo { key, buf, tex: 0, entry: 0, slot, seen: 0, ticks: 0 });
     true
 }
 
@@ -386,19 +386,18 @@ unsafe fn keep_logos(image: usize) {
         let e = slots + 16 * idx;
         let cur = rq(e);
         if cur == 0 || ours(cur) { continue; }
+        // test 51: the game puts an empty texture in the slot first (no memory at +0x18) and streams the picture into
+        // whatever texture the slot holds, which overwrote ours. Swap only once its picture is in, and has been for
+        // a few ticks.
+        if rq(cur + 0x18) == 0 { l.seen = 0; continue; }
+        if l.seen != cur { l.seen = cur; l.ticks = 0; continue; }
+        l.ticks += 1;
+        if l.ticks < 3 { continue; }
         if l.tex == 0 {
             tls_ready(image);
             let t = create_over(image, l.buf);
             if t == 0 || view_record(t) == 0 { log(&format!("icon: show logo {:#x}: texture not made", l.key)); continue; }
             l.tex = t;
-        }
-        // test 50: a show-type picture came out blank; what the game's texture and its slot look like next to ours
-        if l.entry == 0 {
-            log(&format!("icon: show logo {:#x}: slot {e:#x}: {:#018x} {:#018x}", l.key, rq(e), rq(e + 8)));
-            probe::dump(image, cur, 0x70, "icon: show logo game texture");
-            probe::dump(image, rq(cur + 0x28), 0x30, "icon: show logo game view");
-            probe::dump(image, l.tex, 0x70, "icon: show logo our texture");
-            probe::dump(image, rq(l.tex + 0x28), 0x30, "icon: show logo our view");
         }
         // the game's texture first: the detour must find it the moment ours is in the slot
         SWAP_GAME[l.slot].store(cur, Ordering::SeqCst);
