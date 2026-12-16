@@ -168,30 +168,19 @@ pub fn read_show(dir: &std::path::Path, n: usize) -> Option<Show> {
 
 // ---- logos ----
 
-/// Icon keys of off-wheel stations' rows in the wheel's UI table (never on screen: not on the wheel), last first,
-/// without The Vault (Bluetooth's icon) and our own row. Each show takes one as its logo's key.
+/// Art values (icon keys) of On Demand shows the game's scripts define but never list (test 44: the wheel's UI table
+/// has no spare icon; its one off-wheel row is The Vault, Bluetooth's). From the show-list script: show 0x52f89b7a
+/// (next to The Safe Trap and Vice City True Stories, not on the carousel) and show 0x935aee3e. Only keys the icon
+/// registry knows are used.
+const SPARE_ART: [u64; 2] = [0x42f49cf5ecb2d171, 0x2381b30237aeb399];
+
 unsafe fn donors() -> Vec<u64> {
-    use crate::game::*;
     let image = crate::image_base();
-    let r = radio_object(image);
-    if r == 0 { return vec![]; }
-    let tab = rq(r + crate::setup::O_TAB); let n = (rd(r + crate::setup::O_TAB_CNT) & 0xffff) as usize;
-    if tab == 0 { return vec![]; }
-    let wheel: Vec<u32> = (0..wheel_count(r).min(64) as usize).map(|i| station_hash(station_at(r, i))).collect();
-    let mut wheel_icons: Vec<u64> = vec![crate::icon::VAULT_ICON_KEY];
-    let rows: Vec<(u32, u64)> = (0..n.min(512)).map(|i| (rd(tab + i * 0x18), rq(tab + i * 0x18 + 8) as u64)).collect();
-    for &(h, ic) in &rows { if wheel.contains(&h) || h == crate::setup::RC_HASH { wheel_icons.push(ic); } }
-    // what the table holds (test 43 found no donor)
-    log(&format!("odplay: UI table {tab:#x}: {n} rows, wheel {} stations; rows (station, icon):", wheel.len()));
-    for chunk in rows.chunks(6) {
-        log(&format!("odplay:   {}", chunk.iter().map(|&(h, ic)| format!("{h:08x}{} {ic:#x}", if wheel.contains(&h) { "w" } else { "" })).collect::<Vec<_>>().join(", ")));
-    }
-    let mut out = Vec::new();
-    for &(h, ic) in rows.iter().rev() {
-        if ic == 0 || h == crate::setup::RC_HASH || h == crate::setup::NAME_DONOR || wheel.contains(&h) || wheel_icons.contains(&ic) || out.contains(&ic) { continue; }
-        out.push(ic);
-    }
-    out
+    SPARE_ART.iter().copied().filter(|&k| {
+        let s = crate::icon::slot_of(image, k);
+        log(&format!("odplay: spare art {k:#x}: icon slot {s:?}"));
+        s.is_some()
+    }).collect()
 }
 
 /// Each show with a picture gets a donor icon key and its picture in that key's slot (icon.rs).
