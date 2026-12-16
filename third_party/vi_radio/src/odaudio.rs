@@ -22,8 +22,10 @@ use windows::core::HSTRING;
 use windows::Win32::Media::MediaFoundation::*;
 
 pub const OD_STATION: u32 = 0x48548c26;
-/// Vice City True Stories' episodes (from the menu script): the carrier until one of the game's own is played.
-const CARRIER_DEFAULT: u32 = 0x13ee0a98;
+/// The carrier: Vice City True Stories' first episode (episode key; the now-playing native answers its play key).
+/// Test 33: played with it, the station reported 0x13ee0a98, 846 s long.
+const CARRIER_EP: u32 = 0xedbd5cf7;
+const CARRIER_PLAY: u32 = 0x13ee0a98;
 const FN_PLAY: usize = 0x4bf0ed0;
 const PRO_PLAY: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x28];          // push rsi; push rdi; sub rsp, 0x28
 const FN_NOW: usize = 0x4bf3d20;
@@ -33,13 +35,12 @@ const FN_STATION: usize = 0x9c9040;
 const SR: f64 = 48000.0;
 const FRAMES: usize = 256;
 
-/// Our episodes: play key, file, show index, episode index.
-struct Ep { key: u32, path: PathBuf, show: usize, ep: usize }
+/// Our episodes: episode key (what the play native gets), play key (what now-playing answers), file, show, episode.
+struct Ep { key: u32, play: u32, path: PathBuf, show: usize, ep: usize }
 static EPS: OnceLock<Vec<Ep>> = OnceLock::new();
 
-/// Play key of ours that is on (0 = none), and the carrier key standing in for it.
+/// Episode key of ours that is on (0 = none).
 static ACTIVE: AtomicU32 = AtomicU32::new(0);
-static CARRIER: AtomicU32 = AtomicU32::new(CARRIER_DEFAULT);
 static STATION: AtomicUsize = AtomicUsize::new(0);
 /// The decoded file: a leaked Box<Pcm> (old ones are freed a swap later, see `publish`).
 struct Pcm { key: u32, data: Vec<i16> }
@@ -60,6 +61,7 @@ static PATCHES: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
 
 // ---- research: what the menu's station natives get and answer (each distinct call once, after our show is in) ----
 /// (image offset, argument count, gives a result)
+/// Test 33: 0x4bf3df0 = play position, 0x4bf3cc0 = length (both s, f32); 0x4bf40d0 and 0x4bf3ff0 start otherwise (not in).
 const SPIES: [(usize, usize, bool); 7] = [(0x4bf40d0, 2, true), (0x4bf9850, 2, true), (0x4bf3ff0, 3, true), (0x4bf3cc0, 1, true),
     (0x4bf3df0, 1, true), (0x4bf2b70, 1, false), (0x4bf97b0, 2, true)];
 const PRO_SPY: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x28];
@@ -69,7 +71,8 @@ pub static SPY_ON: AtomicBool = AtomicBool::new(false);
 static SPY_LINES: AtomicU32 = AtomicU32::new(0);
 
 unsafe fn spy_note(name: usize, args: usize, argc: usize, ret: Option<u32>, before: &[u32]) {
-    if !SPY_ON.load(Ordering::Relaxed) || SPY_LINES.load(Ordering::Relaxed) >= 300 || args == 0 { return; }
+    // 0x4bf3df0 = the play position (s, f32), asked every frame: not logged
+    if !SPY_ON.load(Ordering::Relaxed) || SPY_LINES.load(Ordering::Relaxed) >= 300 || args == 0 || name == 0x4bf3df0 { return; }
     let mut h: u64 = name as u64 ^ 0xcbf2_9ce4_8422_2325;
     for &a in before { h = (h ^ a as u64).wrapping_mul(0x100_0000_01b3); }
     h = (h ^ ret.unwrap_or(0xdead) as u64).wrapping_mul(0x100_0000_01b3);
@@ -108,15 +111,18 @@ unsafe extern "system" fn play_hook(ctx: usize) {
     if args != 0 && rd(args) == OD_STATION {
         let key = rd(args + 8);
         if STATION.load(Ordering::Relaxed) == 0 { STATION.store(station(), Ordering::Relaxed); }
+        // test 33: the menu plays a show as one call "play now" (4th argument 1) for the picked episode and one
+        // "queue" (0) for each that follows, all with episode keys
+        let now = rd(args + 24) != 0;
         if let Some(e) = find(key) {
-            std::ptr::write_unaligned((args + 8) as *mut u32, CARRIER.load(Ordering::Relaxed));
+            if !now { return; } // ours follow one another by themselves (see `audio`): nothing for the game to queue
+            std::ptr::write_unaligned((args + 8) as *mut u32, CARRIER_EP);
             begin(e.key);
             log(&format!("odaudio: station {:#x} sound id {:#x}", STATION.load(Ordering::Relaxed),
                 { let st = STATION.load(Ordering::Relaxed); if st == 0 { 0 } else { rd(st + crate::inject::ST_SOUND_ID) & 0xffff } }));
-            log(&format!("odaudio: play {} (episode {} of show {}), carrier {:#x}", e.path.display(), e.ep + 1, e.show + 1, CARRIER.load(Ordering::Relaxed)));
-        } else {
-            if ACTIVE.swap(0, Ordering::SeqCst) != 0 { log(&format!("odaudio: the game's episode {key:#x} replaces ours")); }
-            if key != 0 { CARRIER.store(key, Ordering::Relaxed); }
+            log(&format!("odaudio: play {} (episode {} of show {})", e.path.display(), e.ep + 1, e.show + 1));
+        } else if now && ACTIVE.swap(0, Ordering::SeqCst) != 0 {
+            log(&format!("odaudio: the game's episode {key:#x} replaces ours"));
         }
     }
     let f: unsafe extern "system" fn(usize) = std::mem::transmute(ORIG_PLAY.load(Ordering::Relaxed));
@@ -130,8 +136,8 @@ unsafe extern "system" fn now_hook(ctx: usize) {
     let (args, ret) = (rq(ctx), rq(ctx + 8));
     if ret != 0 { spy_note(FN_NOW, args, 1, Some(rd(ret)), &before); }
     let a = ACTIVE.load(Ordering::Relaxed);
-    if a != 0 && args != 0 && ret != 0 && rd(args) == OD_STATION && rd(ret) == CARRIER.load(Ordering::Relaxed) {
-        std::ptr::write_unaligned(ret as *mut u32, a);
+    if a != 0 && args != 0 && ret != 0 && rd(args) == OD_STATION && rd(ret) == CARRIER_PLAY {
+        if let Some(e) = find(a) { std::ptr::write_unaligned(ret as *mut u32, e.play); }
     }
 }
 
@@ -315,8 +321,8 @@ fn resample(src: &[f32], rate: f64) -> Vec<i16> {
 }
 
 /// After odplay has its shows: the hooks, and the decode thread.
-pub fn start(eps: Vec<(u32, PathBuf, usize, usize)>) {
-    if eps.is_empty() || EPS.set(eps.into_iter().map(|(key, path, show, ep)| Ep { key, path, show, ep }).collect()).is_err() { return; }
+pub fn start(eps: Vec<(u32, u32, PathBuf, usize, usize)>) {
+    if eps.is_empty() || EPS.set(eps.into_iter().map(|(key, play, path, show, ep)| Ep { key, play, path, show, ep }).collect()).is_err() { return; }
     let image = crate::image_base();
     unsafe {
         if let Err(e) = crate::inject::hook_only(image) { log(&format!("odaudio: no wave player hook: {e}")); return; }

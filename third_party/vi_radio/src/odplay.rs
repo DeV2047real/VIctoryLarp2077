@@ -264,11 +264,9 @@ pub fn start() {
         for (i, e) in s.episodes.iter().enumerate() { texts += crate::songs::add_text(title_key(&s.tag, i), &e.title) as usize; }
         log(&format!("odplay: show \"{}\" ({:#010x}), {} episodes", s.name, show_key(&s.tag), s.episodes.len()));
     }
-    // test 33 probe: the one text the menu couldn't find in test 32 (while our show was in it): the name label?
-    if crate::songs::add_text(0x74432d3b, &shows[0].name) { log("odplay: probe text 0x74432d3b = the first show's name"); }
     log(&format!("odplay: {texts} texts in"));
     crate::odaudio::start(shows.iter().enumerate().flat_map(|(n, s)| s.episodes.iter().enumerate()
-        .map(move |(i, e)| (play_key(&s.tag, i), e.path.clone(), n, i))).collect());
+        .map(move |(i, e)| (episode_key(&s.tag, i), play_key(&s.tag, i), e.path.clone(), n, i))).collect());
     let _ = std::thread::Builder::new().name("odplay".into()).spawn(move || run(shows));
 }
 
