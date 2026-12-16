@@ -476,7 +476,6 @@ unsafe fn remove_logos() {
     if let Ok(mut logos) = LOGOS.lock() {
         for l in logos.iter() {
             let rec = SWAP_REC[l.slot].swap(0, Ordering::SeqCst);
-            SWAP_GAME[l.slot].store(0, Ordering::SeqCst);
             let game = SWAP_GAME[l.slot].swap(0, Ordering::SeqCst);
             let ours = SWAP_OURS[l.slot].swap(0, Ordering::SeqCst);
             if l.entry != 0 && rec != 0 && l.tex != 0 && rq(l.entry + 0x18) == view_record(l.tex) { wq(l.entry + 0x18, rec); }
