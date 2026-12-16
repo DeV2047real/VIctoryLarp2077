@@ -396,17 +396,8 @@ unsafe fn splice(shows: &[Show], at: usize, tail: &[u8], rpat: &[u8], regs: &[(u
         std::ptr::copy_nonoverlapping(r.as_ptr(), clone as *mut u8, r.len());
         std::ptr::copy_nonoverlapping(code.as_ptr(), entry as *mut u8, code.len());
         install_hook(crate::image_base())?;
-        if let Err(e) = install_native_spy(crate::image_base()) { log(&format!("odsel: no native spy: {e}")); }
-        let keys: Vec<(u32, String)> = shows.iter().flat_map(|s| {
-            let mut v = vec![(show_key(&s.tag), format!("{} show", s.name))];
-            v.extend((0..s.episodes.len()).map(|i| (episode_key(&s.tag, i), format!("{} ep {}", s.name, i + 1))));
-            v }).collect();
-        {
-            let mut f = crate::songs::FOCUS_KEYS.lock().unwrap();
-            f.extend_from_slice(&[0x167d345f, 0xe7c61ca5, 0x8ed8dc4e, 0x4229204a, 0x52f89b7a]);
-            for s in shows { f.push(show_key(&s.tag)); }
-        }
-        start_sel_watch(keys);
+        if let Err(e) = install_native_spy(crate::image_base()) { log(&format!("odplay: no open-position hook: {e}")); }
+        start_sel_watch(shows.iter().map(|s| show_key(&s.tag)).collect());
         TARGETS[1].store(clone, Ordering::SeqCst); TARGETS[0].store(entry, Ordering::SeqCst);
         RAN.store(ran, Ordering::SeqCst);
         log(&format!("odplay: our code at {entry:#x} ({} bytes: {} shows, {} episodes), routine {routine:#x} copied to {clone:#x}, call hook in",
@@ -480,71 +471,68 @@ mod tests {
     }
 }
 
-// ---- test 62 (diagnostic): where does the menu remember the picked show? ----
-// On Demand opens on the show that is playing (test 60), else on a remembered pick that never holds ours (tests 52,
-// 61). Every half second this looks through the menu script's memory (the regions holding its thread and its two
-// data areas) for the show keys (the game's five and ours) and our episode keys, and logs where they appear,
-// disappear or change, so a pick/leave/return shows which value the menu keeps.
+// ---- the pick when ON DEMAND opens ----
+/// The thread that runs the menu's script (seen when it calls our function).
 static MENU_THREAD: AtomicUsize = AtomicUsize::new(0);
+/// logs what the open-position hook did
 static SEL_WATCH: std::sync::Once = std::sync::Once::new();
 
-fn start_sel_watch(ours: Vec<(u32, String)>) {
+fn start_sel_watch(ours: Vec<u32>) {
     SEL_WATCH.call_once(move || { let _ = std::thread::Builder::new().name("vi_od_sel".into()).spawn(move || sel_watch(ours)); });
 }
 
 
 
 
-// test 66 (diagnostic): every native the menu's script calls goes through image+0x3de2250(thread, native id, args,
-// results, count). Test 65's label timeline shows each move of the pick; this logs each new (native, arguments)
-// combination the menu thread calls, with its first result, so the call that saves the pick shows up next to them.
+// The pick when ON DEMAND opens (tests 52-66). The menu opens on the playing show, else on the one picked last.
+// Test 66 found how: every native the menu's script calls goes through image+0x3de2250(thread, native id, args,
+// results, count); on opening it calls native 0xc0000503(carousel, show count, position, 1), positions in carousel
+// order (the game's five, then ours: WayBack was 5 of 6). The position it keeps for "picked last" is never ours, so
+// leaving from WayBack reopened on the show before it. When the label last showed one of our shows and none of the
+// game's episodes is playing, that position becomes our show's.
 const FN_NATIVE: usize = 0x3de2250;
 const PRO_NATIVE: [u8; 6] = [0x41, 0x56, 0x56, 0x57, 0x55, 0x53]; // push r14; push rsi; push rdi; push rbp; push rbx
+const NATIVE_FOCUS: u32 = 0xc000_0503;
 static ORIG_NATIVE: AtomicUsize = AtomicUsize::new(0);
 static NATIVE_PATCH: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
-static NATIVE_EV: Mutex<Vec<(std::time::Instant, u32, [u64; 4], u64)>> = Mutex::new(Vec::new());
-static NATIVE_SEEN: Mutex<Vec<(u32, [u64; 4])>> = Mutex::new(Vec::new());
+/// our shows' keys, in the order the list function adds them
+static OUR_SHOWS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static FOCUS_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 unsafe extern "system" fn native_hook(thread: usize, id: u32, args: usize, res: usize, n: i32) -> u32 {
     let f: unsafe extern "system" fn(usize, u32, usize, usize, i32) -> u32 = std::mem::transmute(ORIG_NATIVE.load(Ordering::Relaxed));
-    if thread != MENU_THREAD.load(Ordering::Relaxed) || args < 0x10000 { return f(thread, id, args, res, n); }
-    let mut a = [0u64; 4];
-    for (i, x) in a.iter_mut().enumerate() { *x = std::ptr::read_unaligned((args + 8 * i) as *const u64); }
-    let r = f(thread, id, args, res, n);
-    let r0 = if res > 0x10000 { std::ptr::read_unaligned(res as *const u64) } else { 0 };
-    if let Ok(mut seen) = NATIVE_SEEN.try_lock() {
-        // at most 40 combinations per native (some take times or positions that change every frame)
-        if !seen.iter().any(|e| e.0 == id && e.1 == a) && seen.len() < 20000 && seen.iter().filter(|e| e.0 == id).count() < 40 {
-            seen.push((id, a));
-            if let Ok(mut ev) = NATIVE_EV.try_lock() { if ev.len() < 20000 { ev.push((std::time::Instant::now(), id, a, r0)); } }
+    if id == NATIVE_FOCUS && args > 0x10000 && thread == MENU_THREAD.load(Ordering::Relaxed) {
+        let count = std::ptr::read_unaligned((args + 8) as *const u32) as usize;
+        let pos = std::ptr::read_unaligned((args + 16) as *const u64);
+        let focus = crate::songs::last_focus();
+        let playing = crate::odaudio::game_episode_playing();
+        let mut msg = format!("opens at position {pos} of {count} (last shown {focus:#010x}, game episode playing {playing})");
+        if let Ok(ours) = OUR_SHOWS.try_lock() {
+            if let Some(i) = ours.iter().position(|&k| k == focus) {
+                if !playing && count >= ours.len() && (pos as usize) < count {
+                    let want = (count - ours.len() + i) as u64;
+                    if want != pos { std::ptr::write_unaligned((args + 16) as *mut u64, want); msg += &format!(" -> {want} (ours)"); }
+                }
+            }
         }
+        if let Ok(mut l) = FOCUS_LOG.try_lock() { if l.len() < 200 { l.push(msg); } }
     }
-    r
+    f(thread, id, args, res, n)
 }
 
 unsafe fn install_native_spy(image: usize) -> Result<(), String> {
     let page = crate::hook::near_page(image).ok_or("no free page near the image")?;
     let mut at = page;
     crate::hook::detour(&mut at, image + FN_NATIVE, &PRO_NATIVE, native_hook as *const () as usize, false, &ORIG_NATIVE, &NATIVE_PATCH)?;
-    log("odsel: native spy in");
+    log("odplay: open-position hook in");
     Ok(())
 }
 
-fn show_name(k: u32) -> &'static str {
-    match k { 0x167d345f => "VCTS", 0xe7c61ca5 => "Safe Trap", 0x8ed8dc4e => "Final Act", 0x4229204a => "Drunk Kings", 0x52f89b7a => "FMM", _ => "WayBack" }
-}
 
-fn sel_watch(_ours: Vec<(u32, String)>) {
-    let t0 = std::time::Instant::now();
-    let mut lines = 0usize;
+fn sel_watch(ours: Vec<u32>) {
+    *OUR_SHOWS.lock().unwrap() = ours;
     loop {
-        std::thread::sleep(Duration::from_millis(200));
-        let mut ev: Vec<(std::time::Instant, String)> = Vec::new();
-        for (t, k) in std::mem::take(&mut *crate::songs::FOCUS_EV.lock().unwrap()) { ev.push((t, format!("label shows {}", show_name(k)))); }
-        for (t, id, a, r) in std::mem::take(&mut *NATIVE_EV.lock().unwrap()) {
-            ev.push((t, format!("native {id:#010x}({:#x}, {:#x}, {:#x}, {:#x}) -> {r:#x}", a[0], a[1], a[2], a[3])));
-        }
-        ev.sort_by_key(|e| e.0);
-        for (t, m) in ev { if lines < 12000 { log(&format!("odsel: {:.2} s: {m}", t.duration_since(t0).as_secs_f32())); lines += 1; } }
+        std::thread::sleep(Duration::from_millis(500));
+        for m in std::mem::take(&mut *FOCUS_LOG.lock().unwrap()) { log(&format!("odplay: on demand {m}")); }
     }
 }

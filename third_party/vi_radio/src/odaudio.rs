@@ -224,7 +224,13 @@ unsafe extern "system" fn now_hook(ctx: usize) {
     if a != 0 && args != 0 && ret != 0 && rd(args) == OD_STATION && rd(ret) == CARRIER_PLAY {
         if let Some(e) = find(a) { std::ptr::write_unaligned(ret as *mut u32, e.play); }
     }
+    if args != 0 && ret != 0 && rd(args) == OD_STATION { OD_NOW.store(rd(ret), Ordering::Relaxed); }
 }
+
+/// What the ON DEMAND station plays, as the menu last asked (0: nothing).
+static OD_NOW: AtomicU32 = AtomicU32::new(0);
+/// One of the game's own episodes is playing (the menu then opens on its show).
+pub fn game_episode_playing() -> bool { OD_NOW.load(Ordering::Relaxed) != 0 && ACTIVE.load(Ordering::Relaxed) == 0 }
 
 /// The ON DEMAND station: from the radio object's list (plain reads), else the game's own lookup.
 unsafe fn station() -> usize {

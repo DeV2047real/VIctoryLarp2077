@@ -83,17 +83,16 @@ unsafe extern "system" fn artist_key_hook(handle: usize) -> u32 {
     let k = f(handle);
     if ours_tuned() { (ARTIST_KEY.load(Ordering::Relaxed) as u32).wrapping_add(gen()) } else { k }
 }
-/// test 64 (diagnostic): show keys (the game's and ours) whose name the carousel label asks for, in order: when the
-/// pick moves. odplay's watcher logs them between the menu object's changes.
+/// Show keys (the game's and ours) whose name the ON DEMAND carousel's label asks for: the pick moving (odplay.rs).
 pub static FOCUS_KEYS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-pub static FOCUS_EV: Mutex<Vec<(std::time::Instant, u32)>> = Mutex::new(Vec::new());
 static LAST_FOCUS: AtomicU32 = AtomicU32::new(0);
+/// The show whose name the ON DEMAND carousel's label showed last: the pick when the menu was left.
+pub fn last_focus() -> u32 { LAST_FOCUS.load(Ordering::Relaxed) }
 
 unsafe extern "system" fn resolve_hook(ctx: usize, key: u32, flag: usize, out: usize) -> usize {
     if key != LAST_FOCUS.load(Ordering::Relaxed) && FOCUS_KEYS.try_lock().is_ok_and(|k| k.contains(&key)) {
         LAST_FOCUS.store(key, Ordering::Relaxed);
-        if let Ok(mut e) = FOCUS_EV.try_lock() { if e.len() < 4000 { e.push((std::time::Instant::now(), key)); } }
-    }
+            }
     let n = EXTRA_N.load(Ordering::Acquire);
     for i in 0..n { if EXTRA_KEY[i].load(Ordering::Relaxed) == key {
         // research: who asks for our texts (each key once): does the show-name label ask for our show's key?
