@@ -65,7 +65,10 @@ static PATCHES: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
 /// Test 33: 0x4bf3df0 = play position, 0x4bf3cc0 = length (both s, f32); 0x4bf40d0 and 0x4bf3ff0 start otherwise (not in).
 const SPIES: [(usize, usize, bool); 7] = [(0x4bf40d0, 2, true), (0x4bf9850, 2, true), (0x4bf3ff0, 3, true), (0x4bf3cc0, 1, true),
     (0x4bf3df0, 1, true), (0x4bf2b70, 1, false), (0x4bf97b0, 2, true)];
-const PRO_SPY: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x28];
+const PRO_SPY: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x28];                  // push rsi; push rdi; sub rsp, 0x28
+const PRO_SPY_40D0: [u8; 7] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x40];        // + push rbx; sub rsp, 0x40
+const PRO_SPY_3FF0: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x38];              // sub rsp, 0x38
+fn spy_prologue(name: usize) -> &'static [u8] { match name { 0x4bf40d0 => &PRO_SPY_40D0, 0x4bf3ff0 => &PRO_SPY_3FF0, _ => &PRO_SPY } }
 static ORIG_SPY: [AtomicUsize; 7] = [const { AtomicUsize::new(0) }; 7];
 static SEEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 pub static SPY_ON: AtomicBool = AtomicBool::new(false);
@@ -98,11 +101,21 @@ unsafe extern "system" fn spy<const I: usize>(ctx: usize) {
         if name == FN_SEEK {
             if let Some(len) = length_s() {
                 let to = f32::from_bits(rd(args + 8));
+                if SEEK_LOGS.fetch_add(1, Ordering::Relaxed) < 60 {
+                    log(&format!("odaudio: seek to {to:.2} s (we were at {:.2} s of {len:.1})", position_s()));
+                }
                 if to.is_finite() { seek(to as f64, len); }
                 let ret = rq(ctx + 8);
                 if ret != 0 { std::ptr::write_unaligned(ret as *mut u64, 1); }
                 return; // the carrier stays where it is
             }
+        }
+        if name == 0x4bf40d0 || name == 0x4bf3ff0 || name == 0x4bf9850 || name == 0x4bf2b70 {
+            let before = args_of(ctx, argc);
+            f(ctx);
+            let ret = if has_ret && rq(ctx + 8) != 0 { Some(rd(rq(ctx + 8))) } else { None };
+            spy_note(name, args, argc, ret, &before); // each distinct call once
+            return;
         }
         f(ctx);
         let ret = rq(ctx + 8);
@@ -130,6 +143,7 @@ const FN_SEEK: usize = 0x4bf97b0;
 const CARRIER_REWIND_AT: f32 = 600.0;
 const SEEK_SPY: usize = 6;
 pub static REWINDS: AtomicU64 = AtomicU64::new(0);
+static SEEK_LOGS: AtomicU32 = AtomicU32::new(0);
 unsafe fn rewind_carrier() {
     let orig = ORIG_SPY[SEEK_SPY].load(Ordering::Relaxed);
     if orig == 0 || SPIES[SEEK_SPY].0 != FN_SEEK { return; }
@@ -396,7 +410,7 @@ pub fn start(eps: Vec<(u32, u32, PathBuf, usize, usize)>) {
         let fns: [usize; 7] = [spy::<0> as *const () as usize, spy::<1> as *const () as usize, spy::<2> as *const () as usize,
             spy::<3> as *const () as usize, spy::<4> as *const () as usize, spy::<5> as *const () as usize, spy::<6> as *const () as usize];
         for (i, &(name, _, _)) in SPIES.iter().enumerate() {
-            if let Err(e) = crate::hook::detour(&mut at, image + name, &PRO_SPY, fns[i], false, &ORIG_SPY[i], &PATCHES) { log(&format!("odspy: {e}")); }
+            if let Err(e) = crate::hook::detour(&mut at, image + name, spy_prologue(name), fns[i], false, &ORIG_SPY[i], &PATCHES) { log(&format!("odspy: {e}")); }
         }
     }
     std::thread::spawn(worker);

@@ -282,10 +282,10 @@ fn run(shows: Vec<Show>) {
         let ours = [tail.as_ptr() as usize, rpat.as_ptr() as usize, skipped.as_ptr() as usize];
         let all: Vec<(usize, usize)> = regions().into_iter().filter(|&(b, n)| !ours.iter().any(|&p| p >= b && p < b + n)).collect();
         // the script's code was in the title's memory at 0x28_1000_0000 / 0x29_1000_0000: that range every few
-        // seconds, everything every 10th pass; once spliced, that block (a reloaded script) and everything rarely
+        // seconds (the first pass too: test 35 spent 7.5 s on a first pass over everything), everything every 10th pass; once spliced, that block (a reloaded script) and everything rarely
         let regs: Vec<(usize, usize)> = match home {
             Some(h) if tries % 10 != 0 => all.iter().copied().filter(|&r| r == h).collect(),
-            None if tries % 10 != 1 => all.iter().copied().filter(|&(b, _)| (0x10_0000_0000..0x80_0000_0000).contains(&b)).collect(),
+            None if tries % 10 != 0 => all.iter().copied().filter(|&(b, _)| (0x10_0000_0000..0x80_0000_0000).contains(&b)).collect(),
             _ => all,
         };
         let t0 = std::time::Instant::now();
