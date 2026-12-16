@@ -429,6 +429,57 @@ static PINNED: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SW
 static UNLOADING: AtomicUsize = AtomicUsize::new(0);
 static SWAPS_LOGGED: AtomicUsize = AtomicUsize::new(0);
 
+// test 61: tests 59/60 kept our texture in the slot and put back what the game's stream-in wrote into it. That left
+// the game's streamed memory with nothing to free it (a leak per visit), and on leaving the game freed our buffer as if
+// it were its own memory (risky over a long session). Now the game's own texture stays in the slot and keeps all of
+// its memory; we only rewrite its 32-byte descriptor record (what the GPU reads: address, size, format, layout) with
+// ours, within a millisecond of each stream-in. The game frees exactly what it made.
+static GAME_REC: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
+static GAME_REC_BYTES: Mutex<[[usize; 4]; MAX_SWAPS]> = Mutex::new([[0; 4]; MAX_SWAPS]);
+static REC_LOGGED: AtomicUsize = AtomicUsize::new(0);
+
+unsafe fn guard_records() {
+    if UNLOADING.load(Ordering::SeqCst) != 0 { return; }
+    let Ok(snaps) = SNAPS.try_lock() else { return };
+    let image = crate::image_base();
+    let slots = rq(image + G_SLOTS);
+    if slots == 0 { return; }
+    let lookup: unsafe extern "system" fn(u64) -> usize = std::mem::transmute(image + probe::FN_LOOKUP);
+    for i in 0..MAX_SWAPS {
+        let t = EARLY_TEX[i].load(Ordering::SeqCst);
+        if t == 0 { continue; }
+        let Some(sn) = snaps.iter().find(|x| x.tex == t) else { continue };
+        let v = lookup(EARLY_KEY[i].load(Ordering::SeqCst) as u64);
+        if v == 0 { continue; }
+        let idx = rq(v) >> 48;
+        if idx == 0 { continue; }
+        let e = slots + 16 * idx;
+        let cur = rq(e);
+        if cur == 0 || ours(cur) { continue; }
+        // not streamed in yet: the game shows its empty tile, as for its own shows
+        if rq(cur + 0x18) == 0 { continue; }
+        let rec = view_record(cur);
+        if rec == 0 { continue; }
+        let mut now = [0usize; 4];
+        for (k, x) in now.iter_mut().enumerate() { *x = rq(rec + 8 * k); }
+        if now == sn.rec_bytes { continue; }
+        if UNLOADING.load(Ordering::SeqCst) != 0 { return; }
+        // the game's bytes, to give back on unload of the mod
+        GAME_REC[i].store(rec, Ordering::SeqCst);
+        if let Ok(mut g) = GAME_REC_BYTES.lock() { g[i] = now; }
+        for k in 0..4 { wq(rec + 8 * k, sn.rec_bytes[k]); }
+        if PINNED[i].load(Ordering::SeqCst) != idx {
+            (*((e + 8) as *const std::sync::atomic::AtomicU16)).fetch_add(1, Ordering::SeqCst);
+            PINNED[i].store(idx, Ordering::SeqCst);
+        }
+        if REC_LOGGED.fetch_add(1, Ordering::Relaxed) < 30 {
+            log(&format!("icon: show logo {:#x}: slot {idx} game texture {cur:#x} record {rec:#x}: game's descriptor -> ours (unloads so far {})",
+                EARLY_KEY[i].load(Ordering::SeqCst), logo_unloads()));
+        }
+    }
+}
+
+#[allow(dead_code)]
 unsafe fn guard_swaps() {
     if UNLOADING.load(Ordering::SeqCst) != 0 { return; }
     let image = crate::image_base();
@@ -491,10 +542,11 @@ unsafe fn snap_logo(t: usize, slot: usize) {
     GUARD.call_once(|| { let _ = std::thread::Builder::new().name("vi_logo_guard".into()).spawn(|| loop {
         std::thread::sleep(Duration::from_millis(1));
         if !GUARD_ON.load(Ordering::SeqCst) { continue; }
-        unsafe { guard_swaps(); guard_logos(); }
+        unsafe { guard_records(); }
     }); });
 }
 
+#[allow(dead_code)]
 unsafe fn guard_logos() {
     let Ok(snaps) = SNAPS.try_lock() else { return };
     let slots = rq(crate::image_base() + G_SLOTS);
@@ -573,6 +625,16 @@ unsafe fn remove_logos() {
     GUARD_ON.store(false, Ordering::SeqCst);
     for i in 0..MAX_SWAPS { EARLY_TEX[i].store(0, Ordering::SeqCst); }
     std::thread::sleep(Duration::from_millis(5));
+    if let Ok(g) = GAME_REC_BYTES.lock() {
+        let snaps = SNAPS.lock();
+        for i in 0..MAX_SWAPS {
+            let rec = GAME_REC[i].swap(0, Ordering::SeqCst);
+            if rec == 0 { continue; }
+            // only if it still holds ours (a stream-in since may have written the game's own again)
+            let ours_bytes = snaps.as_ref().ok().and_then(|s| s.iter().find(|x| x.rec != 0 && (0..4).all(|k| rq(rec + 8 * k) == x.rec_bytes[k])).map(|_| ()));
+            if ours_bytes.is_some() { for k in 0..4 { wq(rec + 8 * k, g[i][k]); } }
+        }
+    }
     if let Ok(mut s) = SNAPS.lock() { s.clear(); }
     if let Ok(mut logos) = LOGOS.lock() {
         for l in logos.iter_mut() {

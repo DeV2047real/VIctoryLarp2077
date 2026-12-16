@@ -186,6 +186,8 @@ pub fn image_base() -> usize { IMAGE.load(Ordering::SeqCst) }
 unsafe fn wait_ready(image: usize) -> Option<usize> {
     let t0 = std::time::Instant::now();
     let mut last = String::new();
+    // when everything but the station text was first there
+    let mut rest_since: Option<std::time::Instant> = None;
     loop {
         let r = game::radio_object(image);
         let missing: Vec<&str> = if r == 0 { vec!["radio object"] } else {
@@ -193,10 +195,12 @@ unsafe fn wait_ready(image: usize) -> Option<usize> {
              ("station texts", setup::text_known()), ("icon slots", icon::ready(image))]
                 .iter().filter(|p| !p.1).map(|p| p.0).collect()
         };
-        // the text entry may sit elsewhere on some launch: then set_name scans for it, so don't wait for it forever
-        let only_text = missing == ["station texts"] && t0.elapsed().as_secs() >= 120;
+        // the text entry is no longer at the known address on this game build (every recent launch waited the
+        // full 2 min, then set_name's scan found it at once): go on 15 s after everything else is there
+        if missing == ["station texts"] { rest_since.get_or_insert_with(std::time::Instant::now); } else { rest_since = None; }
+        let only_text = rest_since.is_some_and(|t| t.elapsed().as_secs() >= 15);
         if missing.is_empty() || only_text {
-            if only_text { log("ready: station text not at the known address after 2 min; going on (set_name scans)"); }
+            if only_text { log("ready: station text not at the known address; going on (set_name scans)"); }
             let waited = t0.elapsed().as_secs();
             if waited >= 2 {
                 log(&format!("ready after {waited} s; settling 5 s"));
