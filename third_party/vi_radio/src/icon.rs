@@ -321,21 +321,28 @@ static LOGOS: Mutex<Vec<Logo>> = Mutex::new(Vec::new());
 const FN_UNLOAD: usize = 0x516b5d0;
 const PRO_UNLOAD: [u8; 5] = [0x41, 0x57, 0x41, 0x56, 0x56]; // push r15; push r14; push rsi
 const MAX_SWAPS: usize = 16;
-/// (our texture, the game's it replaced) per logo; the detour reads them without a lock
-static SWAP_OURS: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
+/// the game's texture whose view shows our logo, per logo; the detour reads them without a lock
 static SWAP_GAME: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
 static ORIG_UNLOAD: AtomicUsize = AtomicUsize::new(0);
 static UNLOADS: AtomicUsize = AtomicUsize::new(0);
 static UNLOAD_PATCH: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
+
+/// Test 52: the carousel keeps the game's texture once its picture has loaded, so a slot swap is not seen. Instead the
+/// game texture's view points at our texture's descriptor record (as covers do on the wheel); before the game unloads
+/// that texture its view gets its own record back, so the game releases its own.
+static SWAP_REC: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
 
 unsafe extern "system" fn unload_hook(value: usize, holder: usize) -> usize {
     if holder != 0 {
         let t = rq(holder);
         if t != 0 {
             for i in 0..MAX_SWAPS {
-                if SWAP_OURS[i].load(Ordering::SeqCst) == t {
-                    let g = SWAP_GAME[i].swap(0, Ordering::SeqCst);
-                    if g != 0 { wq(holder, g); UNLOADS.fetch_add(1, Ordering::Relaxed); }
+                if SWAP_GAME[i].load(Ordering::SeqCst) == t {
+                    let rec = SWAP_REC[i].swap(0, Ordering::SeqCst);
+                    SWAP_GAME[i].store(0, Ordering::SeqCst);
+                    let v = rq(t + 0x28);
+                    if v != 0 && rec != 0 { wq(v + 0x18, rec); }
+                    UNLOADS.fetch_add(1, Ordering::Relaxed);
                     break;
                 }
             }
@@ -386,25 +393,27 @@ unsafe fn keep_logos(image: usize) {
         let e = slots + 16 * idx;
         let cur = rq(e);
         if cur == 0 || ours(cur) { continue; }
-        // test 51: the game puts an empty texture in the slot first (no memory at +0x18) and streams the picture into
-        // whatever texture the slot holds, which overwrote ours. Swap only once its picture is in, and has been for
-        // a few ticks.
+        // test 51: the slot first holds an empty texture the picture streams into; wait until it is in and settled
         if rq(cur + 0x18) == 0 { l.seen = 0; continue; }
         if l.seen != cur { l.seen = cur; l.ticks = 0; continue; }
-        l.ticks += 1;
-        if l.ticks < 3 { continue; }
+        if l.ticks < 3 { l.ticks += 1; continue; }
+        let view = rq(cur + 0x28);
+        if view == 0 { continue; }
         if l.tex == 0 {
             tls_ready(image);
             let t = create_over(image, l.buf);
             if t == 0 || view_record(t) == 0 { log(&format!("icon: show logo {:#x}: texture not made", l.key)); continue; }
             l.tex = t;
         }
-        // the game's texture first: the detour must find it the moment ours is in the slot
+        let ours_rec = view_record(l.tex);
+        let rec = rq(view + 0x18);
+        if rec == ours_rec || rec == 0 { continue; }
+        // the game's record first: the unload detour must find it the moment the view is ours
+        SWAP_REC[l.slot].store(rec, Ordering::SeqCst);
         SWAP_GAME[l.slot].store(cur, Ordering::SeqCst);
-        SWAP_OURS[l.slot].store(l.tex, Ordering::SeqCst);
-        l.entry = e;
-        wq(e, l.tex);
-        log(&format!("icon: show logo {:#x}: slot entry {e:#x} texture {cur:#x} -> ours {:#x} (unloads so far {})", l.key, l.tex, logo_unloads()));
+        l.entry = view;
+        wq(view + 0x18, ours_rec);
+        log(&format!("icon: show logo {:#x}: texture {cur:#x} view {view:#x}: record {rec:#x} -> ours {ours_rec:#x} (unloads so far {})", l.key, logo_unloads()));
     }
 }
 
@@ -440,8 +449,9 @@ pub unsafe fn art_keys_of_type(image: usize, ty: u64) -> Vec<(u64, usize)> {
 unsafe fn remove_logos() {
     if let Ok(mut logos) = LOGOS.lock() {
         for l in logos.iter() {
-            let g = SWAP_GAME[l.slot].swap(0, Ordering::SeqCst);
-            if l.entry != 0 && g != 0 && rq(l.entry) == l.tex { wq(l.entry, g); }
+            let rec = SWAP_REC[l.slot].swap(0, Ordering::SeqCst);
+            SWAP_GAME[l.slot].store(0, Ordering::SeqCst);
+            if l.entry != 0 && rec != 0 && l.tex != 0 && rq(l.entry + 0x18) == view_record(l.tex) { wq(l.entry + 0x18, rec); }
         }
         logos.clear();
     }
