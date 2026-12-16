@@ -267,6 +267,39 @@ fn contains_u32(at: usize, len: usize, v: u32) -> Option<usize> {
     b.chunks_exact(4).position(|c| u32::from_le_bytes(c.try_into().unwrap()) == v).map(|i| 4 * i)
 }
 
+fn unlock_enabled() -> bool {
+    let toml = std::fs::read_to_string(crate::our_dir().join("vi_radio.toml")).unwrap_or_default();
+    crate::link::toml_bool(&toml, "od_unlock").unwrap_or(false)
+}
+
+/// Fourteenth log: the ON DEMAND episodes are 0x50-byte records {u32 number, type 0x11, flag, 0x80, aa aa, .., u32 parent
+/// (+0xc)}, numbered in a row under one parent; the 7 the menu shows have flag 0, the 14 others flag 1. `od_unlock = true`
+/// sets every flag-1 record of that run to 0 (in memory; restarting the game undoes it): do more episodes show up?
+fn unlock_locked(dk: usize) {
+    let is_rec = |r: usize, parent: u32| {
+        let mut b = [0u8; 16];
+        read(r, &mut b) && b[4] == 0x11 && b[6] == 0x80 && b[7] == 0xaa && b[8] == 0xaa
+            && u32::from_le_bytes(b[12..16].try_into().unwrap()) == parent
+    };
+    let Some(parent) = rd32(dk + 0xc) else { return };
+    if !is_rec(dk, parent) { log(&format!("odunlock: {dk:#x} is not an episode record; nothing changed:{}", hex_around(dk, 0x10, 0x30))); return; }
+    let mut first = dk;
+    while is_rec(first - 0x50, parent) { first -= 0x50; }
+    let mut r = first;
+    let mut changed = 0;
+    while is_rec(r, parent) {
+        let flag = r + 5;
+        let mut b = [0u8; 1];
+        if read(flag, &mut b) && b[0] == 1 {
+            unsafe { core::ptr::write_volatile(flag as *mut u8, 0) };
+            changed += 1;
+            log(&format!("odunlock: record {:#x} (number {:#x}) flag 1 -> 0", r, rd32(r).unwrap_or(0)));
+        }
+        r += 0x50;
+    }
+    log(&format!("odunlock: {} records under parent {parent:#x} from {first:#x}; {changed} unlocked", (r - first) / 0x50));
+}
+
 pub fn catalog() {
     if !catalog_enabled() { return; }
     std::thread::sleep(std::time::Duration::from_secs(60));
@@ -329,6 +362,7 @@ pub fn catalog() {
             // everything from just before the first episode to past the last: the shows' objects may sit between
             let (lo, hi) = (offs.iter().flatten().min().copied().unwrap_or(0) as usize, offs.iter().flatten().max().copied().unwrap_or(0) as usize);
             log(&format!("odcat2: data +{lo:#x}..+{:#x}:{}", hi + 0x80, hex_around(base + lo, 0x100, hi - lo + 0x180)));
+            if unlock_enabled() { unlock_locked(base + offs[6].unwrap_or(0) as usize + 0x10); }
             for (e, off) in EPISODES.iter().zip(&offs) {
                 let Some(off) = off else { continue };
                 let o = base + *off as usize;
