@@ -490,10 +490,8 @@ fn watch_shows(base: usize, first_record: usize) {
         unsafe { crate::watch::vi_watch_set(&v); }
     }
     log("odwatch: watching for 8 minutes: open ON DEMAND, look at the shows and their episodes, play one");
-    let mut dumped = false;
     for m in 1..=16 {
         std::thread::sleep(std::time::Duration::from_secs(30));
-        if !dumped { dumped = dump_script(); }
         let n = crate::watch::reapply();
         if m % 2 == 0 { log(&format!("odwatch: {} min ({n} threads)", m / 2)); unsafe { crate::watch::vi_watch_dump(std::ptr::null()); } }
     }
@@ -602,8 +600,10 @@ fn watch_lists() {
         log(&format!("odwatch2: B from its start:{}", hex_around(b - 0x188, 0x80, 0x280)));
     }
     log("odwatch2: watching for 8 minutes: open ON DEMAND now, step through the shows, open View Episodes, play one");
+    let mut dumped = false;
     for m in 1..=16 {
         std::thread::sleep(std::time::Duration::from_secs(30));
+        if !dumped { dumped = dump_script(); }
         let n = crate::watch::reapply();
         if m % 2 == 0 { log(&format!("odwatch2: {} min ({n} threads)", m / 2)); unsafe { crate::watch::vi_watch_dump(std::ptr::null()); } }
     }
