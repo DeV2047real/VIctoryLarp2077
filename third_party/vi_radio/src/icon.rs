@@ -311,7 +311,7 @@ pub unsafe extern "system" fn vi_icon_install(_: *const u64) -> u32 {
 
 // ---- ON DEMAND show logos (odplay.rs): the same swap for donor icon keys our shows carry ----
 
-struct Logo { key: u64, buf: usize, tex: usize, entry: usize, slot: usize, seen: usize, ticks: u32, pinned: usize }
+struct Logo { key: u64, buf: usize, tex: usize, entry: usize, slot: usize, seen: usize, ticks: u32, pinned: usize, last: [usize; 9] }
 static LOGOS: Mutex<Vec<Logo>> = Mutex::new(Vec::new());
 
 // The game unloads a picture with image+0x516b5d0(registry value*, slot entry*): it takes the slot's texture, frees
@@ -386,7 +386,7 @@ pub fn add_logo(key: u64, px: &[u8]) -> bool {
     if buf == 0 { return false; }
     unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), buf as *mut u8, PIXELS); }
     let slot = logos.len();
-    logos.push(Logo { key, buf, tex: 0, entry: 0, slot, seen: 0, ticks: 0, pinned: 0 });
+    logos.push(Logo { key, buf, tex: 0, entry: 0, slot, seen: 0, ticks: 0, pinned: 0, last: [0; 9] });
     true
 }
 
@@ -402,6 +402,7 @@ unsafe fn keep_logos(image: usize) {
         if idx == 0 { continue; }
         let e = slots + 16 * idx;
         let cur = rq(e);
+        watch_logo(image, l, idx, e);
         if cur == 0 || ours(cur) { continue; }
         // test 51: the slot first holds an empty texture the picture streams into; wait until it is in and settled
         if rq(cur + 0x18) == 0 { l.seen = 0; continue; }
@@ -438,9 +439,30 @@ unsafe fn keep_logos(image: usize) {
         // Bluetooth's icon. The picture is held, so the game does not unload it; if it does, the detour swaps back.
         SWAP_OURS[l.slot].store(t, Ordering::SeqCst);
         wq(e, t);
+        crate::probe::dump(image, cur, 0x80, "icon: logo game texture");
+        crate::probe::dump(image, t, 0x80, "icon: logo our texture");
         LENDS.fetch_add(1, Ordering::Relaxed);
         if LENDS.load(Ordering::Relaxed) <= 40 { log(&format!("icon: show logo {:#x}: texture {cur:#x} view {view:#x}: record {rec:#x} -> ours {ours_rec:#x} (unloads so far {})", l.key, logo_unloads())); }
     }
+}
+
+static WATCHES: AtomicUsize = AtomicUsize::new(0);
+
+/// test 57 (diagnostic): every change in what the game holds for a logo's picture, to see what later On Demand visits
+/// use: registry value, slot texture, slot count/level, each texture's memory and view record, the game view's record.
+unsafe fn watch_logo(image: usize, l: &mut Logo, idx: usize, e: usize) {
+    let lookup: unsafe extern "system" fn(u64) -> usize = std::mem::transmute(image + probe::FN_LOOKUP);
+    let v = lookup(l.key);
+    let cur = rq(e);
+    let game = SWAP_GAME[l.slot].load(Ordering::SeqCst);
+    let now = [if v == 0 { 0 } else { rq(v) }, idx, cur, (rd(e + 8) & 0xffff) as usize, rb(e + 0xc) as usize,
+               if game != 0 { rq(game + 0x18) } else { 0 }, view_record(game), view_record(l.tex),
+               if cur != 0 && probe::readable(cur, 0x80) { rq(cur + 0x18) } else { 0 }];
+    if now == l.last { return; }
+    l.last = now;
+    if WATCHES.fetch_add(1, Ordering::Relaxed) >= 300 { return; }
+    log(&format!("icon: watch {:#x}: value {:#x} slot {} tex {:#x}{} count {:#x} level {} | game tex mem {:#x} rec {:#x} | ours rec {:#x} | slot tex mem {:#x}",
+        l.key, now[0], now[1], now[2], if ours(cur) { " (ours)" } else { "" }, now[3], now[4], now[5], now[6], now[7], now[8]));
 }
 
 // The art registry's tables (image+0x4f66960's second search): a u32 count at G_ART_TABLES - 8, then pointers to
