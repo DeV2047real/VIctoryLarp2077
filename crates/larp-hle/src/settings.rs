@@ -1868,9 +1868,14 @@ mod tests {
             return;
         }
 
-        let path = std::env::temp_dir().join(format!("larp-perf-alerts-{}.ini", std::process::id()));
+        // [nvfix] A folder of its own, the menu in its classic style (the style file lies beside
+        // the settings file): this build's menu keeps its own look, not VODKA's four tabs.
+        let dir = std::env::temp_dir().join(format!("larp-perf-alerts-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.ini");
         let text = "[picture]\nperf_alerts = always\n; keep\n";
         fs::write(&path, text).unwrap();
+        fs::write(menu_path(&path), "style = classic\n").unwrap();
         load(path.clone());
         assert_eq!(advisor::mode(), Mode::Always);
         let press = |action| {
@@ -1878,8 +1883,9 @@ mod tests {
             input(0, false);
         };
         press(TOGGLE);
-        press(NEXT_PAGE);
-        press(UP); // Wrap to the performance alerts row at the bottom of HDR & FX.
+        for _ in 0..display_row("perf_alerts") {
+            press(DOWN);
+        }
         // F10 offers default, auto, always, off; each applies at once.
         for (label, mode) in [("off", Mode::Off), ("default", Mode::Auto), ("auto", Mode::Auto), ("always", Mode::Always)] {
             press(CONFIRM);
@@ -1897,7 +1903,17 @@ mod tests {
         fs::write(&path, "[picture]\n").unwrap();
         load(path.clone());
         assert_eq!(advisor::mode(), Mode::Auto);
-        fs::remove_file(path).unwrap();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// [nvfix] How many rows down the classic menu's first tab (Display) shows option `key`:
+    /// its rows are the settings table's, in order.
+    fn display_row(key: &str) -> usize {
+        SETTINGS
+            .iter()
+            .filter(|d| d.page == larp_game::settings::Page::Picture && menu::tab_of(d) == 0)
+            .position(|d| d.key == key)
+            .unwrap()
     }
 
     #[test]
@@ -1939,9 +1955,9 @@ mod tests {
             input(0, false);
         };
         press(TOGGLE);
-        press(NEXT_PAGE);
-        press(UP);
-        press(UP); // Performance overlay size sits just above alerts on HDR & FX.
+        for _ in 0..display_row("panel_scale") {
+            press(DOWN);
+        }
         if case == "50" {
             // An invalid override leaves the saved choice editable.
             assert_eq!(panel_scale(), 75);
