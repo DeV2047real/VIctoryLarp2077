@@ -211,6 +211,12 @@ unsafe fn art(image: usize) {
 /// streamed the icon in, again if the game reloads it or gives it another slot; forget the slot if it is released.
 pub unsafe fn keep(image: usize) {
     keep_logos(image);
+    if ICON_LOST.swap(false, Ordering::SeqCst) {
+        // the game unloaded our texture with no texture of its own to give back: it freed ours and our pixels
+        ICON_BUF.store(0, Ordering::SeqCst); ICON_TEX.store(0, Ordering::SeqCst); TEX.store(0, Ordering::SeqCst);
+        SLOT_ENTRY.store(0, Ordering::SeqCst);
+        log("icon: the game unloaded the wheel icon's texture with none of its own to give back; the icon stays off this run");
+    }
     if ICON_BUF.load(Ordering::SeqCst) == 0 { return; }
     tls_ready(image);
     if ICON_TEX.load(Ordering::SeqCst) == 0 {
@@ -237,11 +243,21 @@ pub unsafe fn keep(image: usize) {
     if retarget_view(rq(t + 0x28), record) {
         log(&format!("icon: live view -> descriptor {record:#x} (content {content:#x})"));
     }
+    // [VIctoryLarp2077] The game frees the texture in a picture's slot when it unloads the picture (loading a save
+    // does): the unload hook gives it its own back first. Without the hook ours is not put in a slot at all.
+    if !unload_hooked() { return; }
+    // The game's lookup runs outside the lock (the game may hold its own locks while it unloads); an unload that
+    // starts or ends in between changes the count, and this pass is dropped.
+    let unloads = UNLOAD_GEN.load(Ordering::SeqCst);
+    let found = vault_entry(image);
+    let _swap = SWAP_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if UNLOADING.load(Ordering::SeqCst) != 0 || UNLOAD_GEN.load(Ordering::SeqCst) != unloads { return; }
     let e = SLOT_ENTRY.load(Ordering::SeqCst);
-    match vault_entry(image) {
+    match found {
         Some(ne) => {
             let cur = rq(ne);
-            if ne != e || cur != t {
+            // an empty slot is the game's to fill: nothing of its own to keep for the unload
+            if cur != 0 && (ne != e || cur != t) {
                 // the game's own texture (put back on unload); not one of ours (the icon or an earlier cover)
                 if cur != t && !ours(cur) { OLD_TEX.store(cur, Ordering::SeqCst); }
                 SLOT_ENTRY.store(ne, Ordering::SeqCst);
@@ -250,7 +266,14 @@ pub unsafe fn keep(image: usize) {
                 log(&format!("icon: slot entry {ne:#x}: texture {cur:#x} -> ours {t:#x}{why}"));
             }
         }
-        None => if e != 0 { SLOT_ENTRY.store(0, Ordering::SeqCst); log("icon: The Vault's slot was released; waiting for it again"); }
+        None => {
+            let given = ICON_GIVEN_BACK.swap(0, Ordering::Relaxed);
+            if e != 0 || given != 0 {
+                SLOT_ENTRY.store(0, Ordering::SeqCst);
+                log(&format!("icon: The Vault's slot was released{}; waiting for it again",
+                    if given != 0 { " (the game got its own texture back; ours is kept)" } else { "" }));
+            }
+        }
     }
 }
 
@@ -327,6 +350,31 @@ static SWAP_GAME: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX
 static ORIG_UNLOAD: AtomicUsize = AtomicUsize::new(0);
 static UNLOADS: AtomicUsize = AtomicUsize::new(0);
 static UNLOAD_PATCH: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
+/// [VIctoryLarp2077] keep()'s slot swap and the unload hook's give-back, one at a time (keep never puts our icon in a
+/// slot the game is unloading).
+static SWAP_LOCK: Mutex<()> = Mutex::new(());
+/// [VIctoryLarp2077] The game unloaded our wheel texture with no texture of its own to give back (it freed ours).
+static ICON_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// [VIctoryLarp2077] Times the game unloaded The Vault's picture with our icon in its slot and got its own back.
+static ICON_GIVEN_BACK: AtomicUsize = AtomicUsize::new(0);
+/// [VIctoryLarp2077] Unloads begun and ended (each counts twice): keep() drops a pass an unload overlapped.
+static UNLOAD_GEN: AtomicUsize = AtomicUsize::new(0);
+
+/// The unload detour, once (for the show logos and for the wheel icon). False: it could not go in.
+unsafe fn unload_hooked() -> bool {
+    static INSTALL: Mutex<bool> = Mutex::new(false);
+    let mut tried = INSTALL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if ORIG_UNLOAD.load(Ordering::SeqCst) != 0 { return true; }
+    if *tried { return false; }
+    *tried = true;
+    let image = crate::image_base();
+    let Some(page) = crate::hook::near_page(image) else { log("icon: no free page near the image"); return false };
+    let mut at = page;
+    if let Err(e) = crate::hook::detour(&mut at, image + FN_UNLOAD, &PRO_UNLOAD, unload_hook as *const () as usize, false, &ORIG_UNLOAD, &UNLOAD_PATCH) {
+        log(&format!("icon: no unload detour: {e}")); ORIG_UNLOAD.store(0, Ordering::SeqCst); return false;
+    }
+    true
+}
 
 /// Test 52: the carousel keeps the game's texture once its picture has loaded, so a slot swap is not seen. Instead the
 /// game texture's view points at our texture's descriptor record (as covers do on the wheel); before the game unloads
@@ -337,6 +385,20 @@ static SWAP_REC: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_
 static SWAP_OURS: [AtomicUsize; MAX_SWAPS] = [const { AtomicUsize::new(0) }; MAX_SWAPS];
 
 unsafe extern "system" fn unload_hook(value: usize, holder: usize) -> usize {
+    // [VIctoryLarp2077] counted from the start, under keep()'s lock: keep() puts nothing back in a slot from here on
+    {
+        let _swap = SWAP_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        UNLOADING.fetch_add(1, Ordering::SeqCst);
+        UNLOAD_GEN.fetch_add(1, Ordering::SeqCst);
+        let icon = ICON_TEX.load(Ordering::SeqCst);
+        if holder != 0 && icon != 0 && rq(holder) == icon {
+            // The Vault's picture unloads with our wheel icon in its slot (a save loading): the game frees what is
+            // in the slot, so it gets its own texture back and ours stays whole for the next time the wheel loads.
+            let game = OLD_TEX.load(Ordering::SeqCst);
+            if game != 0 { wq(holder, game); ICON_GIVEN_BACK.fetch_add(1, Ordering::Relaxed); } else { ICON_LOST.store(true, Ordering::SeqCst); }
+            SLOT_ENTRY.store(0, Ordering::SeqCst);
+        }
+    }
     if holder != 0 {
         let t = rq(holder);
         if t != 0 {
@@ -358,8 +420,8 @@ unsafe extern "system" fn unload_hook(value: usize, holder: usize) -> usize {
         }
     }
     let f: unsafe extern "system" fn(usize, usize) -> usize = std::mem::transmute(ORIG_UNLOAD.load(Ordering::SeqCst));
-    UNLOADING.fetch_add(1, Ordering::SeqCst);
     let r = f(value, holder);
+    UNLOAD_GEN.fetch_add(1, Ordering::SeqCst);
     UNLOADING.fetch_sub(1, Ordering::SeqCst);
     r
 }
@@ -374,16 +436,7 @@ pub fn add_logo(key: u64, px: &[u8]) -> bool {
     if px.len() != PIXELS { return false; }
     let mut logos = LOGOS.lock().unwrap();
     if logos.len() >= MAX_SWAPS { return false; }
-    unsafe {
-        if ORIG_UNLOAD.load(Ordering::SeqCst) == 0 {
-            let image = crate::image_base();
-            let Some(page) = crate::hook::near_page(image) else { log("icon: no free page near the image"); return false };
-            let mut at = page;
-            if let Err(e) = crate::hook::detour(&mut at, image + FN_UNLOAD, &PRO_UNLOAD, unload_hook as *const () as usize, false, &ORIG_UNLOAD, &UNLOAD_PATCH) {
-                log(&format!("icon: no unload detour: {e}")); ORIG_UNLOAD.store(0, Ordering::SeqCst); return false;
-            }
-        }
-    }
+    if !unsafe { unload_hooked() } { return false; }
     let buf = unsafe { VirtualAlloc(std::ptr::null(), 0x40000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as usize;
     if buf == 0 { return false; }
     unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), buf as *mut u8, PIXELS); }
