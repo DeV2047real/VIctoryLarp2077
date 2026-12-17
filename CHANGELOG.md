@@ -6,6 +6,9 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **An older save no longer stops the game while it loads.** Loading one, the game set a texture's smallest level
+  before the texture's view was made, and read through the missing view (in its own code, or in the runner's view
+  rewrite it passes on to). Such a call is now left for the view, and said once in the log.
 * **A tap of the PS button is the achievements' again; hold it to open Runner Options.** Meritline 1.4 reads the PS
   button from the pad itself, so a tap opened its list and the settings menu together, and the menu closed the list.
   The settings menu now opens and closes when PS is held for half a second (and closes a list the tap opened); a tap
