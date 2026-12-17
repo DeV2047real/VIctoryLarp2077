@@ -4,6 +4,15 @@ Changes of VIctoryLarp2077 and of larp-amd (`iceboerg00/larp-amd`) on top of [ga
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier entries are larp-amd's.
 
+## [Unreleased]
+
+* **A tap of the PS button is the achievements' again; hold it to open Runner Options.** Meritline 1.4 reads the PS
+  button from the pad itself, so a tap opened its list and the settings menu together, and the menu closed the list.
+  The settings menu now opens and closes when PS is held for half a second (and closes a list the tap opened); a tap
+  is left to the mods. The runner no longer gives mods a Guide press of its own on a DualSense, which with Meritline's
+  own reading would have been the same press twice. F10, Options in the pause menu and Create + Options still open
+  the menu.
+
 ## [1.4] - 2026-12-16
 
 * **Your music folders as On Demand shows.** The radio mod adds each folder named on an `od_playlist = <folder>` line

@@ -72,7 +72,7 @@ const LEFT_SHOULDER: u32 = 0x400;
 const RIGHT_SHOULDER: u32 = 0x800;
 const LEFT_STICK: u32 = 0x1000;
 const RIGHT_STICK: u32 = 0x2000;
-/// [nvfix] The PS button: the host's only (it opens the settings menu, as F10 does), never
+/// [nvfix] The PS button: the host's only (held, it opens the settings menu, as F10 does), never
 /// given to the title, whose pad has no such button ([`menu_input`] takes it off).
 const GUIDE: u32 = 0x8000_0000;
 /// [nvfix] A PlayStation pad's Create button: the host's only, never given to the title (its map
@@ -359,10 +359,11 @@ fn create_tap(held: bool, chord: bool) -> bool {
     }
 }
 
-/// [nvfix] Whether the PS (guide) button was tapped: true at the poll it is let go, unless it was
-/// held for [`GUIDE_HOLD`] first. Held that long, it is the Xbox Guide button for the mods that
-/// read XInput ([`xinput_buttons`]: an achievements list opens on it) until it is let go.
-fn guide_tap(held: bool) -> bool {
+/// [nvfix] Whether the PS (guide) button has just been held for [`GUIDE_HOLD`]: true once a press,
+/// at the poll the hold is reached (the settings menu opens or closes then, and a mod's overlay a
+/// tap opened is closed with it). A tap is the mods': Meritline's achievements read the PS button
+/// from the pad themselves, so the runner leaves a tap alone.
+fn guide_hold(held: bool) -> bool {
     use std::sync::atomic::AtomicBool;
     static DOWN: AtomicBool = AtomicBool::new(false);
     static SINCE: Mutex<Option<Instant>> = Mutex::new(None);
@@ -371,29 +372,27 @@ fn guide_tap(held: bool) -> bool {
         if !DOWN.swap(true, Ordering::Relaxed) {
             *since = Some(Instant::now());
         }
-        if since.is_some_and(|t| t.elapsed() >= GUIDE_HOLD) {
-            GUIDE_LONG.store(true, Ordering::Relaxed);
-        }
-        false
+        since.is_some_and(|t| t.elapsed() >= GUIDE_HOLD) && !GUIDE_LONG.swap(true, Ordering::Relaxed)
     } else {
-        let tapped = DOWN.swap(false, Ordering::Relaxed) && !GUIDE_LONG.load(Ordering::Relaxed);
+        DOWN.store(false, Ordering::Relaxed);
         GUIDE_LONG.store(false, Ordering::Relaxed);
         *since = None;
-        tapped
+        false
     }
 }
 
-/// [nvfix] How long the PS button is held before it is the Guide button (not the menu's).
+/// [nvfix] How long the PS button is held to open or close the settings menu (a tap is the mods').
 const GUIDE_HOLD: Duration = Duration::from_millis(500);
-/// [nvfix] The PS button has been held for [`GUIDE_HOLD`] and is not let go yet.
+/// [nvfix] The PS button's hold has opened or closed the menu, and the button is not let go yet.
 static GUIDE_LONG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// [nvfix] The first host pad's buttons at the last poll, as XInput's `wButtons`, with 1 << 16
 /// set when a pad is there (0: none).
 static XINPUT_BUTTONS: AtomicU32 = AtomicU32::new(0);
 
 /// [nvfix] The first host pad, as an XInput pad's buttons (`XINPUT_GAMEPAD`'s `wButtons`), for the
-/// mods that read XInput while the pad is one XInput does not see (a DualSense): the Guide bit is
-/// the PS button held for half a second. `None` with no pad.
+/// mods that read XInput while the pad is one XInput does not see (a DualSense). No Guide bit: a
+/// mod that wants the PS button reads the pad itself (Meritline does), and the same press given
+/// twice would open and close its list at once. `None` with no pad.
 pub fn xinput_buttons() -> Option<u16> {
     let v = XINPUT_BUTTONS.load(Ordering::Relaxed);
     (v & 1 << 16 != 0).then_some(v as u16)
@@ -444,13 +443,8 @@ pub fn xinput_close_press() -> bool {
     (since / span) % 2 == 0
 }
 
-/// [nvfix] Whether the PS button has been held long enough to be Guide ([`GUIDE_HOLD`]).
-pub fn guide_held_long() -> bool {
-    GUIDE_LONG.load(Ordering::Relaxed)
-}
-
-/// [nvfix] Our pad's buttons as XInput's (`wButtons`); Guide from [`GUIDE_LONG`].
-fn as_xinput(buttons: u32, guide_long: bool) -> u16 {
+/// [nvfix] Our pad's buttons as XInput's (`wButtons`), without Guide ([`xinput_buttons`]).
+fn as_xinput(buttons: u32) -> u16 {
     const MAP: [(u32, u16); 14] = [
         (UP, 0x0001),
         (DOWN, 0x0002),
@@ -467,11 +461,7 @@ fn as_xinput(buttons: u32, guide_long: bool) -> u16 {
         (X, 0x4000),
         (Y, 0x8000),
     ];
-    let mut w = MAP.iter().filter(|(ours, _)| buttons & ours != 0).fold(0, |w, (_, x)| w | x);
-    if guide_long {
-        w |= 0x0400;
-    }
-    w
+    MAP.iter().filter(|(ours, _)| buttons & ours != 0).fold(0, |w, (_, x)| w | x)
 }
 
 /// The settings menu's share of a poll (`crate::settings`): the actions
@@ -537,12 +527,11 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
-    // [nvfix] Tapped, the PS button opens and closes the menu (at its release); held, it is the
-    // Guide button of the mods that read XInput.
-    if guide_tap(guide) {
+    // [nvfix] Held for half a second, the PS button opens and closes the menu; a tap is the mods'
+    // (Meritline's achievements), and the menu opening closes the list a tap opened.
+    if guide_hold(guide) {
         held |= menu::TOGGLE;
     }
-    let guide_long = GUIDE_LONG.load(Ordering::Relaxed);
     // [nvfix] Options (the title's pause menu) or the touchpad's press (View: its map) pressed,
     // not in a chord with Create: it opens over a mod's overlay, which closes. Each press, opening
     // or closing the title's menu: a close is sent only to an overlay the mod says is open.
@@ -554,7 +543,7 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
             close_mod_overlays();
         }
     }
-    XINPUT_BUTTONS.store(first.map_or(0, |b| 1 << 16 | u32::from(as_xinput(b, guide_long))), Ordering::Relaxed);
+    XINPUT_BUTTONS.store(first.map_or(0, |b| 1 << 16 | u32::from(as_xinput(b))), Ordering::Relaxed);
     if create_tap(create, create_chord) {
         held |= menu::FIRST_PERSON;
     }
@@ -2034,9 +2023,8 @@ mod guide_tests {
     /// [nvfix] Our buttons as XInput's; Guide only after the hold.
     #[test]
     fn pad_buttons_are_xinputs() {
-        assert_eq!(as_xinput(A | B | UP | LEFT_SHOULDER | MENU | VIEW, false), 0x1000 | 0x2000 | 0x0001 | 0x0100 | 0x0010 | 0x0020);
-        assert_eq!(as_xinput(0, true), 0x0400);
-        assert_eq!(as_xinput(GUIDE | CREATE, false), 0, "the host's own buttons are not XInput's");
+        assert_eq!(as_xinput(A | B | UP | LEFT_SHOULDER | MENU | VIEW), 0x1000 | 0x2000 | 0x0001 | 0x0100 | 0x0010 | 0x0020);
+        assert_eq!(as_xinput(GUIDE | CREATE), 0, "the host's own buttons are not XInput's");
     }
 
     #[test]
@@ -2047,19 +2035,17 @@ mod guide_tests {
         assert!(![0xA5, 0xBA, b'W', 0x1B].into_iter().any(host::host_key));
     }
 
-    /// One test, in order: [`guide_tap`] keeps its state in statics. A tap is the menu's (at the
-    /// release); held for half a second, the button is Guide until let go, and no tap.
+    /// One test, in order: [`guide_hold`] keeps its state in statics. A tap is the mods' (the menu
+    /// does nothing); held for half a second, the menu opens or closes once, until let go.
     #[test]
-    fn a_tap_is_the_menus_and_a_hold_is_guide() {
-        assert!(!guide_tap(true));
-        assert!(!GUIDE_LONG.load(Ordering::Relaxed));
-        assert!(guide_tap(false), "a quick tap opens the menu at its release");
-        assert!(!guide_tap(false));
-        assert!(!guide_tap(true));
+    fn a_tap_is_the_mods_and_a_hold_is_the_menus() {
+        assert!(!guide_hold(true));
+        assert!(!guide_hold(false), "a quick tap leaves the menu alone");
+        assert!(!guide_hold(true));
         std::thread::sleep(GUIDE_HOLD + Duration::from_millis(50));
-        assert!(!guide_tap(true));
-        assert!(GUIDE_LONG.load(Ordering::Relaxed), "held: Guide");
-        assert!(!guide_tap(false), "a hold does not open the menu");
+        assert!(guide_hold(true), "held half a second: the menu");
+        assert!(!guide_hold(true), "once a press");
+        assert!(!guide_hold(false));
         assert!(!GUIDE_LONG.load(Ordering::Relaxed));
     }
 }

@@ -127,7 +127,7 @@ fn load_mod(path: &Path) -> Result<(), u32> {
 /// for XInput's `XInputGetState` (or `XInputGetStateEx`, ordinal 100, which has the Guide button)
 /// gets ours. Ours answers with XInput's own pad where XInput has one; where it has none (a
 /// DualSense), with the host's first pad (`larp_hle::modules::gameinput::xinput_buttons`): its
-/// buttons, the PS button held for half a second as Guide.
+/// buttons, without Guide (a mod that wants the PS button reads the pad itself, as Meritline does).
 #[cfg(windows)]
 mod xinput {
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -250,22 +250,15 @@ mod xinput {
         // mod has open closes (`close_mod_overlays`).
         let close = larp_hle::modules::gameinput::xinput_close_press();
         if code == 0 {
-            // XInput's own pad (an Xbox pad, or DS4Windows' stand-in for a DualSense). Where the
-            // runner reads the pad too, Guide is the runner's: the PS button held, not each press
-            // of it (a tap opens F10, and would also toggle the mod's overlay).
-            let ours = larp_hle::modules::gameinput::xinput_buttons().is_some();
+            // XInput's own pad (an Xbox pad, or DS4Windows' stand-in for a DualSense): its Guide
+            // presses are the mod's as XInput gives them (a tap opens Meritline's list; holding
+            // it opens the runner's menu, which closes the list).
             // SAFETY: XInput's own answer in the caller's XINPUT_STATE, 16 bytes; its packet
             // number marked as another while it is changed.
             unsafe {
                 let w = out.add(4).cast::<u16>();
                 let was = w.read_unaligned();
                 let mut b = was;
-                if ours {
-                    b &= !0x0400;
-                    if larp_hle::modules::gameinput::guide_held_long() {
-                        b |= 0x0400;
-                    }
-                }
                 if close {
                     b |= 0x2000;
                 }
