@@ -6,6 +6,11 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Loading a save no longer crashes with the radio mod.** The Bluetooth station's wheel icon was our texture put in
+  The Vault's picture slot; when the game unloaded that picture (loading a save does) it freed what was in the slot,
+  ours and our pixels, and the mod went on using the freed texture: crashes in the texture streaming afterwards, in
+  different places each time. The mod's unload hook now gives the game its own texture back first, as it already did
+  for the On Demand logos, and the mod puts nothing in a slot while the game unloads one.
 * **An older save no longer stops the game while it loads.** Loading one, the game set a texture's smallest level
   before the texture's view was made, and read through the missing view (in its own code, or in the runner's view
   rewrite it passes on to). Such a call is now left for the view, and said once in the log.
