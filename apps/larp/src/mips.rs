@@ -239,6 +239,14 @@ impl At {
         unsafe { self.call1(self.m.calls.release_ref, texture) };
     }
     fn set_min_mip(&self, texture: u64, first: u32) {
+        // [nvfix] The title's function reads the texture's shader view (+0x28) and a word of it
+        // (+0x18) at once: a texture whose view is not made yet stopped the game while an older
+        // save loaded (a read of 0x18). With no view there is no smallest level to set on it.
+        // SAFETY: the title's texture, read only where it is one.
+        if texture == 0 || unsafe { get::<u64>(texture as usize + 0x28) } == 0 {
+            warn(Warn::NoView, || format!("a texture's smallest level was set before its view was made ({texture:#x}); left for the view"));
+            return;
+        }
         // SAFETY: `desc_texture_srv_set_min_mip(texture, 2, first)`.
         unsafe { self.call3(self.m.calls.set_min_mip, texture, 2, u64::from(first)) };
     }
@@ -478,9 +486,12 @@ enum Warn {
     /// The colour ramp's texture is no loaded handle's, or has no plain
     /// image (a resource object).
     RampTexture,
+    /// [nvfix] A texture's smallest level set while it has no view yet
+    /// (`desc_texture_srv_set_min_mip` would read through a null view).
+    NoView,
 }
 
-static WARNED: [AtomicBool; 11] = [const { AtomicBool::new(false) }; 11];
+static WARNED: [AtomicBool; 12] = [const { AtomicBool::new(false) }; 12];
 
 fn warn(kind: Warn, what: impl FnOnce() -> String) {
     if !WARNED[kind as usize].swap(true, Ordering::Relaxed) {
@@ -1385,6 +1396,12 @@ extern "system" fn write_view(view: u64, texture: u64, params: u64) -> u64 {
 /// other kind, where the title shifted the description to start at the
 /// level (a range laid out coarsest first, cut at its address).
 extern "system" fn rewrite_view(view: u64, first: u64, mode: u64) -> u64 {
+    // [nvfix] A texture with no view yet (+0x28 null) reaches here through
+    // `desc_texture_srv_set_min_mip`, which passes the view on unread: nothing to rewrite.
+    if view == 0 {
+        warn(Warn::NoView, || "a view rewrite asked of a texture with no view yet; left for the view".into());
+        return 0;
+    }
     let t = at();
     let view = view as usize;
     // SAFETY: the title's view and its texture.
