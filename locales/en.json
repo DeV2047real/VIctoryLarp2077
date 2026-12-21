@@ -29,6 +29,8 @@
     "look.reset.title": "Reset settings to default?",
     "look.reset.yes": "Yes",
     "look.section.blur": "Motion blur",
+    "look.section.sticks": "Controller sticks",
+    "look.section.neural": "Neural Rendering",
     "look.section.camera": "Camera",
     "look.section.detail": "Detail",
     "look.section.generation": "Frame generation",

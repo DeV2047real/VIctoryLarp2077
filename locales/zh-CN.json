@@ -29,6 +29,8 @@
     "look.reset.title": "将设置恢复为默认值？",
     "look.reset.yes": "是",
     "look.section.blur": "动态模糊",
+    "look.section.sticks": "手柄摇杆",
+    "look.section.neural": "神经渲染",
     "look.section.camera": "镜头",
     "look.section.detail": "细节",
     "look.section.generation": "帧生成",

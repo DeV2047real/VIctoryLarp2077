@@ -303,7 +303,7 @@ pub extern "system" fn XMemVirtualAlloc(
     // What physical pages are mapped into, for their places
     // (`Physical::wanted`).
     if kind & MEM_RESERVE_PLACEHOLDER != 0 {
-        physical().reservations.insert(at as usize, size);
+        physical().insert_reservation(at as usize, size);
     }
     at
 }
@@ -479,8 +479,11 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
         return;
     }
     if attributes & ALLOC_32BIT != 0 {
-        // SAFETY: the 32-bit path allocates a whole virtual reservation.
-        unsafe { VirtualFree(address, 0, MEM_RELEASE) };
+        // Serialize release and removal with registration of a reused address.
+        physical().release_reservation(address as usize, || {
+            // SAFETY: the 32-bit path allocates a whole virtual reservation.
+            unsafe { VirtualFree(address, 0, MEM_RELEASE) != 0 }
+        });
         return;
     }
     // A plausible but altered header could select the wrong base. Only
@@ -687,6 +690,20 @@ struct Physical {
 #[derive(Default)]
 struct Placeholders(BTreeMap<usize, usize>);
 
+/// Remove whole stale entries from a map of disjoint half-open ranges.
+fn forget_overlaps(ranges: &mut BTreeMap<usize, usize>, base: usize, len: usize) {
+    let end = base + len;
+    if let Some((&at, &size)) = ranges.range(..base).next_back()
+        && at + size > base
+    {
+        ranges.remove(&at);
+    }
+    let inside: Vec<usize> = ranges.range(base..end).map(|(&at, _)| at).collect();
+    for at in inside {
+        ranges.remove(&at);
+    }
+}
+
 impl Placeholders {
     /// Whether `[base, base + len)` is known to be exactly one placeholder.
     fn exact(&self, base: usize, len: usize) -> bool {
@@ -705,16 +722,7 @@ impl Placeholders {
 
     /// Forgets the placeholders known to meet `[base, base + len)`.
     fn forget(&mut self, base: usize, len: usize) {
-        let end = base + len;
-        if let Some((&at, &size)) = self.0.range(..base).next_back()
-            && at + size > base
-        {
-            self.0.remove(&at);
-        }
-        let inside: Vec<usize> = self.0.range(base..end).map(|(&at, _)| at).collect();
-        for at in inside {
-            self.0.remove(&at);
-        }
+        forget_overlaps(&mut self.0, base, len);
     }
 
     /// `[base, base + len)` is now exactly one placeholder: a view of it
@@ -746,6 +754,19 @@ impl Placeholders {
 }
 
 impl Physical {
+    // The title can release placeholders directly through VirtualFree. A new
+    // reservation is proof that any overlapping predecessor is stale.
+    fn insert_reservation(&mut self, base: usize, size: usize) {
+        forget_overlaps(&mut self.reservations, base, size);
+        self.reservations.insert(base, size);
+    }
+
+    fn release_reservation(&mut self, base: usize, release: impl FnOnce() -> bool) {
+        if release() {
+            self.reservations.remove(&base);
+        }
+    }
+
     /// Where `page` lives. A page gets its place in its section the first
     /// time it is asked for: `wanted` if that place is free, else the
     /// first free one. The title chooses which of an allocation's pages go
@@ -884,6 +905,24 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
     1
 }
 
+// Views do not overlap, so only the last start below the exclusive end
+// can reach into a clear from the left. Keep uncertain ranges on the usual path.
+fn empty_clear(physical: &Physical, base: usize, n: usize) -> bool {
+    if n == 0 {
+        return true;
+    }
+    let Some(end) = n.checked_mul(PAGE).and_then(|len| base.checked_add(len)) else {
+        return false;
+    };
+    if base == 0 || !base.is_multiple_of(PAGE) {
+        return false;
+    }
+    physical.views.range(..end).next_back().is_none_or(|(&at, &(size, _))| {
+        size != 0 && at.is_multiple_of(PAGE) && size.is_multiple_of(PAGE)
+            && at.checked_add(size).is_some_and(|to| to <= base)
+    })
+}
+
 /// Maps `n` pages at `address`, in place of what is mapped there; null
 /// `pages` unmaps. Returns `address`, or null if a page or the host fails.
 pub extern "system" fn XMemMapPhysicalPages(
@@ -903,6 +942,9 @@ pub extern "system" fn XMemMapPhysicalPages(
     #[cfg(feature = "diagnostics")]
     count_change(n, !pages.is_null());
     let mut physical = physical();
+    if pages.is_null() && empty_clear(&physical, base, n) {
+        return address;
+    }
     // Pages already shown where the title maps them are left as they are.
     // Each change of mapping takes whole views away and maps them again,
     // and under Wine each of those holds the lock over the process's memory
@@ -1824,6 +1866,42 @@ mod joined_mapping_tests {
         ))
     });
 
+    #[test]
+    fn empty_clears_exclude_adjacent_views_but_never_skip_an_intersection() {
+        let mut table = Physical::default();
+        let slice = || Slice { section: SECTION.clone(), index: 0 };
+        table.views.insert(3 * PAGE, (3 * PAGE, slice()));
+        table.views.insert(9 * PAGE, (PAGE, slice()));
+        for base in 1..=12 {
+            for count in 0..=10 {
+                let overlaps = (base..base + count).any(|p| (3..6).contains(&p) || p == 9);
+                assert_eq!(empty_clear(&table, base * PAGE, count), !overlaps, "{base} {count}");
+            }
+        }
+        assert!(empty_clear(&table, usize::MAX, 0));
+        assert!(!empty_clear(&table, PAGE, usize::MAX / PAGE + 1));
+        let last = usize::MAX - (PAGE - 1);
+        assert!(!empty_clear(&table, last, 1));
+        assert!(!empty_clear(&table, PAGE + 1, 1));
+        assert!(!empty_clear(&table, 0, 1));
+        for size in [0, PAGE - 1, last] {
+            table.views.insert(12 * PAGE, (size, slice()));
+            assert!(!empty_clear(&table, 14 * PAGE, 1));
+        }
+    }
+
+    #[test]
+    fn repeated_empty_clears_and_scattered_zero_pages_succeed() {
+        let at = |page: usize| (page * PAGE) as *mut c_void;
+        let addresses = [at(12), at(13), at(8), at(12), at(9)];
+        let zeros = [0usize; 5];
+        for pages in [std::ptr::null(), zeros.as_ptr()] {
+            assert_eq!(XMemMapPhysicalPages(at(12), 0, std::ptr::null()), at(12));
+            assert_eq!(XMemMapPhysicalPages(at(12), 2, std::ptr::null()), at(12));
+            assert_eq!(XMemMapPhysicalPagesScatter(addresses.as_ptr(), addresses.len(), pages), 1);
+        }
+    }
+
     // Three old pages, two requested pages and three old pages. Simulate
     // the views left by the first attempt, then record each repair in pages.
     fn simulate(
@@ -1929,6 +2007,38 @@ mod placeholder_tests {
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     mod wine_sentinel;
+
+    #[test]
+    fn reused_reservation_prunes_both_edges_and_preserves_neighbors() {
+        let mut phys = Physical::default();
+        for (base, pages) in [(1, 1), (2, 3), (5, 1), (6, 3), (9, 1)] {
+            phys.insert_reservation(base * PAGE, pages * PAGE);
+        }
+        phys.insert_reservation(3 * PAGE, 5 * PAGE);
+        assert_eq!(phys.reservations.len(), 3);
+        assert_eq!(phys.wanted(PAGE), Some(0));
+        assert_eq!(phys.wanted(2 * PAGE), None);
+        assert_eq!(phys.wanted(7 * PAGE), Some(4));
+        assert_eq!(phys.wanted(8 * PAGE), None);
+        assert_eq!(phys.wanted(9 * PAGE), Some(0));
+        phys.insert_reservation(3 * PAGE, PAGE);
+        assert_eq!(phys.wanted(4 * PAGE), None);
+    }
+
+    #[test]
+    fn only_successful_release_removes_the_exact_reservation() {
+        let mut phys = Physical::default();
+        phys.insert_reservation(PAGE, 2 * PAGE);
+        phys.insert_reservation(3 * PAGE, PAGE);
+        phys.release_reservation(PAGE, || false);
+        assert_eq!(phys.wanted(2 * PAGE), Some(1));
+        phys.release_reservation(PAGE, || true);
+        assert_eq!(phys.wanted(PAGE), None);
+        assert_eq!(phys.wanted(3 * PAGE), Some(0));
+        phys.insert_reservation(PAGE, PAGE);
+        assert_eq!(phys.wanted(PAGE), Some(0));
+        assert_eq!(phys.wanted(2 * PAGE), None);
+    }
 
     /// A reservation of `PAGES` placeholder pages cut at `cuts` (pages from
     /// its start), with the placeholders `known` (start and length in

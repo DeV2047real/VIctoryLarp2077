@@ -29,6 +29,8 @@
     "look.reset.title": "將設定恢復為預設值？",
     "look.reset.yes": "是",
     "look.section.blur": "動態模糊",
+    "look.section.sticks": "手把搖桿",
+    "look.section.neural": "神經渲染",
     "look.section.camera": "鏡頭",
     "look.section.detail": "細節",
     "look.section.generation": "影格生成",

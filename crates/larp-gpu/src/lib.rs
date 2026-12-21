@@ -36,6 +36,7 @@ pub mod cardmem;
 mod hostmem;
 mod poolheap;
 mod ownedslab;
+mod directslab;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
@@ -66,7 +67,9 @@ pub mod fsr;
 pub mod xess;
 pub mod xefg;
 mod fsrfg;
+mod cache_gc;
 pub mod capture;
+pub mod color_filter;
 pub mod console;
 pub mod copyback;
 #[cfg(feature = "diagnostics")]
@@ -91,6 +94,7 @@ mod finals;
 pub mod cardzones;
 mod fillclose;
 mod formatviews;
+mod hairtables;
 mod halves;
 mod host;
 mod indirect;
@@ -98,6 +102,7 @@ pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
 pub mod object;
+mod outputrate;
 pub mod overlay;
 mod perf_flags;
 pub mod pipeline;
@@ -140,6 +145,8 @@ mod stall;
 pub use stall::ticks;
 pub mod streamed;
 pub mod tablefill;
+mod vendor;
+pub use vendor::{TranslationFixture, TranslationProfile, runs_under_wine, stand_in_for};
 mod vmcalls;
 mod watch;
 pub mod wcheap;
@@ -148,6 +155,7 @@ pub mod wcdemand;
 mod writers;
 
 pub use draw::world_drawn_for;
+pub use heaps::on_ram_pressure;
 pub use host::{
     alt_enter, ask_display_mode, closes_game_window, display_mode_status, frames_presented, mesh_shader_support,
     on_background_thread, on_every_report, on_failure, on_frame_thread, on_report, on_window_gone, on_window_input,

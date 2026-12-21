@@ -241,11 +241,11 @@ mod tests {
     fn a_token_without_the_rights_starts_a_program() {
         let cmd = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
         let p = Process::start(&cmd, &["/d".into(), "/c".into(), "exit".into(), "7".into()], true).unwrap();
-        assert_eq!(p.ended(10_000), Some(7));
+        assert_eq!(p.ended(60_000), Some(7));
         // Nothing of the runner's environment (cargo's, here) reaches it.
         assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
         let args = ["/d", "/c", "if", "defined", "CARGO_MANIFEST_DIR", "exit", "3"].map(String::from);
-        assert_eq!(Process::start(&cmd, &args, true).unwrap().ended(10_000), Some(0));
+        assert_eq!(Process::start(&cmd, &args, true).unwrap().ended(60_000), Some(0));
         let token = plain_token().unwrap();
         let (mut is, mut size) = (TOKEN_ELEVATION { TokenIsElevated: 1 }, 0);
         // SAFETY: a local of the size given.

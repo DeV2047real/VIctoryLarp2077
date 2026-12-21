@@ -139,6 +139,11 @@ fn active() -> bool {
         && matches!(crate::mouselook::menu_or_paused(), None | Some("extra_pause"))
 }
 
+/// Whether the pad is the browser's now ([`active`]), for the routes beside the title's.
+pub(crate) fn is_open() -> bool {
+    active()
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }

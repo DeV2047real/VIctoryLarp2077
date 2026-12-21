@@ -244,35 +244,106 @@ pub(crate) fn with_fg_active() -> bool {
     active() && WITH_FG.load(Ordering::Relaxed)
 }
 
+/// Why Frame Warp is or is not warping, as of the last presented frame (0.9.0's states).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum WarpState {
+    /// Armed: nothing to warp on the last frame (a still camera or a reset).
+    Ready = 0,
+    /// The last frame was warped.
+    Active = 1,
+    /// `nvngx_latewarp.dll` was not found.
+    MissingDll = 2,
+    /// NGX or its feature failed.
+    NgxFailed = 3,
+    /// `LARP_FRAME_WARP_WITH_FG=0` under DLSS-G.
+    BlockedByFg = 4,
+    /// Streamline refused the distortion field.
+    FieldRefused = 5,
+    /// The picture is stretched to the window, which bypasses the warp.
+    Stretched = 6,
+    /// Mouse input is in use and its scale is not yet known.
+    CalibratingMouse = 7,
+    /// The HUD is in the scene's own picture: not warped, to keep the HUD still.
+    NoUiPlane = 8,
+}
+
+static STATE: AtomicU8 = AtomicU8::new(WarpState::Ready as u8);
+static NGX_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Records why the last frame was (not) warped. Ignored while Frame Warp is off.
+pub(crate) fn note(state: WarpState) {
+    if active() {
+        STATE.store(state as u8, Ordering::Relaxed);
+    }
+}
+
+fn state() -> WarpState {
+    if ACTIVE_BACKEND.load(Ordering::Relaxed) == 0 && latewarp_dll_path().is_none() {
+        return WarpState::MissingDll;
+    }
+    if NGX_FAILED.load(Ordering::Relaxed) {
+        return WarpState::NgxFailed;
+    }
+    match STATE.load(Ordering::Relaxed) {
+        4 => WarpState::BlockedByFg,
+        6 => WarpState::Stretched,
+        8 => WarpState::NoUiPlane,
+        _ if FIELD_REFUSED.load(Ordering::Relaxed) => WarpState::FieldRefused,
+        _ if !TRUSTED_NOW.load(Ordering::Relaxed) => WarpState::CalibratingMouse,
+        1 => WarpState::Active,
+        _ => WarpState::Ready,
+    }
+}
+
+/// Whether a frame whose HUD is in the picture itself is left alone (`LARP_FRAME_WARP_HUD_GUARD=1`),
+/// as VODKA 0.9.0 always does. Off here: at 4K the title presents every frame so, and the warp
+/// would never run there.
+pub(crate) fn hud_guard() -> bool {
+    static GUARD: OnceLock<bool> = OnceLock::new();
+    *GUARD.get_or_init(|| std::env::var("LARP_FRAME_WARP_HUD_GUARD").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// The inputs of a frame presented without DLSS-G; none where [`hud_guard`] leaves it alone.
+pub(crate) fn direct_inputs<T>(has_ui_plane: bool, inputs: Option<T>) -> Option<T> {
+    if !has_ui_plane && hud_guard() {
+        if inputs.is_some() {
+            note(WarpState::NoUiPlane);
+        }
+        return None;
+    }
+    inputs
+}
+
+/// Whether the warp holds card memory to leave room for.
+pub(crate) fn reserve_active() -> bool {
+    active() && ACTIVE_BACKEND.load(Ordering::Relaxed) != 0
+}
+
+/// `LARP_FRAME_WARP_MAX_DEG` as [`init_from_env`] takes it.
+pub fn parse_reach_env(text: &str) -> Option<f32> {
+    text.trim().parse::<f32>().ok().filter(|d| d.is_finite()).map(|d| d.clamp(0.5, 15.0))
+}
+
 /// Snapshot of live Reflex 2 Frame Warp metrics for the expanded F9 overlay.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OverlayStats {
-    /// `0` = armed/idle, `1` = NVIDIA Reflex 2 (NGX).
-    pub(crate) backend: u8,
-    pub(crate) missing_dll: bool,
-    pub(crate) trusted: bool,
+    pub(crate) state: WarpState,
+    pub(crate) with_fg: bool,
     pub(crate) gpu_us: u64,
     pub(crate) age_ms: f32,
     pub(crate) warp_deg: f32,
-    pub(crate) warped_frames: u64,
 }
 
 /// Lock-free live snapshot for the expanded overlay (`None` when Frame Warp is Off).
 #[inline]
 pub(crate) fn overlay_stats() -> Option<OverlayStats> {
-    if !active() {
-        return None;
-    }
-    let backend = ACTIVE_BACKEND.load(Ordering::Relaxed);
-    let missing_dll = backend == 0 && latewarp_dll_path().is_none();
-    Some(OverlayStats {
-        backend,
-        missing_dll,
-        trusted: TRUSTED_NOW.load(Ordering::Relaxed),
+    active().then(|| OverlayStats {
+        state: state(),
+        with_fg: WITH_FG.load(Ordering::Relaxed),
         gpu_us: u64::from(LAST_GPU_US.load(Ordering::Relaxed)),
         age_ms: LAST_AGE_MS_X10.load(Ordering::Relaxed) as f32 / 10.0,
         warp_deg: LAST_WARP_DEG_X100.load(Ordering::Relaxed) as f32 / 100.0,
-        warped_frames: WARPED_FRAMES.load(Ordering::Relaxed),
     })
 }
 
@@ -1058,6 +1129,10 @@ impl ConsumedInput {
     fn compatible(self, other: Self) -> bool {
         self.generation == other.generation && self.first == other.first && self.vehicle == other.vehicle
     }
+}
+
+pub(crate) fn clear_view() {
+    POSE.lock().unwrap_or_else(|e| e.into_inner()).latest = None;
 }
 
 pub(crate) fn publish_view(view: Option<View>, c: ConsumedInput) {
@@ -2000,6 +2075,7 @@ pub(crate) fn record_warp(
             newer = pred.newer, age_ms, "frame warp: camera trace (radians)");
     }
 
+    note(WarpState::Ready);
     if turn_deg < 0.02 {
         return None;
     }
@@ -2008,6 +2084,7 @@ pub(crate) fn record_warp(
     if !eng.ngx_tried {
         eng.ngx_tried = true;
         eng.ngx = NgxLatewarpState::new();
+        NGX_FAILED.store(eng.ngx.is_none(), Ordering::Relaxed);
     }
     if eng.ngx.is_none() {
         return None;
@@ -2113,6 +2190,7 @@ pub(crate) fn record_warp(
     }
 
     ACTIVE_BACKEND.store(1, Ordering::Relaxed);
+    note(WarpState::Active);
     let warped = WARPED_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     let should_log = eng
         .last_log

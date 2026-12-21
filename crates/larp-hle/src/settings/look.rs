@@ -80,20 +80,30 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         "look.tab.display",
         &[
             ("look.section.output", &["resolution", "frame_rate", "sync_interval", "display_mode", "hdr"]),
-            ("look.section.image", &["gamma", "vignette", "dark_edges", "depth_of_field", "heat_haze", "aim_vignette"]),
-            ("look.section.world", &["draw_scale", "crowd_density", "traffic_density"]),
+            ("look.section.image", &["gamma", "vignette", "color_filter", "dark_edges", "depth_of_field", "heat_haze", "aim_vignette"]),
+            ("look.section.world", &["draw_scale", "crowd_density", "traffic_density", "rain_fix"]),
             ("look.section.language", &["language"]),
-            ("look.section.menu", &["panel_scale", "*style", "*see", "*text", "*export", "*import", "*exit"]),
+            ("look.section.menu", &["panel_scale", "panel_key", "panel_position", "overlay_opacity", "perf_alerts", "menu_scale", "*style", "*see", "*text", "*export", "*import", "*exit"]),
         ],
     ),
     (
         "look.tab.controls",
-        &[("look.section.camera", &["first_person", "first_person_fov"]), ("look.section.prompts", &["*prompts"])],
+        &[("look.section.camera", &["first_person", "first_person_fov"]),
+            ("look.section.sticks", &["left_stick_sensitivity", "left_stick_curve", "right_stick_sensitivity", "right_stick_curve"]),
+            ("look.section.prompts", &["*prompts"])],
     ),
     (
         "look.tab.upscaling",
         &[
-            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening", "upscaler_sharpener", "ray_reconstruction", "neural_rendering", "neural_rendering_scale"]),
+            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening", "upscaler_sharpener", "ray_reconstruction"]),
+            (
+                "look.section.neural",
+                &[
+                    "neural_rendering", "neural_rendering_scale", "neural_rendering_passes", "neural_rendering_style",
+                    "neural_rendering_strength", "neural_rendering_detail", "neural_rendering_local_tone",
+                    "neural_rendering_skin_detail", "neural_rendering_auto_mask", "neural_rendering_preset",
+                ],
+            ),
             ("look.section.detail", &["taa", "texture_detail"]),
         ],
     ),
@@ -101,7 +111,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         "look.tab.frames",
         &[
             ("look.section.generation", &["frame_generation", "frame_generator"]),
-            ("look.section.latency", &["reflex", "frame_warp", "frame_warp_ahead", "frame_warp_reach", "frame_warp_truekeys"]),
+            ("look.section.latency", &["frame_pacing", "reflex", "frame_warp", "frame_warp_ahead", "frame_warp_reach", "frame_warp_truekeys"]),
             ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
         ],
     ),
@@ -584,7 +594,7 @@ fn view(s: &State) -> View {
         Some(&Item::Opt(o)) => {
             let opt = &s.opts[o];
             // The default named for whose it is: the game's or the layer's.
-            let layer = opt.def.target.layer_default().is_some();
+            let layer = super::layer_default(opt.def).is_some();
             let short = larp_core::i18n::text(if layer { "menu.value.default" } else { "menu.value.title" });
             let shown = opt.display_text(None);
             let whose = t(if layer { "look.default.layer_name" } else { "look.default.title_name" });
@@ -623,9 +633,13 @@ fn view(s: &State) -> View {
                     notes.push(format!("{}\t{running}", super::file::when_localized(when)));
                 }
             }
+            // [nvfix] What this session can do with it (frame generation).
+            if let Some(notice) = super::classic::notice(s, opt.def.key) {
+                notes.push(notice);
+            }
             if opt.env.is_none() {
                 // What the first value, the default, is.
-                let key = if opt.def.target.layer_default().is_some() { "look.default.layer" } else { "look.default.title" };
+                let key = if super::layer_default(opt.def).is_some() { "look.default.layer" } else { "look.default.title" };
                 notes.push(format!("\t{}", t(key)));
             }
             if s.manager.is_none() && opt.def.target.in_block() {
@@ -712,7 +726,8 @@ fn unused(s: &State, opt: &super::Opt) -> bool {
     match opt.def.key {
         "scaling_mode" => upscaler_on(s),
         "upscaler_mode" => !upscaler_on(s),
-        _ => false,
+        // [nvfix] 0.9.0's own conditions: Neural Rendering's rows while it is off, and so on.
+        key => !super::classic::relevant(s, key),
     }
 }
 
@@ -749,7 +764,7 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
 }
 
 /// Shows the menu as it stands in the new look, from the next present on.
-/// False if it cannot be (the caller shows the classic panel).
+/// False if it cannot be (the caller shows the classic menu).
 pub(super) fn show(s: &State) -> bool {
     if s.opts.is_empty() {
         return false;
@@ -1665,7 +1680,7 @@ mod tests {
         for (_, sections) in LAYOUT {
             for (_, keys) in *sections {
                 for key in keys.iter().filter(|k| !k.starts_with('*')) {
-                    assert!(larp_game::settings::SETTINGS.iter().any(|d| d.key == *key), "{key}");
+                    assert!(crate::settings::definitions().any(|d| d.key == *key), "{key}");
                 }
             }
         }
@@ -1722,6 +1737,26 @@ mod tests {
     }
 
     /// A picture of the look in `LARP_MENU_SHOT` (a .ppm file), to compare with Darner's.
+    /// Every tab with the options there are, as files `<LARP_MENU_SHOTS><tab>.ppm`.
+    #[test]
+    #[ignore = "writes pictures; run with LARP_MENU_SHOTS"]
+    fn look_pages() {
+        let Some(path) = std::env::var_os("LARP_MENU_SHOTS") else { return };
+        let path = path.to_string_lossy();
+        let file = crate::settings::file::File::parse("");
+        let opts = crate::settings::options(std::path::Path::new(""), &file);
+        let mut s = State { path: Default::default(), file, opts, menu: Default::default(), classic: Default::default(), manager: None, live: false, applied: false };
+        for tab in 0..tabs(&s).len() {
+            s.menu.look.tab = tab;
+            let (w, h, px) = paint(&view(&s), 1920, 1080).unwrap();
+            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+            for p in px {
+                ppm.extend_from_slice(&p[..3]);
+            }
+            std::fs::write(format!("{path}{tab}.ppm"), ppm).unwrap();
+        }
+    }
+
     #[test]
     #[ignore = "writes a picture; run with LARP_MENU_SHOT"]
     fn look_picture() {

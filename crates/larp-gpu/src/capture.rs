@@ -8,8 +8,11 @@
 
 use std::path::PathBuf;
 
+use anyhow::{Context, Result, ensure};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+
+pub mod photo;
 
 /// The folder frames go to, if capturing.
 pub(crate) fn folder() -> Option<&'static PathBuf> {
@@ -297,48 +300,117 @@ pub(crate) fn save(n: u64, width: u32, height: u32, pitch: usize, bgra: bool, ro
     save_as(&format!("frame-{n}"), width, height, pitch, bgra, rows);
 }
 
-/// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size. The rows
+/// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size by default. The rows
 /// are taken here; the picture is compressed and written by a thread of
 /// its own (on the submitting thread that was 18% of its time with every
 /// 8th frame saved: a run's profile).
 fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
     let Some(folder) = folder() else { return };
-    let step = if full_res() { 1usize } else { 2usize };
-    let (w, h) = ((width / step as u32).max(1), (height / step as u32).max(1));
-    // Filter byte 0 per row, then RGB of every `step`-th pixel of every `step`-th row.
-    let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
-    for y in 0..h as usize {
-        raw.push(0);
-        let row = &rows[(step * y).min(height as usize - 1) * pitch..];
-        for x in 0..w as usize {
-            let p = &row[(step * x).min(width as usize - 1) * 4..][..3];
-            if bgra {
-                raw.extend([p[2], p[1], p[0]]);
-            } else {
-                raw.extend_from_slice(p);
-            }
+    let step = if full_res() { 1 } else { 2 };
+    let rows = match png_rows(width, height, pitch, rows, step, 4, |p| rgb8(p, bgra)) {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!(error = %e, "capture: picture not saved");
+            return;
         }
-    }
+    };
     let path = folder.join(format!("{name}.png"));
     let write = move || {
-        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-        let mut header = Vec::new();
-        header.extend(w.to_be_bytes());
-        header.extend(h.to_be_bytes());
-        header.extend([8, 2, 0, 0, 0]); // 8-bit RGB
-        chunk(&mut png, b"IHDR", &header);
-        let mut compressed = vec![0u8; zlib_rs::compress_bound(raw.len())];
-        let (idat, rc) = zlib_rs::compress_slice(&mut compressed, &raw, zlib_rs::DeflateConfig::new(3));
-        debug_assert_eq!(rc, zlib_rs::ReturnCode::Ok);
-        chunk(&mut png, b"IDAT", idat);
-        chunk(&mut png, b"IEND", &[]);
-        match std::fs::write(&path, png) {
+        match rows.encode().and_then(|png| std::fs::write(&path, png).context("writing the PNG")) {
             Ok(()) => tracing::trace!(path = %path.display(), "capture: picture saved"),
             Err(e) => tracing::warn!(error = %e, path = %path.display(), "capture: picture not saved"),
         }
     };
     if let Err(e) = std::thread::Builder::new().name("capture".into()).spawn(write) {
         tracing::warn!(error = %e, "capture: picture not saved; no thread for it");
+    }
+}
+
+fn rgb8(p: &[u8], bgra: bool) -> [u8; 3] {
+    if bgra {
+        [p[2], p[1], p[0]]
+    } else {
+        [p[0], p[1], p[2]]
+    }
+}
+
+fn pixel_span(width: u32, height: u32, pitch: usize, pixel_size: usize) -> Option<usize> {
+    let row = (width as usize).checked_mul(pixel_size)?;
+    if row == 0 || row > pitch {
+        return None;
+    }
+    (height.checked_sub(1)? as usize)
+        .checked_mul(pitch)?
+        .checked_add(row)
+}
+
+struct PngRows {
+    width: u32,
+    height: u32,
+    raw: Vec<u8>,
+}
+
+fn png_rows(
+    width: u32,
+    height: u32,
+    pitch: usize,
+    rows: &[u8],
+    step: usize,
+    pixel_size: usize,
+    rgb: impl Fn(&[u8]) -> [u8; 3],
+) -> Result<PngRows> {
+    let span = pixel_span(width, height, pitch, pixel_size)
+        .filter(|&len| len <= rows.len())
+        .context("invalid capture dimensions or row pitch")?;
+    let w = (width as usize / step).max(1);
+    let h = (height as usize / step).max(1);
+    let capacity = w
+        .checked_mul(3)
+        .and_then(|n| n.checked_add(1))
+        .and_then(|n| n.checked_mul(h))
+        .context("capture is too large")?;
+    let mut raw = Vec::new();
+    raw.try_reserve_exact(capacity)?;
+    for row in rows[..span].chunks(pitch).step_by(step).take(h) {
+        raw.push(0); // PNG filter type None.
+        for pixel in row.chunks_exact(pixel_size).step_by(step).take(w) {
+            raw.extend(rgb(pixel));
+        }
+    }
+    Ok(PngRows {
+        width: w as u32,
+        height: h as u32,
+        raw,
+    })
+}
+
+impl PngRows {
+    fn encode(self) -> Result<Vec<u8>> {
+        let Self { width, height, raw } = self;
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut header = [0; 13];
+        header[..4].copy_from_slice(&width.to_be_bytes());
+        header[4..8].copy_from_slice(&height.to_be_bytes());
+        header[8..10].copy_from_slice(&[8, 2]); // 8-bit RGB.
+        chunk(&mut png, b"IHDR", &header);
+        let bound = zlib_rs::compress_bound(raw.len());
+        let mut compressed = Vec::new();
+        compressed.try_reserve_exact(bound)?;
+        compressed.resize(bound, 0);
+        let (idat, rc) =
+            zlib_rs::compress_slice(&mut compressed, &raw, zlib_rs::DeflateConfig::new(3));
+        ensure!(
+            rc == zlib_rs::ReturnCode::Ok,
+            "PNG compression failed: {rc:?}"
+        );
+        ensure!(
+            idat.len() <= i32::MAX as usize,
+            "capture is too large for a PNG chunk"
+        );
+        png.try_reserve_exact(idat.len() + 24)?;
+        chunk(&mut png, b"IDAT", idat);
+        chunk(&mut png, b"IEND", &[]);
+        Ok(png)
     }
 }
 
@@ -447,6 +519,49 @@ fn read_back_of(
     }
 }
 
+fn with_read_back<T>(
+    buffer: &ID3D12Resource,
+    footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    pixel_size: usize,
+    read: impl FnOnce(u32, u32, usize, &[u8]) -> Result<T>,
+) -> Result<T> {
+    let f = footprint.Footprint;
+    let pitch = f.RowPitch as usize;
+    let len =
+        pixel_span(f.Width, f.Height, pitch, pixel_size).context("invalid capture footprint")?;
+    let offset = usize::try_from(footprint.Offset)?;
+    let end = offset
+        .checked_add(len)
+        .filter(|&n| n <= isize::MAX as usize)
+        .context("capture readback range overflow")?;
+
+    // SAFETY: callers wait for the copy to finish. The checked footprint
+    // fits the mapped buffer and the borrow ends before Unmap.
+    unsafe {
+        ensure!(
+            end as u64 <= buffer.GetDesc().Width,
+            "short capture readback buffer"
+        );
+        let mut data = std::ptr::null_mut();
+        buffer.Map(
+            0,
+            Some(&D3D12_RANGE {
+                Begin: offset,
+                End: end,
+            }),
+            Some(&mut data),
+        )?;
+        let result = if data.is_null() {
+            Err(anyhow::anyhow!("empty capture readback mapping"))
+        } else {
+            let rows = std::slice::from_raw_parts(data.cast::<u8>().add(offset), len);
+            read(f.Width, f.Height, pitch, rows)
+        };
+        buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
+        result
+    }
+}
+
 /// Saves a frame read back by [`read_back`] (8-bit color only).
 pub(crate) fn save_read_back(
     frame: u64,
@@ -464,28 +579,22 @@ pub(crate) fn save_read_back(
         other => {
             tracing::warn!(format = other.0, "capture: picture not saved; not 8- or 10-bit colour");
             if shot {
-                crate::overlay::show_at_top(shot_panel("Screenshot not taken: this output's colour format is not supported"));
+                crate::overlay::show_progress(shot_panel("Screenshot not taken: this output's colour format is not supported"));
                 hide_shot_panel_later();
             }
             return;
         }
     };
-    let mut data = std::ptr::null_mut();
-    // SAFETY: the copy finished (every submission is waited for); the
-    // mapping spans the footprint's rows.
-    unsafe {
-        if buffer.Map(0, None, Some(&mut data)).is_err() {
-            return;
-        }
-        let len = f.RowPitch as usize * f.Height as usize;
-        let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
+    if let Err(e) = with_read_back(buffer, footprint, 4, |width, height, pitch, rows| {
         if shot {
-            save_shot(f.Width, f.Height, f.RowPitch as usize, kind, rows);
+            save_shot(width, height, pitch, kind, rows);
         }
         if kind != Pixels::Rgb10 && folder().is_some() {
-            save(frame, f.Width, f.Height, f.RowPitch as usize, kind == Pixels::Bgra8, rows);
+            save(frame, width, height, pitch, kind == Pixels::Bgra8, rows);
         }
-        buffer.Unmap(0, None);
+        Ok(())
+    }) {
+        tracing::debug!(error = %e, "capture: picture readback failed");
     }
 }
 
@@ -499,7 +608,7 @@ enum Pixels {
 }
 
 /// [nvfix] The screenshot's rows as 8-bit RGB, top first, without padding.
-fn rgb8(width: u32, height: u32, pitch: usize, kind: Pixels, rows: &[u8]) -> Vec<u8> {
+fn shot_rgb8(width: u32, height: u32, pitch: usize, kind: Pixels, rows: &[u8]) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
     let mut out = Vec::with_capacity(w * h * 3);
     for y in 0..h {
@@ -544,7 +653,7 @@ fn save_shot(width: u32, height: u32, pitch: usize, kind: Pixels, rows: &[u8]) {
     if width == 0 || height == 0 {
         return;
     }
-    let rgb = rgb8(width, height, pitch, kind, rows);
+    let rgb = shot_rgb8(width, height, pitch, kind, rows);
     let work = move || {
         let folder = pictures_folder().join("Screenshots").join("VIctoryLarp2077");
         let path = folder.join(format!("VIctoryLarp2077 {}.png", local_stamp()));
@@ -564,7 +673,7 @@ fn save_shot(width: u32, height: u32, pitch: usize, kind: Pixels, rows: &[u8]) {
                 if clipped { format!("Screenshot copied, not saved ({e})") } else { format!("Screenshot not saved ({e})") }
             }
         };
-        crate::overlay::show_at_top(shot_panel(&note));
+        crate::overlay::show_progress(shot_panel(&note));
         hide_shot_panel_later();
     };
     if let Err(e) = std::thread::Builder::new().name("screenshot".into()).spawn(work) {
@@ -573,10 +682,8 @@ fn save_shot(width: u32, height: u32, pitch: usize, kind: Pixels, rows: &[u8]) {
 }
 
 /// [nvfix] The one-line panel that says what became of a screenshot.
-fn shot_panel(note: &str) -> crate::overlay::Panel {
-    use crate::overlay::{Band, Panel, Row, Span, Tone};
-    let columns = (larp_core::i18n::display_width(note) as u16).clamp(20, 110);
-    Panel { columns, rows: vec![Row { band: Band::Plain, spans: vec![Span { column: 0, text: note.into(), tone: Tone::Text }] }] }
+fn shot_panel(note: &str) -> larp_overlay::Notice {
+    larp_overlay::Notice::Progress { headline: note.into(), detail: None, done: None, warning: None }
 }
 
 /// [nvfix] Takes the screenshot's panel away after a few seconds, unless a later one replaced it.
@@ -1874,10 +1981,10 @@ mod shot_tests {
     fn screenshot_pixels_become_8_bit_rgb_rows() {
         // One row of two pixels, 4 bytes of padding after them.
         let bgra = [1, 2, 3, 255, 4, 5, 6, 255, 0, 0, 0, 0];
-        assert_eq!(rgb8(2, 1, 12, Pixels::Bgra8, &bgra), [3, 2, 1, 6, 5, 4]);
+        assert_eq!(shot_rgb8(2, 1, 12, Pixels::Bgra8, &bgra), [3, 2, 1, 6, 5, 4]);
         // 10-bit white is 8-bit white.
         let white = 0x3FFF_FFFFu32.to_le_bytes();
-        assert_eq!(rgb8(1, 1, 4, Pixels::Rgb10, &white), [255, 255, 255]);
+        assert_eq!(shot_rgb8(1, 1, 4, Pixels::Rgb10, &white), [255, 255, 255]);
         let png = png_of(2, 1, &[3, 2, 1, 6, 5, 4]);
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
     }

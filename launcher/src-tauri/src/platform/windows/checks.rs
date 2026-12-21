@@ -1,4 +1,4 @@
-pub(crate) use super::pagefile::*;
+pub(crate) use super::pagefile::check_pagefile;
 use crate::{
     config::Config,
     pcsetup::{
@@ -9,6 +9,14 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use std::path::Path;
+use windows::{
+    Wdk::Graphics::Direct3D::{
+        D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO,
+        D3DKMT_WDDM_2_7_CAPS, D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid,
+        D3DKMTQueryAdapterInfo, KMTQAITYPE_WDDM_2_7_CAPS,
+    },
+    Win32::Foundation::{LUID, NTSTATUS},
+};
 // ---------------------------------------------------------------------------
 // Small Windows readers, through the tools every Windows has (reg, tasklist).
 // ---------------------------------------------------------------------------
@@ -16,26 +24,6 @@ use std::path::Path;
 pub(crate) fn run(program: &str, args: &[&str]) -> Option<String> {
     let out = command(program).args(args).output().ok()?;
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// The data of value `name` under `key` as `reg query` prints it.
-pub(crate) fn reg_value(key: &str, name: &str) -> Option<String> {
-    let text = run("reg.exe", &["query", key, "/v", name])?;
-    parse_reg_value(&text, name)
-}
-
-pub(crate) fn parse_reg_value(text: &str, name: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let line = line.trim();
-        let rest = line.strip_prefix(name)?;
-        if !rest.starts_with(char::is_whitespace) {
-            return None;
-        }
-        let rest = rest.trim_start();
-        // An empty value has nothing after its type.
-        let (kind, data) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-        kind.starts_with("REG_").then(|| data.trim().to_owned())
-    })
 }
 
 /// Lower-case image names of the running processes.
@@ -81,61 +69,81 @@ pub(crate) fn elevated_powershell(script: &str) -> Result<()> {
     }
     Ok(())
 }
-#[cfg(windows)]
-pub(crate) fn facts() -> Facts {
-    use windows::Win32::{
-        Graphics::Dxgi::{
-            CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-            IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIFactory6,
-        },
-        System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
-    };
-    use windows::core::Interface;
-    let mut facts = Facts::default();
-    // SAFETY: plain DXGI queries; the descriptors are filled by DXGI.
-    unsafe {
-        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
-            let mut adapters: Vec<IDXGIAdapter1> = Vec::new();
-            if let Ok(f6) = factory.cast::<IDXGIFactory6>() {
-                let mut i = 0;
-                while let Ok(a) = f6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
-                    i,
-                    DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-                ) {
-                    adapters.push(a);
-                    i += 1;
-                }
-            } else {
-                let mut i = 0;
-                while let Ok(a) = factory.EnumAdapters1(i) {
-                    adapters.push(a);
-                    i += 1;
-                }
-            }
-            let hardware: Vec<_> = adapters
-                .into_iter()
-                .filter_map(|a| a.GetDesc1().ok().map(|d| (a, d)))
-                .filter(|(_, d)| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
-                // Real GPUs only: virtual display adapters (Parsec, remote
-                // desktop) have no video memory and are no choice for a game.
-                .filter(|(_, d)| {
-                    d.DedicatedVideoMemory > 0 || matches!(d.VendorId, 0x10de | 0x1002 | 0x8086)
-                })
-                .collect();
-            facts.adapters = hardware.len();
-            if let Some((adapter, desc)) = hardware.first() {
-                facts.gpu = String::from_utf16_lossy(&desc.Description)
-                    .trim_end_matches('\0')
-                    .to_owned();
-                facts.vendor = desc.VendorId;
-                facts.vram_gb = desc.DedicatedVideoMemory as f64 / (1u64 << 30) as f64;
-                if desc.VendorId == 0x10de
-                    && let Ok(umd) = adapter.CheckInterfaceSupport(&IDXGIDevice::IID)
-                {
-                    facts.nvidia_driver = Some(nvidia_version(umd as u64));
-                }
-            }
+
+/// The adapter the runtime's host device will use, as `crates/larp-gpu`'s
+/// `select_device` picks it: in DXGI's high-performance order (software
+/// adapters already left out), skip adapters that cannot make its device,
+/// and take the first usable discrete one, or else the first usable
+/// integrated one. With none usable, the first one is shown, so the row
+/// still names a card, marked unusable (`false`): no DXR query runs on it.
+fn select_adapter(
+    adapters: Vec<super::hardware::Adapter>,
+    mut fit: impl FnMut(&super::hardware::Adapter) -> super::dxr::HostFit,
+) -> Option<(super::hardware::Adapter, bool)> {
+    use super::dxr::HostFit;
+    let mut integrated = None;
+    let mut first = None;
+    for (index, card) in adapters.into_iter().enumerate() {
+        match fit(&card) {
+            HostFit::Discrete => return Some((card, true)),
+            HostFit::Integrated if integrated.is_none() => integrated = Some(card),
+            _ if index == 0 => first = Some(card),
+            _ => {}
         }
+    }
+    integrated.map(|card| (card, true)).or(first.map(|card| (card, false)))
+}
+
+use crate::pcsetup::dxr::{Stage, TierQuery};
+
+/// `DXGI_ERROR_UNSUPPORTED`: the device the runtime needs cannot be made.
+const HOST_UNSUPPORTED: i32 = 0x887A_0004_u32 as i32;
+
+/// The DXR tier for the row. Only a card that can make the runtime's host
+/// device is queried; the fallback shown when none can reports that its
+/// device is unsupported, never a tier of its own (which could pass).
+fn host_tier(facts: &Facts, query: impl FnOnce(Option<(u32, i32)>) -> TierQuery) -> TierQuery {
+    if facts.host_usable {
+        query(facts.luid)
+    } else {
+        TierQuery::Failed { stage: Stage::Device, hresult: HOST_UNSUPPORTED }
+    }
+}
+
+fn adapter_facts(
+    adapters: Vec<super::hardware::Adapter>,
+    fit: impl FnMut(&super::hardware::Adapter) -> super::dxr::HostFit,
+    query: impl FnOnce(LUID) -> Hags,
+) -> Facts {
+    let mut facts = Facts {
+        adapters: adapters.len(),
+        ..Facts::default()
+    };
+    if let Some((card, usable)) = select_adapter(adapters, fit) {
+        facts.host_usable = usable;
+        facts.gpu = card.gpu;
+        facts.vendor = card.vendor;
+        facts.vram_gb = card.vram as f64 / (1u64 << 30) as f64;
+        facts.luid = Some((card.luid.LowPart, card.luid.HighPart));
+        if card.vendor == 0x10de {
+            facts.nvidia_driver = card.umd.and_then(nvidia_version);
+            facts.hags = query(card.luid);
+        }
+    }
+    facts
+}
+
+#[cfg(windows)]
+pub(crate) fn facts(runner: Option<&Path>) -> Facts {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // The game's own D3D12 runtime decides what its host device can do.
+    let agility = runner.and_then(super::dxr::agility_dir);
+    let fit = |card: &super::hardware::Adapter| {
+        super::dxr::host_fit((card.luid.LowPart, card.luid.HighPart), agility.as_deref())
+    };
+    let mut facts = adapter_facts(super::hardware::adapters(), fit, live_hags);
+    // SAFETY: GlobalMemoryStatusEx fills the sized memory structure.
+    unsafe {
         let mut memory = MEMORYSTATUSEX {
             dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
             ..Default::default()
@@ -148,12 +156,16 @@ pub(crate) fn facts() -> Facts {
 }
 
 /// NVIDIA's version from the user-mode driver version `a.b.c.d` (e.g.
-/// 32.0.15.7216 → 572.16): the last digit of `c` and the four of `d`.
-pub(crate) fn nvidia_version(umd: u64) -> (u32, u32) {
+/// 32.0.15.7216 -> 572.16): the last digit of `c` and the four of `d`.
+pub(crate) fn nvidia_version(umd: u64) -> Option<(u32, u32)> {
     let c = ((umd >> 16) & 0xffff) as u32;
     let d = (umd & 0xffff) as u32;
+    // Only decode a complete version whose suffix fits the five-digit scheme.
+    if umd >> 48 == 0 || c % 10 == 0 || d > 9999 {
+        return None;
+    }
     let joined = (c % 10) * 10000 + d;
-    (joined / 100, joined % 100)
+    Some((joined / 100, joined % 100))
 }
 
 /// The oldest NVIDIA driver the Setup tab is happy with.
@@ -171,14 +183,14 @@ pub(crate) fn check_gpu(facts: &Facts) -> Check {
     if facts.gpu.is_empty() {
         return Check::new("gpu", title, Status::Info, "Could not be read.");
     }
-    let vram = format!("{} · {:.0} GB VRAM", facts.gpu, facts.vram_gb);
+    let vram = format!("{} \u{b7} {:.0} GB VRAM", facts.gpu, facts.vram_gb);
     match facts.vendor {
         0x10de => Check::new("gpu", title, Status::Ok, vram),
         0x1002 => Check::new(
             "gpu",
             title,
             Status::Info,
-            format!("{vram} · AMD Radeon (Experimental)"),
+            format!("{vram} \u{b7} AMD Radeon (Experimental)"),
         ),
         _ => Check::new("gpu", title, Status::Warn, vram),
     }
@@ -205,14 +217,15 @@ pub(crate) fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<
     if facts.vendor != 0x10de {
         return None;
     }
-    crate::instance::probe(exe.parent()?, || {
-        let code = command(exe)
-            .current_dir(root)
-            .arg("nvprofile")
-            .status()
-            .ok()?
-            .code();
-        Some(nvprofile_check(code))
+    let result = crate::instance::probe(exe.parent()?, || {
+        command(exe).current_dir(root).arg("nvprofile").status().ok()?.code()
+    });
+    Some(match result {
+        Err(error) if error.is::<crate::instance::InstallBusy>() => Check::new(
+            "nvprofile", "NVIDIA shader cache profile", Status::Info,
+            "Check pending. Recheck when the installation is no longer in use.",
+        ),
+        other => nvprofile_check(other.ok().flatten()),
     })
 }
 
@@ -365,24 +378,113 @@ pub(crate) fn hw_sch_mode() -> Option<u32> {
     (status.is_ok() && size == 4).then_some(data)
 }
 
-pub(crate) fn check_hags(facts: &Facts) -> Option<Check> {
-    (facts.vendor == 0x10de).then(|| hags_check(hw_sch_mode()))
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Hags {
+    #[default]
+    Unavailable,
+    Unsupported,
+    Disabled,
+    Enabled,
 }
 
-pub(crate) fn hags_check(mode: Option<u32>) -> Check {
-    let title = "Hardware-accelerated GPU scheduling";
-    match mode {
-        Some(2) => Check::new(
+fn live_hags(luid: LUID) -> Hags {
+    // SAFETY: each synchronous call borrows a correctly sized structure. The caps
+    // buffer stays alive until the query returns and the handle belongs to this call.
+    query_hags(
+        luid,
+        |open| unsafe { D3DKMTOpenAdapterFromLuid(open) },
+        |query| unsafe { D3DKMTQueryAdapterInfo(query) },
+        |close| unsafe { D3DKMTCloseAdapter(close) },
+    )
+}
+
+fn query_hags(
+    luid: LUID,
+    open: impl FnOnce(&mut D3DKMT_OPENADAPTERFROMLUID) -> NTSTATUS,
+    query: impl FnOnce(&mut D3DKMT_QUERYADAPTERINFO) -> NTSTATUS,
+    close: impl FnOnce(&D3DKMT_CLOSEADAPTER) -> NTSTATUS,
+) -> Hags {
+    let mut adapter = D3DKMT_OPENADAPTERFROMLUID {
+        AdapterLuid: luid,
+        hAdapter: 0,
+    };
+    if open(&mut adapter).is_err() {
+        return Hags::Unavailable;
+    }
+    let mut caps = D3DKMT_WDDM_2_7_CAPS::default();
+    let status = query(&mut D3DKMT_QUERYADAPTERINFO {
+        hAdapter: adapter.hAdapter,
+        Type: KMTQAITYPE_WDDM_2_7_CAPS,
+        pPrivateDriverData: (&raw mut caps).cast(),
+        PrivateDriverDataSize: std::mem::size_of_val(&caps) as u32,
+    });
+    let _ = close(&D3DKMT_CLOSEADAPTER {
+        hAdapter: adapter.hAdapter,
+    });
+    if status.is_err() {
+        return Hags::Unavailable;
+    }
+    // SAFETY: Value views the initialized WDDM 2.7 bitfield as a DWORD.
+    let value = unsafe { caps.Anonymous.Value };
+    match value & 0b11 {
+        0b11 => Hags::Enabled,  // HwSchSupported and HwSchEnabled
+        0b01 => Hags::Disabled, // HwSchSupported only
+        _ => Hags::Unsupported,
+    }
+}
+
+pub(crate) fn check_hags(facts: &Facts) -> Option<Check> {
+    (facts.vendor == 0x10de).then(|| hags_status(facts.hags, hw_sch_mode()))
+}
+
+const HAGS_TITLE: &str = "Hardware-accelerated GPU scheduling";
+
+pub(crate) fn hags_status(live: Hags, mode: Option<u32>) -> Check {
+    let title = HAGS_TITLE;
+    match (live, mode) {
+        (Hags::Enabled, _) => Check::new(
             "hags",
             title,
             Status::Ok,
             "On (needed for DLSS Frame Generation).",
         ),
-        Some(1) => Check::new(
+        (Hags::Unsupported, _) => Check::new(
+            "hags",
+            title,
+            Status::Info,
+            "The graphics card shown here does not support hardware scheduling.",
+        ),
+        (Hags::Disabled, Some(2)) => Check::new(
+            "hags",
+            title,
+            Status::Warn,
+            "Enabled in Windows settings but still inactive on this card. You may need to restart Windows.",
+        ),
+        (Hags::Disabled, _) => Check::new(
             "hags",
             title,
             Status::Warn,
             "Off: DLSS Frame Generation cannot run without it.",
+        )
+        .fix("Turn on", true, true),
+        (Hags::Unavailable, mode) => hags_check(mode),
+    }
+}
+
+pub(crate) fn hags_check(mode: Option<u32>) -> Check {
+    let title = HAGS_TITLE;
+    match mode {
+        Some(2) => Check::new(
+            "hags",
+            title,
+            Status::Ok,
+            "Enabled in Windows settings. The current state could not be checked.",
+        ),
+        Some(1) => Check::new(
+            "hags",
+            title,
+            Status::Warn,
+            "Disabled in Windows settings. The current state could not be checked.",
         )
         .fix("Turn on", true, true),
         // A missing override, an unknown mode or a failed read cannot establish Off (#269).
@@ -401,10 +503,9 @@ const REMAPPERS: &[(&str, &str)] = &[
     ("joytokey.exe", "JoyToKey"),
     ("antimicrox.exe", "AntiMicroX"),
 ];
-const OVERLAYS: &[(&str, &str)] = &[
-    ("rtss.exe", "RivaTuner Statistics Server"),
-    ("msiafterburner.exe", "MSI Afterburner"),
-];
+/// MSI Afterburner draws its on-screen display through RivaTuner Statistics
+/// Server, so Afterburner alone (overclocking, fan curves) hooks nothing.
+const OVERLAYS: &[(&str, &str)] = &[("rtss.exe", "RivaTuner Statistics Server")];
 
 pub(crate) fn running(list: &[(&str, &'static str)], procs: &[String]) -> Vec<&'static str> {
     let mut found: Vec<&'static str> = list
@@ -497,14 +598,51 @@ pub(crate) fn check_memory(facts: &Facts, cache_dir: &Path) -> Check {
     Check::new("memory", title, status, notes.join(" "))
 }
 
+/// DXR readiness of the card shown here, with the runner's NVIDIA driver
+/// profile where there is one. Read-only: nothing is created beyond one
+/// D3D12 device for the feature query, and no driver setting is written.
+pub(crate) fn check_dxr(facts: &Facts, exe: Option<&Path>) -> Option<Check> {
+    use crate::pcsetup::dxr::{Drs, RtMode, classify, dxr_check, repair_plan};
+    if facts.gpu.is_empty() {
+        return None;
+    }
+    let agility = exe.and_then(super::dxr::agility_dir);
+    let tier = host_tier(facts, |luid| super::dxr::query_tier(luid, agility.as_deref()));
+    let text = exe.and_then(Path::to_str);
+    let drs = match (facts.vendor, exe) {
+        (0x10de, Some(exe)) => super::dxr::read(exe),
+        _ => Drs::NotApplicable,
+    };
+    // The mode the game is actually started with, not the stored setting.
+    let dxr = classify(RtMode::from_config(crate::process::LAUNCH_RT), tier, &drs);
+    let stamped = || exe.is_some_and(super::review::vodka_runner);
+    // An unreadable restore point, or one another runner still needs,
+    // blocks a new repair here as it would in the helper.
+    let backup = super::dxr::load_backup();
+    let free = match (&backup, text) {
+        (Ok(None), _) => true,
+        (Ok(Some(old)), Some(t)) => {
+            !old.outstanding(|other| if other.eq_ignore_ascii_case(t) { drs.clone() } else { super::dxr::read(Path::new(other)) })
+        }
+        _ => false,
+    };
+    let repair = text.is_some_and(|t| repair_plan(t, &drs).is_ok()) && stamped() && free;
+    let restore = text.is_some_and(|t| backup.as_ref().ok().and_then(Option::as_ref).is_some_and(|b| b.restorable(t, &drs)));
+    let app = exe
+        .and_then(Path::file_name)
+        .map_or_else(|| "vodka.exe".into(), |n| n.to_string_lossy().into_owned());
+    Some(dxr_check(&dxr, &facts.gpu, &app, &drs, repair, restore))
+}
+
 /// Every check, for the launcher's config and the settings it read.
 pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) -> Vec<Check> {
-    let facts = facts();
+    let facts = facts(setup_runner(&config.paths.larp_exe).ok());
     let procs = processes();
     let mut checks = vec![check_gpu(&facts)];
     checks.extend(check_driver(&facts));
+    checks.extend(check_dxr(&facts, setup_runner(&config.paths.larp_exe).ok()));
     checks.extend(check_preset(&facts, console, texture));
-    checks.push(check_pagefile(&facts));
+    checks.push(check_pagefile());
     if let Ok(exe) = setup_runner(&config.paths.larp_exe) {
         if let Some(reason) = crate::cpu::incompatibility(exe) {
             checks.push(cpu_check(reason));
@@ -523,7 +661,6 @@ pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &
 }
 
 pub(crate) enum SetupFix<'a> {
-    Pagefile,
     Hags,
     NvProfile(&'a Path),
     GpuPref(&'a Path),
@@ -533,7 +670,8 @@ pub(crate) enum SetupFix<'a> {
 // An explicit fix can arrive independently of the last automatic check.
 pub(crate) fn setup_fix<'a>(id: &str, exe: &'a Path) -> Result<SetupFix<'a>> {
     match id {
-        "pagefile" => Ok(SetupFix::Pagefile),
+        // Only through its reviewed preview (pc_setup_preview / pc_setup_apply).
+        "pagefile" | "dxr" => bail!("Review this change in System first."),
         "hags" => Ok(SetupFix::Hags),
         "nvprofile" => Ok(SetupFix::NvProfile(setup_runner(exe)?)),
         "gpupref" => Ok(SetupFix::GpuPref(setup_runner(exe)?)),
@@ -542,22 +680,10 @@ pub(crate) fn setup_fix<'a>(id: &str, exe: &'a Path) -> Result<SetupFix<'a>> {
     }
 }
 
-fn pagefile_fix_script(sys_drive: &str) -> String {
-    let drive = extract_drive(sys_drive).unwrap_or_else(|| "C:".into());
-    format!(
-        "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management' -Name PagingFiles -Type MultiString -Value '{drive}\\pagefile.sys 0 0'"
-    )
-}
-
 /// Applies the system fix of check `id` (the preset is the frontend's).
 pub(crate) fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
     let _installation = crate::instance::lock_setup(id, root, config)?;
     match setup_fix(id, &config.paths.larp_exe)? {
-        SetupFix::Pagefile => {
-            let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-            elevated_powershell(&pagefile_fix_script(&sys_drive))?;
-            Ok("Pagefile set to System Managed. Restart Windows to apply it.".into())
-        }
         SetupFix::Hags => {
             elevated_powershell(
                 "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers' -Name HwSchMode -Type DWord -Value 2",
@@ -592,6 +718,189 @@ mod tests {
     use super::*;
 
     #[test]
+    fn busy_nvidia_profile_check_stays_visible_without_running_the_core() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let _guard = crate::instance::lock_install(root).unwrap();
+        let facts = Facts { vendor: 0x10de, ..Default::default() };
+        let check = check_nvprofile(&facts, &root.join("absent.exe"), root).unwrap();
+        assert_eq!(check.id, "nvprofile");
+        assert_eq!(check.status, Status::Info);
+        assert!(check.detail.contains("Recheck"));
+        assert!(check.fix.is_none());
+    }
+
+    #[test]
+    fn setup_queries_only_the_displayed_nvidia_card_even_without_a_driver_version() {
+        let card = |id, vendor, umd| super::super::hardware::Adapter {
+            luid: LUID {
+                LowPart: id,
+                HighPart: -1,
+            },
+            gpu: format!("Card {id}"),
+            vendor,
+            vram: 8 << 30,
+            umd,
+        };
+        let second = || card(2, 0x10de, Some((32u64 << 48) | (15 << 16) | 7242));
+        let discrete = |_: &super::super::hardware::Adapter| super::super::dxr::HostFit::Discrete;
+        let facts = adapter_facts(vec![card(1, 0x10de, None), second()], discrete, |luid| {
+            assert_eq!((luid.LowPart, luid.HighPart), (1, -1));
+            Hags::Disabled
+        });
+        assert_eq!(facts.adapters, 2);
+        assert_eq!(facts.gpu, "Card 1");
+        assert_eq!(facts.nvidia_driver, None);
+        assert_eq!(facts.hags, Hags::Disabled);
+
+        let facts = adapter_facts(vec![second(), card(3, 0x8086, None)], discrete, |luid| {
+            assert_eq!(luid.LowPart, 2);
+            Hags::Unavailable
+        });
+        assert_eq!(facts.nvidia_driver, Some((572, 42)));
+        assert_eq!(facts.hags, Hags::Unavailable);
+        for cards in [vec![], vec![card(3, 0x1002, None), second()]] {
+            let facts = adapter_facts(cards, discrete, |_| panic!("unexpected live query"));
+            assert!(check_hags(&facts).is_none());
+        }
+    }
+
+    #[test]
+    fn setup_shows_the_adapter_the_runtime_host_device_selects() {
+        use super::super::dxr::HostFit::{self, Discrete, Integrated, Unusable};
+        let card = |id: u32, vendor| super::super::hardware::Adapter {
+            luid: LUID { LowPart: id, HighPart: 0 },
+            gpu: format!("Card {id}"),
+            vendor,
+            vram: 8 << 30,
+            umd: Some((32u64 << 48) | (15 << 16) | 7242),
+        };
+        let fits = |table: &'static [(u32, HostFit)]| {
+            move |c: &super::super::hardware::Adapter| table.iter().find(|(id, _)| *id == c.luid.LowPart).unwrap().1
+        };
+        let pick = |cards, table| adapter_facts(cards, fits(table), |_| Hags::Enabled);
+        // Hybrid laptop with the integrated GPU listed first: the discrete one.
+        let hybrid = pick(vec![card(1, 0x8086), card(2, 0x10de)], &[(1, Integrated), (2, Discrete)]);
+        assert_eq!((hybrid.gpu.as_str(), hybrid.vendor, hybrid.luid), ("Card 2", 0x10de, Some((2, 0))));
+        assert_eq!((hybrid.adapters, hybrid.hags, hybrid.nvidia_driver), (2, Hags::Enabled, Some((572, 42))));
+        // The first adapter cannot make the host device: skipped.
+        let failed = pick(vec![card(1, 0x10de), card(2, 0x1002)], &[(1, Unusable), (2, Discrete)]);
+        assert_eq!((failed.gpu.as_str(), failed.vendor), ("Card 2", 0x1002));
+        // Only integrated GPUs work: the first usable one.
+        let uma = pick(vec![card(1, 0x10de), card(2, 0x8086), card(3, 0x1002)], &[(1, Unusable), (2, Integrated), (3, Integrated)]);
+        assert_eq!(uma.gpu, "Card 2");
+        // DXGI's order decides between discrete GPUs, and probing stops there.
+        let mut probed = Vec::new();
+        let first = adapter_facts(
+            vec![card(1, 0x1002), card(2, 0x10de)],
+            |c: &super::super::hardware::Adapter| {
+                probed.push(c.luid.LowPart);
+                Discrete
+            },
+            |_| Hags::Enabled,
+        );
+        assert_eq!((first.gpu.as_str(), probed), ("Card 1", vec![1]));
+        // Nothing usable: the first card is still named, marked unusable.
+        let none = pick(vec![card(1, 0x10de), card(2, 0x8086)], &[(1, Unusable), (2, Unusable)]);
+        assert_eq!((none.gpu.as_str(), none.luid, none.host_usable), ("Card 1", Some((1, 0)), false));
+        for usable in [&hybrid, &failed, &uma, &first] {
+            assert!(usable.host_usable, "{}", usable.gpu);
+        }
+        assert!(!pick(vec![], &[]).host_usable);
+        assert!(pick(vec![], &[]).gpu.is_empty());
+    }
+
+    #[test]
+    fn an_unusable_fallback_adapter_is_never_queried_for_dxr() {
+        use crate::pcsetup::dxr::{Drs, DxrKind, RtMode, classify};
+        let facts = |host_usable| Facts {
+            gpu: "Card 1".into(),
+            vendor: 0x10de,
+            luid: Some((1, 0)),
+            host_usable,
+            ..Facts::default()
+        };
+        // The fallback's own device could pass; it is not asked.
+        let fallback = host_tier(&facts(false), |_| panic!("DXR query on an unusable fallback adapter"));
+        assert_eq!(fallback, TierQuery::Failed { stage: Stage::Device, hresult: 0x887A_0004_u32 as i32 });
+        let dxr = classify(RtMode::Hardware, fallback, &Drs::NotApplicable);
+        assert_eq!((dxr.kind, dxr.tier), (DxrKind::QueryFailed, None));
+        // A default (unknown) card fails closed the same way.
+        assert_eq!(host_tier(&Facts::default(), |_| TierQuery::Tier(11)), fallback);
+        // The selected usable card is queried by its own LUID.
+        let usable = host_tier(&facts(true), |luid| {
+            assert_eq!(luid, Some((1, 0)));
+            TierQuery::Tier(11)
+        });
+        assert_eq!(classify(RtMode::Hardware, usable, &Drs::NotApplicable).kind, DxrKind::Supported);
+    }
+
+    #[test]
+    fn failed_hags_open_never_queries_or_closes() {
+        let state = query_hags(
+            LUID::default(),
+            |_| NTSTATUS(-1),
+            |_| panic!("query after failed open"),
+            |_| panic!("close after failed open"),
+        );
+        assert_eq!(state, Hags::Unavailable);
+    }
+
+    #[test]
+    fn wddm_caps_and_query_failures_close_the_opened_adapter() {
+        for (bits, expected) in [
+            (None, Hags::Unavailable),
+            (Some(0b00), Hags::Unsupported),
+            (Some(0b10), Hags::Unsupported),
+            (Some(0b01), Hags::Disabled),
+            (Some(0b11), Hags::Enabled),
+            (Some(0b111), Hags::Enabled),
+            (Some(0b101), Hags::Disabled),
+        ] {
+            let mut closed = false;
+            let state = query_hags(
+                LUID {
+                    LowPart: 5,
+                    HighPart: -1,
+                },
+                |open| {
+                    assert_eq!(
+                        (open.AdapterLuid.LowPart, open.AdapterLuid.HighPart),
+                        (5, -1)
+                    );
+                    open.hAdapter = 7;
+                    NTSTATUS(0)
+                },
+                |query| {
+                    assert_eq!(query.hAdapter, 7);
+                    assert_eq!(query.Type, KMTQAITYPE_WDDM_2_7_CAPS);
+                    assert_eq!(
+                        query.PrivateDriverDataSize as usize,
+                        std::mem::size_of::<D3DKMT_WDDM_2_7_CAPS>()
+                    );
+                    let Some(bits) = bits else {
+                        return NTSTATUS(-1);
+                    };
+                    // SAFETY: query_hags supplies a live, aligned caps buffer of the size above.
+                    unsafe {
+                        (*query.pPrivateDriverData.cast::<D3DKMT_WDDM_2_7_CAPS>())
+                            .Anonymous
+                            .Value = bits;
+                    }
+                    NTSTATUS(0)
+                },
+                |close| {
+                    assert_eq!(close.hAdapter, 7);
+                    closed = true;
+                    NTSTATUS(0)
+                },
+            );
+            assert!(closed);
+            assert_eq!(state, expected);
+        }
+    }
+
+    #[test]
     fn free_gb_handles_verbatim_paths_missing_leaf_dirs_and_rejects_shell_metachars() {
         let dir = tempfile::tempdir().unwrap();
         let nested_missing = dir.path().join("uncreated").join("cache");
@@ -607,14 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn pagefile_fix_script_sanitizes_system_drive_and_elevated_quotes_unicode() {
-        let clean = pagefile_fix_script(r"d:\");
-        assert!(clean.contains(r"-Value 'D:\pagefile.sys 0 0'"), "{clean}");
-
-        let tainted = pagefile_fix_script("'; calc.exe; #");
-        assert!(tainted.contains(r"-Value 'C:\pagefile.sys 0 0'"), "{tainted}");
-        assert!(!tainted.contains("calc.exe"), "{tainted}");
-
+    fn elevated_powershell_quotes_unicode_single_quotes() {
         let outer = elevated_powershell_command("Write-Host 'a' \u{2019}b");
         assert!(outer.contains("''a''"), "{outer}");
         assert!(outer.contains("\u{2019}\u{2019}b"), "{outer}");

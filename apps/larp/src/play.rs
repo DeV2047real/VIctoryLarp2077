@@ -383,6 +383,13 @@ fn package_launch(args: &[OsString]) -> anyhow::Result<(PathBuf, Command)> {
         })?;
         println!("This build is now {}", target.display());
     }
+    // Its replacement shaders with it: they and the program are of one version, or it refuses to start.
+    if let Some(own) = me.parent().map(|dir| dir.join("shader-replace")).filter(|dir| dir.is_dir()) {
+        let theirs = home.join("bin").join("shader-replace");
+        if !same_file(&own, &theirs) && !same_folder(&own, &theirs) {
+            replace_folder(&own, &theirs).with_context(|| format!("copying this build's shaders to {}", theirs.display()))?;
+        }
+    }
 
     // The game's folder: named on the command line, the current folder, or the launcher's setting.
     let named = args
@@ -520,6 +527,51 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The files under `dir`, by their paths from it, in order.
+fn files_under(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let (mut found, mut folders) = (Vec::new(), vec![dir.to_path_buf()]);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if let Ok(name) = path.strip_prefix(dir) {
+                found.push(name.to_path_buf());
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Whether two folders hold the same files with the same contents.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    match (files_under(a), files_under(b)) {
+        (Ok(x), Ok(y)) => x == y && x.iter().all(|f| same_contents(&a.join(f), &b.join(f))),
+        _ => false,
+    }
+}
+
+/// Puts a copy of `from` in `to`'s place: whole beside it first, so a copy cut short leaves `to`
+/// as it was.
+fn replace_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    let new = to.with_extension("new");
+    if new.exists() {
+        std::fs::remove_dir_all(&new)?;
+    }
+    for file in files_under(from)? {
+        let at = new.join(&file);
+        if let Some(parent) = at.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(from.join(&file), at)?;
+    }
+    if to.exists() {
+        std::fs::remove_dir_all(to)?;
+    }
+    std::fs::rename(new, to)
+}
+
 fn same_contents(a: &Path, b: &Path) -> bool {
     let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
     if ma.len() != mb.len() {
@@ -586,6 +638,23 @@ fn kill_children_with_me() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_builds_shaders_take_the_packages_place_whole() {
+        let root = std::env::temp_dir().join(format!("larp-play-shaders-{}", std::process::id()));
+        let (own, package) = (root.join("own"), root.join("shader-replace"));
+        std::fs::create_dir_all(own.join("nvidia-od")).unwrap();
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(own.join("a.dxil"), "new").unwrap();
+        std::fs::write(own.join("nvidia-od").join("b.dxil"), "b").unwrap();
+        std::fs::write(package.join("a.dxil"), "old").unwrap();
+        std::fs::write(package.join("retired.dxil"), "old").unwrap();
+        assert!(!same_folder(&own, &package));
+        replace_folder(&own, &package).unwrap();
+        assert!(same_folder(&own, &package));
+        assert!(!package.join("retired.dxil").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_handed_back_run_reads_back_the_same() {

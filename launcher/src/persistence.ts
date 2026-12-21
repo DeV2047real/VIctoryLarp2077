@@ -1,10 +1,11 @@
 import { segmentedTitleControls, titleSwitchOff } from './controls'
 import { flashSaved, setNotice, updateSyncPill } from './feedback'
 import { t } from './i18n'
-import { el, formatChoiceLabel, frameGenerationOptions, settingValue } from './render'
+import { settingCopy } from './pages/settings/copy'
+import { el, formatChoiceLabel, frameGenerationOptions, isLaunchModified, settingValue } from './render'
 import { vendor } from './runtimePlan'
 import { state } from './state'
-import { type LinuxOptions, type Values } from './types'
+import type { LaunchOptions, LinuxOptions, Values } from './types'
 import { views } from './views'
 import { invoke } from '@tauri-apps/api/core'
 
@@ -24,8 +25,29 @@ function reportSaveFailure(error: unknown, retry?: () => Promise<void>): void {
 
 type ConfigEdit = { key: 'cacheDir' | 'larpExe' | 'gameDir', value: string, gameFile?: string } | { key: 'linux', value: LinuxOptions } | { key: 'rememberWindowState', value: boolean }
 
+function forkDefaultProfile(): void {
+  const names = Object.keys(state.config.profiles).map(name => name.toLowerCase())
+  let index = 1
+  while (names.includes(`profile ${index}`)) index++
+  state.config.activeProfile = `Profile ${index}`
+  views.refreshProfileControls()
+}
+
 function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Promise<void>): Promise<void> {
   if (state.boot?.platform?.importPath) return Promise.reject(t('Review the previous settings before saving or playing.'))
+  const localLaunchKeys = new Set<string>([
+    'mfgUnlocker',
+    'ultimateEdition',
+    'viceCityPack',
+    'gameLanguage',
+    'disableNativeMods',
+    'autoMinimize',
+    'autoRuntimes',
+    'gpuCrashDiagnostics',
+  ])
+  if (state.config.activeProfile === 'Default' && Object.keys(state.boot.defaultLaunch)
+    .some(key => !localLaunchKeys.has(key) && isLaunchModified(key as keyof LaunchOptions))) forkDefaultProfile()
+  const duringProfileEdit = !!state.editingProfile
   const snapshot = structuredClone(state.config)
   state.saveError = undefined
   state.savingCount++
@@ -33,6 +55,11 @@ function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Pr
   const write = state.configQueue.then(async () => {
     // Resolve staged fields when the queued write starts. A failed edit must
     // never redirect an update or leak into a later, unrelated save.
+    if (duringProfileEdit) {
+      snapshot.activeProfile = state.config.activeProfile
+      snapshot.profiles = structuredClone(state.config.profiles)
+      snapshot.launch = structuredClone(state.config.launch)
+    }
     snapshot.paths.cacheDir = state.config.paths.cacheDir
     snapshot.paths.larpExe = state.config.paths.larpExe
     snapshot.paths.gameDir = state.config.paths.gameDir
@@ -57,6 +84,7 @@ function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Pr
   })
   state.configQueue = write
     .then(() => {
+      if (edit?.key !== 'larpExe') state.runtimeAuto?.changed()
       if (flashLabel) flashSaved(t('Saved · {0}', t(flashLabel)))
     })
     .catch(error => {
@@ -81,7 +109,7 @@ function flushSettingWrites(flashLabel?: string): Promise<void> {
   state.pendingSettingWrites = {}
 
   if (!state.config.paths.dataDir) {
-    reportSaveFailure(t('Set the data folder in Settings → Folders to save settings.ini.'))
+    reportSaveFailure(t('Set the data folder in Settings → Launcher → Folders to save settings.ini.'))
     return Promise.resolve()
   }
 
@@ -90,12 +118,19 @@ function flushSettingWrites(flashLabel?: string): Promise<void> {
   const request = ++state.settingsRequest
   updateSyncPill()
   const dataDir = state.config.paths.dataDir
-  const write = state.settingsQueue.then(() => invoke<Values>('save_settings', { dataDir, changes: batch }))
+  const write = state.settingsQueue.then(async () => {
+    if (state.config.activeProfile === 'Default' && Object.values(batch).some(value => value !== 'default')) {
+      forkDefaultProfile()
+      await saveConfig()
+    }
+    return invoke<Values>('save_settings', { dataDir, changes: batch })
+  })
   let failed = false
   state.settingsQueue = write
     .then(result => {
       if (request !== state.settingsRequest) return
       state.values = result
+      state.runtimeAuto?.changed()
       if (flashLabel) flashSaved(t('Saved · {0}', t(flashLabel)))
     })
     .catch(error => {
@@ -133,7 +168,7 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
     }
   }
 
-  const readable = label ?? state.definitions.get(key)?.label ?? key
+  const readable = label ?? settingCopy[key]?.label ?? state.definitions.get(key)?.label ?? key
   // A default write can mean Off, Borderless or Full depending on the control.
   const option = segmentedTitleControls[key]?.find(opt => opt.matches?.includes(nextValue) ?? opt.value === nextValue)
   const valLabel = option ? t(option.label)
@@ -162,14 +197,22 @@ async function refreshSettings(report = false): Promise<void> {
   if (state.savingCount > 0 || Object.keys(state.pendingSettingWrites).length > 0 || !state.config.paths.dataDir) return
   const request = ++state.settingsRequest
   try {
-    const snapshot = await invoke<Values>('load_settings', { dataDir: state.config.paths.dataDir })
+    const args = { dataDir: state.config.paths.dataDir }
+    const [snapshot, observed] = await Promise.all([
+      invoke<Values>('load_settings', args),
+      state.process?.active && state.process.kind === 'play' ? state.vramObserved
+        : invoke<import('./budget').VramObserved | null>('load_vram_observed', args).catch(() => null),
+    ])
     if (request !== state.settingsRequest) return
     const changed = !state.settingsLoaded || JSON.stringify(snapshot) !== JSON.stringify(state.values)
+      || JSON.stringify(observed ?? undefined) !== JSON.stringify(state.vramObserved)
+    state.vramObserved = observed ?? undefined
     state.settingsLoaded = true
     state.values = snapshot
     if (changed) {
+      state.runtimeAuto?.changed()
       if (state.tab === 'Play') views.updateQuickGraphics()
-      else if (state.tab === 'Settings' && (state.search || state.changedOnly || state.settingsTab !== 'folders')) views.refreshSettingsViewPreservingFocus()
+      else if (state.tab === 'Settings' && (state.search || state.changedOnly || state.settingsTab !== 'launcher')) views.refreshSettingsViewPreservingFocus()
     }
     if (report) setNotice(t('Reloaded settings.ini from disk.'))
   } catch (error) {
@@ -179,6 +222,7 @@ async function refreshSettings(report = false): Promise<void> {
 
 export {
   flushSettingWrites,
+  forkDefaultProfile,
   refreshSettings,
   reportSaveFailure,
   saveConfig,

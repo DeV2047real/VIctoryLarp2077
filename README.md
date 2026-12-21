@@ -4,7 +4,7 @@ larp is a compatibility layer that runs Xbox Series titles natively on Windows, 
 **VIctoryLarp2077** is a fork of [larp-amd](https://github.com/iceboerg00/larp-amd) 4.6, which keeps
 larp-amd's steady frame pacing and adds the lighting fixes NVIDIA cards need. It also ports the stability
 fixes of larp v1.2.5 and v1.2.6-rc.1, and has a DualSense-friendly settings menu in Darner's style.
-Since the VODKA rebase its engine is [VODKA](https://github.com/skuza-oss/vodka) 0.5.5's (pipeline warm-up,
+Since the VODKA rebase its engine is [VODKA](https://github.com/skuza-oss/vodka)'s, now 0.9.0-rc.4 (pipeline warm-up,
 deferred command lists, HDR, ray reconstruction, crowd and traffic density, built-in ultrawide), with this
 fork's menu, pause-menu rows, PlayStation buttons and launcher support on top.
 
@@ -97,7 +97,7 @@ XeSS's first start downloads Intel's XeSS SDK once (77 MB) into `bin\xess`.
 The settings are on tabs, as Americas Launcher lays out the CNF runner's: Display, Controls, Upscaling,
 Frames, then the untested ones: Quality, Shadows, Textures, Water (and volumetrics).
 
-**Menu style, export and import** (Display tab, Menu): *Menu style* switches between the classic text panel
+**Menu style, export and import** (Display tab, Menu): *Menu style* switches between VODKA 0.9.0's F10 menu (classic)
 and the new full-screen look ported from LarpCity v1.3.0 (see-through background and text size set beside it).
 *Export settings* writes every F10 setting to `larp-settings-export.ini` beside `settings.ini` and shows it in
 Explorer; *Import settings* reads such a file, from this build or from LarpCity (its texture options are read

@@ -6,6 +6,27 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **VODKA 0.9.0-rc.4** (skuza-oss/vodka; a release candidate, not VODKA's final 0.9.0), with everything since 0.7.6:
+  * **Smooth frame pacing** (F10, on by default): even gaps between frames when the game runs below the frame limit.
+    With it a high-resolution frame timer, triple buffering and Reflex fixes.
+  * **Fewer hitches when driving**: one texture that is not ready no longer holds the others back, and used graphics
+    memory is let go of outside the drawing's own locks.
+  * **Picture fixes**: flickering clothes on NVIDIA, shimmering fabric and bridges, bright specks in headlights on
+    roads, flashing windows at night, grey flashes of hair, shine and local shadows, and Ray Reconstruction at cuts.
+  * **New settings**: a less yellow picture, stick sensitivity and curves, DLSS 5's live controls, the performance
+    overlay's key, corner and opacity. **Rain Fix is on by default** (free roam only).
+  * Photo mode's pictures are tone mapped when HDR is on.
+* **Kept from this build**: the painted Runner Options menu (the new settings are in it), Reflex 2 Frame Warp
+  build 21 with its draw ahead, 5x and 6x frame generation, screenshots, the phone's browser, live pictures,
+  adaptive triggers and the PS button. VODKA 0.9.0 pauses Frame Warp where the game draws its HUD into
+  the picture (it does at 4K); this build does not, unless `LARP_FRAME_WARP_HUD_GUARD=1` is set.
+* **Menu style: classic is now VODKA 0.9.0's new F10 menu**, with this build's rows (menu style, export, import,
+  exit) at the end of its Advanced tab.
+* **The painted menu's see-through setting shows the game behind it.**
+* **A build brings its own replacement shaders.** A launcher's build used those of the release unpacked in
+  `%LOCALAPPDATA%\larp`, which can be older than the build (0.9.0 refuses to start with 0.7.6's). It now uses the
+  ones built with it, and `play` puts them into the package with the program.
+* **First start after this update**: NVIDIA cards rebuild 10,872 graphics programs once.
 * **Loading a save no longer crashes with the radio mod.** The Bluetooth station's wheel icon was our texture put in
   The Vault's picture slot; when the game unloaded that picture (loading a save does) it freed what was in the slot,
   ours and our pixels, and the mod went on using the freed texture: crashes in the texture streaming afterwards, in

@@ -29,6 +29,8 @@
     "look.reset.title": "Einstellungen auf Standard zurücksetzen?",
     "look.reset.yes": "Ja",
     "look.section.blur": "Bewegungsunschärfe",
+    "look.section.sticks": "Controller-Sticks",
+    "look.section.neural": "Neural Rendering",
     "look.section.camera": "Kamera",
     "look.section.detail": "Detail",
     "look.section.generation": "Bildgenerierung",

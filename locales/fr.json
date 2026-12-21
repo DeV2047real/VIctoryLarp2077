@@ -29,6 +29,8 @@
     "look.reset.title": "Rétablir les paramètres par défaut ?",
     "look.reset.yes": "Oui",
     "look.section.blur": "Flou de mouvement",
+    "look.section.sticks": "Sticks de la manette",
+    "look.section.neural": "Rendu neuronal",
     "look.section.camera": "Caméra",
     "look.section.detail": "Détail",
     "look.section.generation": "Génération d’images",

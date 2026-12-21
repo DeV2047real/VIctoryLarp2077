@@ -29,6 +29,8 @@
     "look.reset.title": "Przywrócić ustawienia domyślne?",
     "look.reset.yes": "Tak",
     "look.section.blur": "Rozmycie ruchu",
+    "look.section.sticks": "Gałki kontrolera",
+    "look.section.neural": "Renderowanie neuronowe",
     "look.section.camera": "Kamera",
     "look.section.detail": "Szczegóły",
     "look.section.generation": "Generowanie klatek",
