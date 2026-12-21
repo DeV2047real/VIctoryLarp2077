@@ -95,7 +95,14 @@ pub unsafe fn detour(
     }
     // SAFETY: mapped code, by contract.
     if unsafe { std::slice::from_raw_parts(target as *const u8, len) } != displaced {
-        return Err(DetourError::OtherCode(target));
+        // [nvfix] Another mod (Homestead) put its jump there first: ours goes in front of it.
+        // SAFETY: mapped code, by contract; a jump's bytes are whole instructions.
+        let Some((jump, relative)) = (unsafe { another_hook(target) }) else {
+            return Err(DetourError::OtherCode(target));
+        };
+        tracing::info!(target = format_args!("{target:#x}"), "detour: another mod hooks this function; ours goes before it");
+        // SAFETY: as ours, the jump the other mod placed being whole and branched into by none.
+        return unsafe { detour(target, &jump, &relative, hook, original) };
     }
     let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
     let serves = |&(page, used): &(usize, usize)| page.abs_diff(target) <= REACH && used + SLOT <= PAGE;
@@ -161,6 +168,21 @@ pub unsafe fn detour(
         "detour: placed"
     );
     Ok(())
+}
+
+/// The jump another mod's detour left at `target`, and where its displacement lies: `jmp rel32`
+/// (moved like a RIP-relative operand) or `jmp [rip+0]; imm64`. `None` for anything else.
+///
+/// # Safety
+/// `target` is mapped code with at least 14 readable bytes.
+unsafe fn another_hook(target: usize) -> Option<(Vec<u8>, Vec<usize>)> {
+    // SAFETY: by contract.
+    let code = unsafe { std::slice::from_raw_parts(target as *const u8, JUMP_LEN) };
+    match code {
+        [0xE9, ..] => Some((code[..5].to_vec(), vec![1])),
+        [0xFF, 0x25, 0, 0, 0, 0, ..] => Some((code.to_vec(), Vec::new())),
+        _ => None,
+    }
 }
 
 /// The 32-bit displacement that takes a five-byte jump or call at `target`
@@ -365,4 +387,45 @@ pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), De
     new[1..5].copy_from_slice(&to.to_le_bytes());
     // SAFETY: as this function's contract.
     unsafe { patch(target, old, &new) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, VirtualAlloc};
+
+    static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+
+    extern "system" fn ours() -> u32 {
+        // SAFETY: the copy `detour` stored, with the function's signature.
+        let original: extern "system" fn() -> u32 = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
+        original() + 10
+    }
+
+    #[test]
+    fn ours_goes_before_another_mods_jump() {
+        // SAFETY: a page of our own, made executable; the code written is whole.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), PAGE, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as usize;
+            assert_ne!(page, 0);
+            let (function, theirs) = (page, page + 0x100);
+            // the function: mov eax, 1; ret (padded), and the other mod's: mov eax, 2; ret
+            let code: [u8; 16] = [0xB8, 1, 0, 0, 0, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC];
+            std::ptr::copy_nonoverlapping(code.as_ptr(), function as *mut u8, code.len());
+            std::ptr::copy_nonoverlapping([0xB8u8, 2, 0, 0, 0, 0xC3].as_ptr(), theirs as *mut u8, 6);
+            // the other mod's jump over its first bytes
+            let rel = (theirs as i64 - (function + 5) as i64) as i32;
+            *(function as *mut u8) = 0xE9;
+            std::ptr::copy_nonoverlapping(rel.to_le_bytes().as_ptr(), (function + 1) as *mut u8, 4);
+
+            detour(function, &code[..6], &[], ours as *const () as usize, &ORIGINAL).expect("chained");
+            let call: extern "system" fn() -> u32 = std::mem::transmute(function);
+            assert_eq!(call(), 12, "ours, then the other mod's");
+
+            // anything else that is not the expected code is still refused
+            let other = page + 0x200;
+            std::ptr::copy_nonoverlapping([0x90u8; 16].as_ptr(), other as *mut u8, 16);
+            assert!(matches!(detour(other, &code[..6], &[], ours as *const () as usize, &ORIGINAL), Err(DetourError::OtherCode(_))));
+        }
+    }
 }

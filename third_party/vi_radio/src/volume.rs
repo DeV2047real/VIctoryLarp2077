@@ -1,6 +1,8 @@
 //! The car radio's volume from the radio wheel: while the wheel is open, the right / left trigger (R2 / L2; up / down
 //! arrow on the keyboard) turn it up / down a step of 10 %, for every station (pad.rs reads the buttons). It is the game's own
-//! radio volume, the one its settings have (0..10); the game reads it all the time. It is not saved: the next start,
+//! radio volume, the one its settings have (0..10). The game does not hear that value change live (2026-12-21: the
+//! log showed 10 -> 0 and back with no change heard), so this mod's own audio (Spotify, On Demand, local files) is
+//! scaled by it here (`gain`, inject.rs), against the settings value read at the first press. It is not saved: the next start,
 //! or a change of the game's audio settings, brings back the value set there. The wheel shows "Volume 60%" in the
 //! song title's place for a moment. `volume_buttons = false` in vi_radio.toml turns it off.
 //!
@@ -20,6 +22,13 @@ const SHOW_MS: u64 = 1500;
 
 pub static ON: AtomicBool = AtomicBool::new(true);
 static SHOWN_KEY: AtomicU32 = AtomicU32::new(0);
+/// The game's volume at the first press (its settings value); u32::MAX before.
+static BASE: AtomicU32 = AtomicU32::new(u32::MAX);
+/// What our own audio (Spotify, On Demand, local files) is multiplied by: the volume set here over the settings value
+/// (f32 bits). The game does not take the value written from its settings live, so its sound would not change.
+static GAIN: AtomicU32 = AtomicU32::new(0x3F80_0000);
+/// The most our audio is raised over the settings value.
+const GAIN_MAX: f32 = 2.0;
 static SHOWN_UNTIL: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,6 +56,15 @@ fn turned(v: u32, t: Turn) -> Option<u32> {
 
 fn text_key(v: u32) -> u32 { crate::songs::joaat(&format!("vi_radio_volume_{v}")) }
 
+/// Our audio's level at volume `v` when the settings have `base`: in proportion, at most [`GAIN_MAX`].
+fn gain_for(base: u32, v: u32) -> f32 {
+    let base = if base == 0 || base > MAX { MAX } else { base };
+    (v as f32 / base as f32).min(GAIN_MAX)
+}
+
+/// What the radio mod's own audio is multiplied by (1.0 until the volume is turned here).
+pub fn gain() -> f32 { f32::from_bits(GAIN.load(Ordering::Relaxed)) }
+
 /// Turn the radio up or down a step (the pad thread; only with the wheel open).
 pub fn turn(t: Turn) {
     static BAD: AtomicBool = AtomicBool::new(false);
@@ -58,7 +76,10 @@ pub fn turn(t: Turn) {
         return;
     };
     if v != was { unsafe { std::ptr::write_volatile((image + VOLUME) as *mut u32, v) }; }
-    log(&format!("volume: {was} -> {v}"));
+    let _ = BASE.compare_exchange(u32::MAX, was, Ordering::Relaxed, Ordering::Relaxed);
+    let g = gain_for(BASE.load(Ordering::Relaxed), v);
+    GAIN.store(g.to_bits(), Ordering::Relaxed);
+    log(&format!("volume: {was} -> {v} (our audio x{g:.2})"));
     // the texts for the wheel, made at the first press (the text hooks are in by then, or it goes without)
     static TEXTS: OnceLock<()> = OnceLock::new();
     if TEXTS.get().is_none() && (0..=MAX).all(|n| crate::songs::add_text(text_key(n), &format!("Volume {}%", n * 100 / MAX))) { let _ = TEXTS.set(()); }
@@ -82,6 +103,17 @@ mod tests {
         assert_eq!(turned(MAX, Turn::Up), Some(MAX));
         assert_eq!(turned(0, Turn::Down), Some(0));
         assert_eq!(turned(11, Turn::Down), None); // not a volume
+    }
+
+    #[test]
+    fn our_audio_follows_the_volume_from_the_settings_value() {
+        assert_eq!(gain_for(8, 8), 1.0);
+        assert_eq!(gain_for(8, 4), 0.5);
+        assert_eq!(gain_for(8, 0), 0.0);
+        assert_eq!(gain_for(8, 10), 1.25);
+        assert_eq!(gain_for(2, 10), GAIN_MAX);
+        assert_eq!(gain_for(0, 5), 0.5);
+        assert_eq!(gain(), 1.0);
     }
 
     #[test]

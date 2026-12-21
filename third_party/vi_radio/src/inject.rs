@@ -316,6 +316,8 @@ unsafe fn replace(wp: usize) {
         CARRIER_DB.store(h.to_bits(), Ordering::Relaxed);
         10f32.powf(h / 20.0)
     } else { 1.0 };
+    // and by the volume turned on the radio wheel (volume.rs)
+    let hg = hg * crate::volume::gain();
     let ch = (core::ptr::read_unaligned((wp + WP_CHANNELS) as *const u16) as usize).min(8);
     for i in 0..ch {
         let slot = core::ptr::read_unaligned((wp + WP_SLOTS + 2 * i) as *const u16);

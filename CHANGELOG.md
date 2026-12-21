@@ -6,6 +6,11 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **The runner's pause rows, phone apps and weapon wheel work beside Homestead.** Homestead hooks the same pause
+  menu function first; the runner gave up all of its pause hooks then. Its hook now goes before another mod's. The
+  runner's rows come after the rows other mods put below Settings (Settings, Homestead, Runner Options, Exit).
+* **The radio volume is heard on the mod's own stations.** The game does not take the volume the triggers set while it
+  runs; Spotify, On Demand and local files now follow it (against the settings value).
 * **A new look for the weapon wheel**: a ring of rounded slices, with a neon pink edge on the picked one and soft marks for
   the weapon in hand, rare and personal ones; the trunk's wheel too. Controls, tabs and counts are the game's own, and no
   game file is changed. `LARP_WEAPON_WHEEL=cards` keeps the game's cards in the same colours, `0` its own look. From Neon
