@@ -154,7 +154,15 @@ fn is_settings_row(e: &Element) -> bool {
     e.name == b"Item" && e.child(b"Name").and_then(Element::text) == Some(SETTINGS_ROW)
 }
 
-/// Puts our two rows after the Settings row in the list holding it; how many lists had one.
+/// Whether `node` is a row another mod added: an item whose name is none of the title's
+/// (`PREFAB_...`, `PRE_...`), as Homestead's `Homestead_Properties`.
+fn is_added_row(node: &Node) -> bool {
+    let Node::Element(e) = node else { return false };
+    e.name == b"Item"
+        && e.child(b"Name").and_then(Element::text).is_some_and(|n| !n.starts_with(b"PREFAB_") && !n.starts_with(b"PRE_"))
+}
+
+/// Puts our two rows after the Settings row (and rows other mods put after it) in the list holding it; how many lists had one.
 fn insert(kids: &mut Vec<Node>) -> usize {
     let mut done = 0;
     let mut i = 0;
@@ -173,9 +181,14 @@ fn insert(kids: &mut Vec<Node>) -> usize {
                     Node::Element(row)
                 })
                 .collect();
-            kids.splice(i + 1..i + 1, rows);
+            // after the rows other mods put after Settings (Homestead's), so theirs keep their place
+            let mut at = i + 1;
+            while kids.get(at).is_some_and(is_added_row) {
+                at += 1;
+            }
+            kids.splice(at..at, rows);
             done += 1;
-            i += 3;
+            i = at + 2;
             continue;
         }
         if let Node::Element(e) = &mut kids[i] {
@@ -406,6 +419,31 @@ mod tests {
         let doc = rbf::parse(bytes).unwrap();
         let Node::Element(s) = &doc.kids[0] else { panic!() };
         s.child(b"Children").unwrap().kids.iter().map(|k| if let Node::Element(e) = k { e.clone() } else { panic!() }).collect()
+    }
+
+    #[test]
+    fn our_rows_go_after_a_row_another_mod_put_after_settings() {
+        let list = el(
+            "Children",
+            vec![
+                row("PREFAB_List_Item_Settings", "PM_INDX_SET", "to_settings"),
+                row("Homestead_Properties", "HS_ROW", "to_settings"),
+                row("PRE_Item_Counter_Narration", "", ""),
+            ],
+        );
+        let screen = el("UIScreen", vec![Node::Element(el("Name", vec![text("SCRN_PauseMenu")])), Node::Element(list)]);
+        let out = edit(&write(&Doc { version: Some(1), kids: vec![Node::Element(screen)] }).unwrap()).unwrap();
+        let names: Vec<_> = rows(&out).iter().map(|r| r.child(b"Name").unwrap().text().unwrap().to_vec()).collect();
+        assert_eq!(
+            names,
+            [
+                &b"PREFAB_List_Item_Settings"[..],
+                b"Homestead_Properties",
+                b"PREFAB_List_Item_LarpOptions",
+                b"PREFAB_List_Item_LarpExit",
+                b"PRE_Item_Counter_Narration"
+            ]
+        );
     }
 
     #[test]
