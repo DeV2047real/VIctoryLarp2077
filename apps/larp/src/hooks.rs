@@ -3929,6 +3929,31 @@ pub fn pause_menu(blake3_hex: &str, base: usize) {
     });
 }
 
+/// [nvfix] A district's logo on every visit (`larp_hle::district`). Call before the title runs.
+pub fn district_logos(blake3_hex: &str, base: usize) {
+    if !larp_hle::district::on() {
+        return;
+    }
+    let Some(d) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.district_logos) else {
+        return;
+    };
+    // SAFETY: the functions the two calls below name in this build.
+    unsafe { larp_hle::district::install(base + d.lookup.2, base + d.set_visited.2) };
+    // The set first: alone it changes nothing.
+    let calls = [
+        (d.set_visited, larp_hle::district::set_visited as *const () as usize),
+        (d.lookup, larp_hle::district::lookup as *const () as usize),
+    ];
+    for ((rva, call, _), ours) in calls {
+        // SAFETY: a call of this build's, its bytes checked there; the title has not started.
+        if let Err(e) = unsafe { larp_loader::call_site(base + rva, &call, ours) } {
+            tracing::warn!("hook: the district logos' call at title+{rva:#x} not replaced: {e}; each shows once");
+            return;
+        }
+    }
+    tracing::info!("hook: a district's logo shows on every visit");
+}
+
 // [nvfix] The title's file lookup: the pause menu's layout swapped for ours (`larp_hle::pauselayout`),
 // and every file it opens by name, once each, to logs\files.log (`larp_hle::filelog`).
 static FILE_DEVICE: AtomicUsize = AtomicUsize::new(0);

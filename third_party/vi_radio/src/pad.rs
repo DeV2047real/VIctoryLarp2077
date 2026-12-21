@@ -1,9 +1,10 @@
 //! Controller skip: hold d-pad left (the radio wheel) and press B for Spotify's next song, X to go back. Read
 //! straight from the controller through XInput (as larp reads it), only while the game window is in front; link.rs
 //! acts on a press only while the player's car radio plays our station. `controller_skip = false` in vi_radio.toml
-//! turns it off. The game sees the buttons too (with the wheel open X and B do nothing there).
+//! turns it off. With the wheel open, Y / A (up / down arrow) turn the radio up / down (volume.rs). The game sees the buttons too (with the wheel open X and B do nothing there).
 
 use crate::log;
+use crate::volume::Turn;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
@@ -12,12 +13,15 @@ use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_DOWN, VK_UP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 // XINPUT_GAMEPAD wButtons
 const DPAD_LEFT: u16 = 0x0004;
+const A: u16 = 0x1000;
 const B: u16 = 0x2000;
 const X: u16 = 0x4000;
+const Y: u16 = 0x8000;
 /// A press waits this long for link.rs (a busy tick can take a moment); older ones are dropped, never acted on late.
 const FRESH: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
@@ -27,6 +31,8 @@ const SCAN: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Skip { Next, Previous }
 
+/// vi_radio.toml `controller_skip`
+pub static SKIP: AtomicBool = AtomicBool::new(true);
 static STOP: AtomicBool = AtomicBool::new(false);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static PRESSES: Mutex<Vec<(Instant, Skip)>> = Mutex::new(Vec::new());
@@ -110,9 +116,26 @@ fn skips(last: u16, now: u16) -> impl Iterator<Item = Skip> {
     [(B, Skip::Next), (X, Skip::Previous)].into_iter().filter(move |&(bit, _)| held && down & bit != 0).map(|(_, s)| s)
 }
 
+/// The volume steps a controller's new reading asks for: Y / A pressed since the last one, with d-pad left held.
+fn turns(last: u16, now: u16) -> impl Iterator<Item = Turn> {
+    let down = now & !last;
+    let held = now & DPAD_LEFT != 0;
+    [(Y, Turn::Up), (A, Turn::Down)].into_iter().filter(move |&(bit, _)| held && down & bit != 0).map(|(_, t)| t)
+}
+
+/// The arrow keys, as `last` had them (up, down): a step for each pressed since.
+fn arrows(last: &mut [bool; 2], front: bool) {
+    for (i, (key, t)) in [(VK_UP, Turn::Up), (VK_DOWN, Turn::Down)].into_iter().enumerate() {
+        let down = unsafe { GetAsyncKeyState(key as i32) } < 0;
+        if down && !last[i] && front { crate::volume::turn(t); }
+        last[i] = down;
+    }
+}
+
 fn run() {
-    let Some((module, get)) = xinput() else { log("pad: XInput not found; no controller skip"); return };
-    log("pad: hold d-pad left (radio wheel) and press B = next song, X = previous");
+    let Some((module, get)) = xinput() else { log("pad: XInput not found; no controller skip or volume"); return };
+    log("pad: hold d-pad left (radio wheel) and press B = next song, X = previous, Y / A = volume up / down");
+    let mut keys = [true; 2]; // down already at the start: no press
     let mut last = [0u16; 4];
     let mut connected = [false; 4];
     let mut next_scan = Instant::now();
@@ -120,6 +143,7 @@ fn run() {
         let scan = Instant::now() >= next_scan;
         if scan { next_scan = Instant::now() + SCAN; }
         let front = game_in_front();
+        arrows(&mut keys, front);
         for i in 0..4 {
             if !connected[i] && !scan { continue; }
             let mut s = State::default();
@@ -133,7 +157,8 @@ fn run() {
                 last[i] = now;
                 continue;
             }
-            if front {
+            if front { turns(last[i], now).for_each(crate::volume::turn); }
+            if front && SKIP.load(Ordering::Relaxed) {
                 let new: Vec<Skip> = skips(last[i], now).collect();
                 if !new.is_empty() {
                     let mut p = presses();
@@ -151,6 +176,16 @@ fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn y_and_a_turn_the_volume_only_with_dpad_left_held() {
+        let v = |last, now| turns(last, now).collect::<Vec<_>>();
+        assert_eq!(v(0, Y), vec![]);                            // Y alone: the game's
+        assert_eq!(v(DPAD_LEFT, DPAD_LEFT | Y), vec![Turn::Up]);
+        assert_eq!(v(DPAD_LEFT, DPAD_LEFT | A), vec![Turn::Down]);
+        assert_eq!(v(DPAD_LEFT | Y, DPAD_LEFT | Y), vec![]);    // held: once
+        assert_eq!(v(DPAD_LEFT, DPAD_LEFT | X | B), vec![]);    // the skips
+    }
 
     #[test]
     fn x_and_b_skip_only_with_dpad_left_held() {

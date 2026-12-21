@@ -1335,6 +1335,18 @@ pub struct Hooks {
     /// title opens by name passes it (`larp_hle::filelog`; VISE 0.3.2's
     /// `docs/re-deep/rage9-fidevice-vfs-1.0.2.1.md`, MIT).
     pub file_device: Option<Function>,
+    /// [nvfix] The calls that show a district's logo on its first visit alone (`larp_hle::district`).
+    pub district_logos: Option<DistrictLogos>,
+}
+
+/// [nvfix] Two calls of the title's district watcher, which shows a district's logo: each call's
+/// rva and bytes, and the rva of the function it names.
+#[derive(Debug, Clone, Copy)]
+pub struct DistrictLogos {
+    /// (district) -> the profile's record of its visit, or null.
+    pub lookup: (usize, [u8; 5], usize),
+    /// (district, 1, 7, 0, 1) -> whether the record was set: the logo then shows.
+    pub set_visited: (usize, [u8; 5], usize),
 }
 
 /// [nvfix] The title's pause menu, after VISE 0.3.2 (`core/src/game_ui.cpp`, pause rows; MIT):
@@ -2297,6 +2309,10 @@ const HOOKS: &[Hooks] = &[Hooks {
         rva: 0x96_8490,
         entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x89, 0xD3, 0x48, 0x89, 0xCE],
         rip_relative: &[],
+    }),
+    district_logos: Some(DistrictLogos {
+        lookup: (0x3CB_9F3F, [0xE8, 0x9C, 0xB0, 0x24, 0xFF], 0x2F0_4FE0),
+        set_visited: (0x3CB_9F88, [0xE8, 0x53, 0x6C, 0x75, 0xFC], 0x41_0BE0),
     }),
     pause_menu: Some(PauseMenu {
         parse: Function {

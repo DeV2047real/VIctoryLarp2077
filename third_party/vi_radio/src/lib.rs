@@ -36,6 +36,7 @@ pub mod files;
 pub mod art;
 pub mod update;
 pub mod pad;
+pub mod volume;
 pub mod odplay;
 pub mod odaudio;
 

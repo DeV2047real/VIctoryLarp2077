@@ -350,6 +350,7 @@ pub fn run(
     crate::hooks::fence_wait(&hash, image.base());
     crate::hooks::pause_menu(&hash, image.base());
     crate::hooks::file_log(&hash, image.base());
+    crate::hooks::district_logos(&hash, image.base());
     crate::hooks::spatial_audio_init(&hash, image.base());
     // SAFETY: the image matches the original hash and the title has not started.
     unsafe { crate::hooks::audio_mix_unlock(&hash, image.base()) };

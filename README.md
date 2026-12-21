@@ -132,6 +132,9 @@ remove the station; `LARP_NO_MODS=1` turns all mods off.
 It plays 4 dB louder than the game's own stations. `louder_db = 6` in a text file `vi_radio.toml` beside it sets
 another value (0 to 12; 0 is as loud as the game's).
 
+With the radio wheel open (hold d-pad left), **B** and **X** skip to the next and previous song of this station, and
+**Y** and **A** turn the radio up and down, on every station (up / down arrow on the keyboard).
+
 ### Your music folders as On Demand shows
 
 The same mod adds your own music folders to the radio's **ON DEMAND** row, after the game's shows. Each folder
