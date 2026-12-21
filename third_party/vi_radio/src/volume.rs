@@ -1,5 +1,5 @@
-//! The car radio's volume from the radio wheel: while the wheel is open, Y / A on the controller (up / down arrow on
-//! the keyboard) turn it up / down a step of 10 %, for every station (pad.rs reads the buttons). It is the game's own
+//! The car radio's volume from the radio wheel: while the wheel is open, the right / left trigger (R2 / L2; up / down
+//! arrow on the keyboard) turn it up / down a step of 10 %, for every station (pad.rs reads the buttons). It is the game's own
 //! radio volume, the one its settings have (0..10); the game reads it all the time. It is not saved: the next start,
 //! or a change of the game's audio settings, brings back the value set there. The wheel shows "Volume 60%" in the
 //! song title's place for a moment. `volume_buttons = false` in vi_radio.toml turns it off.
