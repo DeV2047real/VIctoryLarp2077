@@ -1,7 +1,9 @@
 //! Controller skip: hold d-pad left (the radio wheel) and press B for Spotify's next song, X to go back. Read
 //! straight from the controller through XInput (as larp reads it), only while the game window is in front; link.rs
 //! acts on a press only while the player's car radio plays our station. `controller_skip = false` in vi_radio.toml
-//! turns it off. With the wheel open, Y / A (up / down arrow) turn the radio up / down (volume.rs). The game sees the buttons too (with the wheel open X and B do nothing there).
+//! turns it off. With the wheel open, the right / left trigger (R2 / L2; up / down arrow)
+//! turn the radio up / down (volume.rs): not Y / A, as A is the wheel's own on / off. The game sees the buttons too:
+//! with the wheel open X and B do nothing there, and a trigger still drives the car.
 
 use crate::log;
 use crate::volume::Turn;
@@ -18,10 +20,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow
 
 // XINPUT_GAMEPAD wButtons
 const DPAD_LEFT: u16 = 0x0004;
-const A: u16 = 0x1000;
 const B: u16 = 0x2000;
 const X: u16 = 0x4000;
-const Y: u16 = 0x8000;
+/// A trigger (0..=255) is pressed from here on ...
+const PULLED: u8 = 128;
+/// ... until it is back below this: one held near the edge is one press.
+const LET_GO: u8 = 64;
 /// A press waits this long for link.rs (a busy tick can take a moment); older ones are dropped, never acted on late.
 const FRESH: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
@@ -116,11 +120,14 @@ fn skips(last: u16, now: u16) -> impl Iterator<Item = Skip> {
     [(B, Skip::Next), (X, Skip::Previous)].into_iter().filter(move |&(bit, _)| held && down & bit != 0).map(|(_, s)| s)
 }
 
-/// The volume steps a controller's new reading asks for: Y / A pressed since the last one, with d-pad left held.
-fn turns(last: u16, now: u16) -> impl Iterator<Item = Turn> {
-    let down = now & !last;
-    let held = now & DPAD_LEFT != 0;
-    [(Y, Turn::Up), (A, Turn::Down)].into_iter().filter(move |&(bit, _)| held && down & bit != 0).map(|(_, t)| t)
+/// Whether a trigger is down at `value`, having been so or not before.
+fn pulled(was: bool, value: u8) -> bool { value >= if was { LET_GO } else { PULLED } }
+
+/// The volume steps of the triggers (right, left; down or not): pulled since the last reading, with d-pad left held.
+/// One already down when the wheel opens is the gas or the brake, no step.
+fn turns(last: [bool; 2], now: [bool; 2], buttons: u16) -> impl Iterator<Item = Turn> {
+    let held = buttons & DPAD_LEFT != 0;
+    [Turn::Up, Turn::Down].into_iter().enumerate().filter(move |&(i, _)| held && now[i] && !last[i]).map(|(_, t)| t)
 }
 
 /// The arrow keys, as `last` had them (up, down): a step for each pressed since.
@@ -134,9 +141,10 @@ fn arrows(last: &mut [bool; 2], front: bool) {
 
 fn run() {
     let Some((module, get)) = xinput() else { log("pad: XInput not found; no controller skip or volume"); return };
-    log("pad: hold d-pad left (radio wheel) and press B = next song, X = previous, Y / A = volume up / down");
+    log("pad: hold d-pad left (radio wheel) and press B = next song, X = previous, right / left trigger = volume up / down");
     let mut keys = [true; 2]; // down already at the start: no press
     let mut last = [0u16; 4];
+    let mut triggers = [[false; 2]; 4]; // right, left
     let mut connected = [false; 4];
     let mut next_scan = Instant::now();
     while !STOP.load(Ordering::SeqCst) {
@@ -149,15 +157,18 @@ fn run() {
             let mut s = State::default();
             let ok = unsafe { get(i as u32, &mut s) } == 0;
             let now = if ok { s.buttons } else { 0 };
+            // a failed reading leaves both at 0: up
+            let pull = [pulled(triggers[i][0], s.rt), pulled(triggers[i][1], s.lt)];
             if ok != connected[i] {
                 log(&format!("pad: controller {} {}", i + 1, if ok { "connected" } else { "gone" }));
                 connected[i] = ok;
                 // the first reading is the baseline: buttons already down then (held through a reconnect, or at
                 // start) are not new presses
                 last[i] = now;
+                triggers[i] = pull;
                 continue;
             }
-            if front { turns(last[i], now).for_each(crate::volume::turn); }
+            if front { turns(triggers[i], pull, now).for_each(crate::volume::turn); }
             if front && SKIP.load(Ordering::Relaxed) {
                 let new: Vec<Skip> = skips(last[i], now).collect();
                 if !new.is_empty() {
@@ -167,6 +178,7 @@ fn run() {
                 }
             }
             last[i] = now;
+            triggers[i] = pull;
         }
         std::thread::sleep(POLL);
     }
@@ -178,13 +190,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn y_and_a_turn_the_volume_only_with_dpad_left_held() {
-        let v = |last, now| turns(last, now).collect::<Vec<_>>();
-        assert_eq!(v(0, Y), vec![]);                            // Y alone: the game's
-        assert_eq!(v(DPAD_LEFT, DPAD_LEFT | Y), vec![Turn::Up]);
-        assert_eq!(v(DPAD_LEFT, DPAD_LEFT | A), vec![Turn::Down]);
-        assert_eq!(v(DPAD_LEFT | Y, DPAD_LEFT | Y), vec![]);    // held: once
-        assert_eq!(v(DPAD_LEFT, DPAD_LEFT | X | B), vec![]);    // the skips
+    fn the_triggers_turn_the_volume_only_with_dpad_left_held() {
+        let v = |last, now, buttons| turns(last, now, buttons).collect::<Vec<_>>();
+        let (none, right, left) = ([false, false], [true, false], [false, true]);
+        assert_eq!(v(none, right, 0), vec![]);                  // no wheel: the gas
+        assert_eq!(v(none, right, DPAD_LEFT), vec![Turn::Up]);
+        assert_eq!(v(none, left, DPAD_LEFT), vec![Turn::Down]);
+        assert_eq!(v(right, right, DPAD_LEFT), vec![]);         // held, also from before the wheel: no step
+        assert_eq!(v(right, none, DPAD_LEFT), vec![]);          // let go
+        assert_eq!(v(none, none, DPAD_LEFT | 0x1000 | 0x8000), vec![]); // A and Y are the game's
+    }
+
+    #[test]
+    fn a_trigger_near_the_edge_is_one_press() {
+        let mut was = false;
+        let steps: Vec<bool> = [0, 100, 128, 120, 130, 64, 63, 100, 255].into_iter().map(|v| { was = pulled(was, v); was }).collect();
+        assert_eq!(steps, [false, false, true, true, true, true, false, false, true]);
     }
 
     #[test]

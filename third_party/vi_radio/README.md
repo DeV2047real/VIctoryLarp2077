@@ -88,8 +88,9 @@ Streamed songs are never changed. In `vi_radio.toml`: `normalize_local_files = f
 go back, while the radio plays the Spotify station. Or skip in Spotify or with your keyboard's media keys (Next /
 Previous Track). The wheel follows. `controller_skip = false` in `vi_radio.toml` turns the controller buttons off.
 
-**Volume:** with the radio wheel open, press **Y** to turn the radio up or **A** to turn it down (up / down arrow on
-the keyboard), 10 % a press, on every station; the wheel shows it for a moment. It is the game's own radio volume, and
+**Volume:** with the radio wheel open, press the **right trigger** (R2) to turn the radio up or the **left trigger**
+(L2) to turn it down (up / down arrow on the keyboard), 10 % a press, on every station; the wheel shows it for a
+moment. The car still gets the press; a trigger held since before the wheel opened changes nothing. It is the game's own radio volume, and
 is not saved: the next start has the one from the game's settings. `volume_buttons = false` in `vi_radio.toml` turns
 this off.
 
