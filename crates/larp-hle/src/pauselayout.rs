@@ -221,7 +221,7 @@ struct Made {
 }
 
 static MADE: Mutex<Vec<Made>> = Mutex::new(Vec::new());
-/// The most different screens made in a run (the pause menu's and the phone's are expected).
+/// The most different screens made in a run (the pause menu's, the phone's and the map's are expected).
 const MADE_LIMIT: usize = 8;
 /// The largest file looked at.
 const LARGEST: usize = 4 << 20;
@@ -274,7 +274,7 @@ fn path_for(to: &[u8], owned: &[u8]) -> Vec<u8> {
 }
 
 /// The title asks for the device of `path`: the pause screen's, or the phone's home screen's
-/// (`crate::phonelayout`), is pointed at our copy.
+/// (`crate::phonelayout`), or the big map's (`crate::maplayout`), is pointed at our copy.
 /// True when it was. Call only while `crate::pausemenu::on()`: our rows do nothing otherwise.
 ///
 /// # Safety
@@ -296,6 +296,8 @@ pub unsafe fn swap(path: *const c_char) -> bool {
         ("pause menu", edit)
     } else if crate::phonelayout::is_home(&bytes) && crate::phonelayout::on() {
         ("phone", crate::phonelayout::edit)
+    } else if has(crate::maplayout::MARK) && crate::maplayout::on() {
+        ("pause map", crate::maplayout::edit)
     } else {
         return false;
     };

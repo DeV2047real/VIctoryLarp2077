@@ -88,6 +88,11 @@ Streamed songs are never changed. In `vi_radio.toml`: `normalize_local_files = f
 go back, while the radio plays the Spotify station. Or skip in Spotify or with your keyboard's media keys (Next /
 Previous Track). The wheel follows. `controller_skip = false` in `vi_radio.toml` turns the controller buttons off.
 
+**Volume:** with the radio wheel open, press **Y** to turn the radio up or **A** to turn it down (up / down arrow on
+the keyboard), 10 % a press, on every station; the wheel shows it for a moment. It is the game's own radio volume, and
+is not saved: the next start has the one from the game's settings. `volume_buttons = false` in `vi_radio.toml` turns
+this off.
+
 **Spotify already playing when the game starts:** it is paused once the game world has loaded, so your music only
 plays through the station. To keep it playing on your PC instead, put `pause_on_start = false` in `vi_radio.toml`;
 the station then takes it over while you listen and gives it back playing when you tune away.

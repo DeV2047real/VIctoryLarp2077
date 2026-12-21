@@ -148,7 +148,12 @@ fn run() {
     if l.loud.is_on() { crate::files::start(l.loud.file_keys()); } // local files measured before they play
     l.pause_on_start = toml_bool(&toml, "pause_on_start").unwrap_or(true);
     if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log("link: pause_on_start = false: Spotify playing outside the game is left alone"); }
-    if toml_bool(&toml, "controller_skip").unwrap_or(true) { crate::pad::start(); } else { log("link: controller_skip = false: no skipping from the controller"); }
+    let (skip, volume) = (toml_bool(&toml, "controller_skip").unwrap_or(true), toml_bool(&toml, "volume_buttons").unwrap_or(true));
+    if !skip { log("link: controller_skip = false: no skipping from the controller"); }
+    if !volume { log("link: volume_buttons = false: no volume from the radio wheel"); }
+    crate::pad::SKIP.store(skip, Ordering::SeqCst);
+    crate::volume::ON.store(volume, Ordering::SeqCst);
+    if skip || volume { crate::pad::start(); }
     while !STOP.load(Ordering::SeqCst) {
         if let Err(e) = l.tick() {
             let s = format!("{e}");

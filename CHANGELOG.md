@@ -6,6 +6,14 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **The pause menu's map zooms out about twice as far**, flat and tilted (the values of Wider Pause Map by Detrix, put
+  in as the map opens: no copy of the game's archive). `LARP_WIDE_MAP=0` turns it off.
+* **A district's logo shows each time you enter it**, not only the first time (after the idea of Show Me The Logos);
+  not again within a minute of its last one. `LARP_DISTRICT_LOGOS=0` turns it off.
+* **Radio volume from the radio wheel**: with the wheel open, Y and A (up and down arrow) turn the radio up and down on
+  every station, and the wheel shows the volume for a moment. `volume_buttons = false` in `vi_radio.toml` turns it off.
+* **Holding PS closes the list of Meritline 1.7 too.** It words the opening and closing of its list differently in its
+  log, so the runner took the list for closed and left it open under Runner Options.
 * **Loading a save no longer crashes with the radio mod.** The Bluetooth station's wheel icon was our texture put in
   The Vault's picture slot; when the game unloaded that picture (loading a save does) it freed what was in the slot,
   ours and our pixels, and the mod went on using the freed texture: crashes in the texture streaming afterwards, in

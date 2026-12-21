@@ -1,6 +1,7 @@
 //! [nvfix] Whether a mod's list overlay is open, as the mod itself tells it. Meritline (the
 //! achievements mod) writes each open and close to its `achievements.log`
-//! ("menu toggle: open=true", "menu closed by controller B"); the runner reads the lines added
+//! ("menu toggle: open=true", "menu closed by controller B"; from 1.7 on only "live overlay: open"
+//! and "live overlay: close", which 1.4 writes too); the runner reads the lines added
 //! during the run, so its close of the overlay (presses of B in the mod's XInput, see
 //! `close_mod_overlays`) goes on until the mod says it closed, and is not sent to a closed one.
 //! Without the log the state is unknown, and the close is two presses as before.
@@ -72,9 +73,9 @@ fn log_path() -> Option<PathBuf> {
 
 /// What a line of the log says of the list, if anything.
 pub fn said(line: &str) -> Option<bool> {
-    if line.contains("menu toggle: open=true") {
+    if line.contains("menu toggle: open=true") || line.contains("live overlay: open;") {
         Some(true)
-    } else if line.contains("menu toggle: open=false") || line.contains("menu closed") || line.contains("closed safely") {
+    } else if ["menu toggle: open=false", "live overlay: close;", "menu closed", "closed safely"].iter().any(|s| line.contains(s)) {
         Some(false)
     } else {
         None
@@ -125,5 +126,8 @@ mod tests {
         assert_eq!(said("[1] menu toggle: open=false source=keyboard"), Some(false));
         assert_eq!(said("[1] menu render unavailable; closed safely"), Some(false));
         assert_eq!(said("[1] menu present result=true"), None);
+        // 1.7 has these alone.
+        assert_eq!(said("[1797857197] live overlay: open; gate_installed=true; no automatic pause"), Some(true));
+        assert_eq!(said("[1797857204] live overlay: close; waiting for input release"), Some(false));
     }
 }

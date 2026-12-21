@@ -74,6 +74,7 @@ unsafe fn ours_tuned() -> bool {
 // Our keys whenever the player's radio is on our station: with item 3 the station has a carrier song of its own (its
 // key is not 0), and that song's name must not show.
 unsafe extern "system" fn title_key_hook(handle: usize) -> u32 {
+    if let Some(k) = crate::volume::shown_key() { return k; } // the radio was just turned up or down (any station)
     let f: unsafe extern "system" fn(usize) -> u32 = std::mem::transmute(ORIG_TITLE.load(Ordering::Relaxed));
     let k = f(handle);
     if ours_tuned() { (TITLE_KEY.load(Ordering::Relaxed) as u32).wrapping_add(gen()) } else { k }

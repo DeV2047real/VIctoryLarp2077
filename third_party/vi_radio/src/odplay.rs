@@ -484,7 +484,7 @@ mod tests {
         assert_eq!(base + at, 0x28_1421_9b7e);
         assert!(splice_code().len() <= tail.len());
         let mut routine = d[r..r + ROUTINE_LEN].to_vec(); patch_routine(&mut routine).unwrap();
-        let dir = std::path::PathBuf::from("C:\\Users\\DeVaughn RTX\\Music\\WayBack Radio");
+        let dir = std::path::PathBuf::from(std::env::var("OD_DIR").unwrap());
         let show = read_show(&dir, 0).unwrap();
         assert_eq!(show.episodes.len(), 14); assert_eq!(show.name, "WayBack Radio");
         let code = our_code(&[show], 0x2815_9000_0000);

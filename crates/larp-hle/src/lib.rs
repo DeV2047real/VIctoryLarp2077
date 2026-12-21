@@ -28,9 +28,11 @@ macro_rules! assert_layout {
     }};
 }
 
+pub mod district;
 pub mod filelog;
 pub mod firstperson;
 mod host;
+pub mod maplayout;
 pub mod modules;
 pub mod mousehook;
 pub mod pauselayout;
