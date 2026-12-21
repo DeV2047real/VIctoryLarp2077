@@ -221,7 +221,7 @@ struct Made {
 }
 
 static MADE: Mutex<Vec<Made>> = Mutex::new(Vec::new());
-/// The most different screens made in a run (the pause menu's, the phone's and the map's are expected).
+/// The most different screens made in a run (the pause menu's, the phone's, the map's and the weapon wheel's are expected).
 const MADE_LIMIT: usize = 8;
 /// The largest file looked at.
 const LARGEST: usize = 4 << 20;
@@ -273,8 +273,30 @@ fn path_for(to: &[u8], owned: &[u8]) -> Vec<u8> {
     p
 }
 
+/// Whether `at` is on this thread's stack, not far above us: a buffer of a function that called
+/// us. A name kept elsewhere may be read again as a name, so it is never written over.
+fn on_stack(at: usize) -> bool {
+    let here = 0u8;
+    (0..0x1_0000).contains(&at.wrapping_sub(&raw const here as usize))
+}
+
+/// Writes the memory path of `to` over the file name `path` (`len` long), which must have room for it.
+fn rename(path: *const c_char, len: usize, to: &[u8]) -> bool {
+    let mut new = path_for(to, b"0:");
+    if new.len() > len || !writable(path as usize, len + 1) {
+        tracing::warn!(old = len, new = new.len(), "a file's name cannot take the path of ours; the title's stays");
+        return false;
+    }
+    new.push(0);
+    // SAFETY: writable, and no longer than the name and its NUL.
+    unsafe { std::ptr::copy_nonoverlapping(new.as_ptr(), path as *mut u8, new.len()) };
+    tracing::info!(bytes = to.len(), "weapon wheel: the style catalog given with its colours in it");
+    true
+}
+
 /// The title asks for the device of `path`: the pause screen's, or the phone's home screen's
-/// (`crate::phonelayout`), or the big map's (`crate::maplayout`), is pointed at our copy.
+/// (`crate::phonelayout`), the big map's (`crate::maplayout`) or the weapon wheel's
+/// (`crate::weaponwheel`, and the style catalog with its colours), is pointed at our copy.
 /// True when it was. Call only while `crate::pausemenu::on()`: our rows do nothing otherwise.
 ///
 /// # Safety
@@ -285,6 +307,9 @@ pub unsafe fn swap(path: *const c_char) -> bool {
     }
     // SAFETY: the title's NUL-terminated path.
     let text = unsafe { std::ffi::CStr::from_ptr(path) }.to_bytes();
+    if crate::weaponwheel::is_catalog(text) {
+        return on_stack(path as usize) && crate::weaponwheel::catalog().is_some_and(|to| rename(path, text.len(), to));
+    }
     let Some((at, len, owned)) = memory_path(text) else { return false };
     // Only memory the title keeps owning: ours must never be freed by it.
     if owned != b"0:" || len > LARGEST || copy(at, 4).as_deref() != Some(b"RBF0") {
@@ -298,6 +323,8 @@ pub unsafe fn swap(path: *const c_char) -> bool {
         ("phone", crate::phonelayout::edit)
     } else if has(crate::maplayout::MARK) && crate::maplayout::on() {
         ("pause map", crate::maplayout::edit)
+    } else if len == crate::weaponwheel::LAYOUT_SIZE && crate::weaponwheel::style().is_some() {
+        ("weapon wheel", crate::weaponwheel::edit)
     } else {
         return false;
     };
@@ -427,6 +454,22 @@ mod tests {
             let numbers = data.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty());
             assert!(numbers.map(|n| n.parse::<f64>().unwrap()).all(|n| n <= ICON_BOX));
         }
+    }
+
+    #[test]
+    fn a_file_name_on_the_stack_takes_a_memory_path() {
+        let data = vec![7u8; 595_480];
+        let mut name = *b"platform:/data/ui/styles_catalog.zmt\0";
+        let len = name.len() - 1;
+        assert!(on_stack(name.as_ptr() as usize));
+        assert!(rename(name.as_mut_ptr().cast(), len, &data));
+        let text = std::ffi::CStr::from_bytes_until_nul(&name).unwrap().to_bytes();
+        assert_eq!(memory_path(text), Some((data.as_ptr() as usize, data.len(), &b"0:"[..])));
+        // One too short is left as it is, and so is a name kept elsewhere.
+        let mut short = *b"common:/x.zmt\0";
+        assert!(!rename(short.as_mut_ptr().cast(), 13, &data));
+        assert_eq!(&short, b"common:/x.zmt\0");
+        assert!(!on_stack(data.as_ptr() as usize));
     }
 
     #[test]

@@ -207,5 +207,7 @@ in `docs/environment-variables.md`.
   station in `third_party/vi_radio` (its LICENSE is beside it).
 - [VISE](https://github.com/letilav0/VISE) 0.3.2 (MIT) by letilav0, 5TXdYWK and contributors: the pause menu's
   layout, widget and text-label addresses behind the Runner Options and Exit Game rows.
+- Neon Weapon Wheel 1.1.0 (MIT) by its contributors: the weapon wheel's ring, cards and colours (its licence is in
+  `crates/larp-hle/src/wheelshapes.rs`).
 
 Licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).

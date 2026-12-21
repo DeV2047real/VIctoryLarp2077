@@ -16,6 +16,8 @@ pub mod filelog;
 pub mod firstperson;
 mod host;
 pub mod maplayout;
+pub mod weaponwheel;
+mod wheelshapes;
 pub mod modules;
 pub mod mouselook;
 pub mod native_actions;
