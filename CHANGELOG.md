@@ -6,6 +6,8 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Release builds no longer carry the folder names of the PC they were built on.** `tools/build-for-release.ps1`
+  builds the runner and the radio mod without them and checks both files.
 * **The pause menu's map zooms out about twice as far**, flat and tilted (the values of Wider Pause Map by Detrix, put
   in as the map opens: no copy of the game's archive). `LARP_WIDE_MAP=0` turns it off.
 * **A district's logo shows each time you enter it**, not only the first time (after the idea of Show Me The Logos);

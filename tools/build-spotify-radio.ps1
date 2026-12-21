@@ -20,13 +20,15 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $manifest = Join-Path $root 'third_party\vi_radio\Cargo.toml'
 $target = Join-Path $root 'target\vi_radio'
+. (Join-Path $PSScriptRoot 'private-paths.ps1')
 
 # cargo writes its progress to stderr: Windows PowerShell 5.1 would take that for an error under Stop.
 $ErrorActionPreference = 'Continue'
-cargo build --release --locked --features bundled --manifest-path $manifest --target-dir $target 2>&1 | ForEach-Object { "$_" }
+Invoke-PrivateBuild { cargo build --release --locked --features bundled --manifest-path $manifest --target-dir $target 2>&1 | ForEach-Object { "$_" } }
 $ErrorActionPreference = 'Stop'
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
 $dll = Join-Path $target 'release\vi_radio.dll'
+Assert-NoUserFolder $dll
 if ($NoInstall) { Write-Host "Built $dll"; return }
 
 $mods = Join-Path $env:LOCALAPPDATA 'larp\mods'
