@@ -6,6 +6,10 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **A new look for the weapon wheel**: a ring of rounded slices, with a neon pink edge on the picked one and soft marks for
+  the weapon in hand, rare and personal ones; the trunk's wheel too. Controls, tabs and counts are the game's own, and no
+  game file is changed. `LARP_WEAPON_WHEEL=cards` keeps the game's cards in the same colours, `0` its own look. From Neon
+  Weapon Wheel 1.1.0 (MIT), without VISE.
 * **Release builds no longer carry the folder names of the PC they were built on.** `tools/build-for-release.ps1`
   builds the runner and the radio mod without them and checks both files.
 * **The pause menu's map zooms out about twice as far**, flat and tilted (the values of Wider Pause Map by Detrix, put

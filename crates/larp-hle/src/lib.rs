@@ -33,6 +33,8 @@ pub mod filelog;
 pub mod firstperson;
 mod host;
 pub mod maplayout;
+pub mod weaponwheel;
+mod wheelshapes;
 pub mod modules;
 pub mod mousehook;
 pub mod pauselayout;
