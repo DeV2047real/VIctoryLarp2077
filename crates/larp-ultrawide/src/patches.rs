@@ -205,10 +205,14 @@ fn pool_px(o: &Options) -> Option<u64> {
 /// VODKA: whether its own capacities (`apps/larp` hooks: a 3840 MB write-combined heap committed on demand, a 2 GB
 /// page pool, the back-buffer block sized from the output) cover what this run would grow, so the Ultrawide toggle can
 /// run `hosted` like a 16:10 Resolution. The render-target heap grows with `pool_px` from the stock 2199 MB (fits
-/// 3840 MB up to ~14.4 M pixels); a native render (`disable_upscaling`) sizes the page pool past VODKA's, so it stays
-/// with these patches.
+/// 3840 MB up to ~14.4 M pixels). Full native output fits only when neither render nor UI pools need to grow
+/// (@hodenbaer #2451). Game mode still owns its capacity hooks.
 pub fn host_covers(o: &Options) -> bool {
-    o.disable_upscaling == DisableUpscaling::Off && pool_px(o).is_none_or(|px| px <= 14_400_000)
+    match o.disable_upscaling {
+        DisableUpscaling::Off => pool_px(o).is_none_or(|px| px <= 14_400_000),
+        DisableUpscaling::Game => false,
+        DisableUpscaling::Full => o.res.is_some() && pool_px(o).is_none(),
+    }
 }
 
 /// Resolution and aspect: preset table, pool assert, UI composite projection, default viewport, in-game screen
@@ -961,7 +965,28 @@ fn is_game_image(id: (u32, u32), read: Read) -> bool {
 /// The version in the game folder's MicrosoftGame.Config (VICTORY_GAME_DIR, else victory.toml's game_dir).
 fn config_version() -> Option<String> {
     let dir = std::env::var_os("VICTORY_GAME_DIR").map(PathBuf::from).or_else(|| Some(game_exe()?.parent()?.to_path_buf()))?;
-    identity_version(&std::fs::read_to_string(dir.join("MicrosoftGame.Config")).ok()?)
+    let mut fallback = None;
+    let exact = dir.join("MicrosoftGame.Config");
+    let manifest = if exact.is_file() {
+        Some(exact)
+    } else {
+        let mut primary = None;
+        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+            let path = entry.path();
+            if !path.is_file() { continue; }
+            let name = entry.file_name();
+            let text = name.to_string_lossy();
+            if text.eq_ignore_ascii_case("microsoftgame.config") {
+                primary = Some(path);
+                break;
+            }
+            if fallback.is_none() && text.eq_ignore_ascii_case("microsoftgame.config.txt") {
+                fallback = Some(path);
+            }
+        }
+        primary.or(fallback)
+    }?;
+    identity_version(&std::fs::read_to_string(manifest).ok()?)
 }
 
 fn identity_version(t: &str) -> Option<String> {
@@ -1319,6 +1344,8 @@ mod tests {
         assert!(super::host_covers(&o((5120, 1440), false)), "32:9 1440p");
         assert!(super::host_covers(&o((5120, 2160), false)), "21:9 2160p: render-target heap ~2.9 GB, under 3840 MB");
         assert!(!super::host_covers(&o((7680, 2160), false)), "32:9 2160p: past VODKA's heap");
+        assert!(super::host_covers(&o((2560, 1440), true)));
+        assert!(!super::host_covers(&o((2562, 1440), true)));
         assert!(!super::host_covers(&o((3440, 1440), true)), "native render: the page pool stays with the mod");
         assert!(!super::host_covers(&Options { disable_upscaling: DisableUpscaling::Game, ..o((3440, 1440), false) }));
         assert!(super::host_covers(&Options::default()), "no resolution: nothing to grow");

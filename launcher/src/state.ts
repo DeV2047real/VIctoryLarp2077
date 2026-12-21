@@ -32,21 +32,30 @@ type NoticeAction = { label: string; action: string; primary?: boolean }
 class LauncherState {
   boot!: Bootstrap
   config!: Config
-  tab: Tab = 'Play'
+  tab: Tab = 'Settings'
+  subTab = ''
   hardware: Hardware | undefined
   hardwarePending = true
   settingsLoaded = false
+  vramObserved?: import('./budget').VramObserved
   values: Values = {}
   definitions = new Map<string, Definition>()
   process: DiagnosticStatus | undefined
   starting = false
   stopping = false
+  editingProfile = false
+  runtimeAuto?: ReturnType<typeof import('./runtime-auto').createRuntimeAuto>
+  coreMismatch?: import('./types').CoreMismatch
+  keptCorePair = ''
+  pairingBusy = false
   runtimeBusy = false
   runtimeLoading = false
   runtimeProgress: RuntimeProgress | undefined
   updateInfo: UpdateInfo | undefined
   updateChecking = false
   updateInstalling = false
+  /** A VIrage benchmark owns the game until it finishes. */
+  benchmarkActive = false
   updateRevision = 0
   updateProgress: UpdateProgress | undefined
   dismissedVersion = ''
@@ -54,6 +63,7 @@ class LauncherState {
   runtimesChecked = false
   runtimeRequest = 0
   settingsRequest = 0
+  pendingPaths: Set<Promise<boolean>> | undefined
   cacheEdit: CacheEdit | undefined
   cacheWrite: { value: string; done: Promise<void> } | undefined
   configQueue: Promise<void> = Promise.resolve()
@@ -103,6 +113,7 @@ class LauncherState {
   modsBusy = false
   modsRequest = 0
   setupChecks: SetupCheck[] = []
+  recheckCore = false
   setupLoading = false
   setupRevision = 0
   passedChecksOpen = false

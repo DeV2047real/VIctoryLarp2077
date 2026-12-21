@@ -5,11 +5,12 @@ import { refreshBindings } from './pages/keybinds'
 import { updateFactsBar } from './pages/play'
 import { refreshSaveSources } from './pages/saves'
 import { drawSettingsTabContent, flushPendingWrites } from './pages/settings'
-import { refreshRuntimes } from './pages/system'
+import { refreshPcChecks, refreshRuntimes } from './pages/system'
 import { refreshSettings, saveConfig } from './persistence'
 import { el, pathIndicator } from './render'
 import { state, type CacheEdit } from './state'
-import { type Paths } from './types'
+import { type Paths, type RuntimeStatus } from './types'
+import { drawCoreMismatch, keepSelectedCore, sameCoreMismatch, updateCoreMismatch } from './core-pairing'
 import { views } from './views'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -50,7 +51,10 @@ async function refreshReady(): Promise<void> {
   })
 
   state.ready = pathsReady('play', state.pathStates)
-  if (!state.ready) state.firstRunPending = true
+  if (!state.ready) {
+    state.firstRunPending = true
+    if (!wasReady && state.tab === 'Settings' && state.settingsTab === 'graphics' && !state.search) state.tab = 'Play'
+  }
   if (state.tab === 'Play' && (wasReady !== state.ready || state.firstRunPending)) {
     views.renderPane()
   } else if (state.tab === 'Play') {
@@ -58,7 +62,7 @@ async function refreshReady(): Promise<void> {
     views.updateChrome()
   } else {
     if (state.tab === 'Settings' && state.settingsTab === 'advanced') drawSettingsTabContent()
-    if (state.tab === 'Settings' && (state.settingsTab === 'folders' || state.search || state.changedOnly)) {
+    if (state.tab === 'Settings' && (state.settingsTab === 'launcher' || state.search || state.changedOnly)) {
       // A blur can finish validation between mousedown and click. Leave the
       // controls mounted and refresh only the path indicators.
       for (const key of gameTabPathKeys) {
@@ -78,14 +82,16 @@ async function refreshReady(): Promise<void> {
 }
 
 function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Promise<boolean> {
-  if (state.updateInstalling) return Promise.resolve(false)
-  if (key !== 'cacheDir') return savePath(key, value)
-  // The input's change event runs on blur, before Open receives its click.
-  // Keep that edit's result even if validation finishes before the click.
-  const edit: CacheEdit = { value }
-  state.cacheEdit = edit
-  edit.saved = savePath(key, value, edit)
-  return edit.saved
+  if (state.updateInstalling || state.editingProfile) return Promise.resolve(false)
+  // Blur starts validation before Open or the profile selector gets the click.
+  // A profile swap must wait even for paths that have not reached saveConfig.
+  const edit: CacheEdit | undefined = key === 'cacheDir' ? { value } : undefined
+  if (edit) state.cacheEdit = edit
+  const saved = savePath(key, value, edit)
+  if (edit) edit.saved = saved
+  const pending = state.pendingPaths ??= new Set()
+  pending.add(saved)
+  return saved.finally(() => pending.delete(saved))
 }
 
 async function savePath(key: keyof Paths | 'mfgUnlocker', value: string, edit?: CacheEdit): Promise<boolean> {
@@ -180,6 +186,7 @@ async function savePath(key: keyof Paths | 'mfgUnlocker', value: string, edit?: 
     if (key === 'dataDir') {
       state.settingsRequest++
       state.settingsLoaded = false
+      state.vramObserved = undefined
       state.values = {}
       await refreshSettings()
       if (previous) {
@@ -187,11 +194,16 @@ async function savePath(key: keyof Paths | 'mfgUnlocker', value: string, edit?: 
       }
     }
     if (reloadBindings) await refreshBindings()
+    if (key === 'gameDir') void refreshPcChecks(true)
     if (key === 'larpExe') {
+      if (state.runtimeAuto?.active) void state.runtimeAuto.stop()
+      if (state.coreMismatch) updateCoreMismatch(null)
       state.packages = []
+      state.runtimeAuto?.changed()
       state.runtimesChecked = false
       state.runtimeRequest++
       void refreshRuntimes(state.tab === 'System')
+      void refreshPcChecks(true)
     }
     if (state.tab === 'Settings' && !edit) drawSettingsTabContent()
     await refreshReady()
@@ -227,6 +239,32 @@ async function pickPath(key: keyof Paths | 'mfgUnlocker'): Promise<boolean | und
     return state.pathStates[key].state === 'ok'
   }
   return changePath(key, chosen)
+}
+
+export async function resolveCoreMismatch(action: string): Promise<void> {
+  const pair = state.coreMismatch
+  if (!pair || state.pairingBusy || state.updateInstalling || state.editingProfile || state.pendingPaths?.size) return
+  if (action === 'keep') return keepSelectedCore(pair)
+  state.pairingBusy = true
+  drawCoreMismatch()
+  try {
+    if (action === 'pick') {
+      await pickPath('larpExe')
+    } else if (action === 'switch' && pair.bundled) {
+      // The ZIP may have been moved or replaced while the notice was open.
+      const { mismatch } = await invoke<RuntimeStatus>('runtime_status', { larpExe: pair.selected })
+      if (!sameCoreMismatch(state.coreMismatch, pair) || state.config.paths.larpExe !== pair.selected) return
+      if (mismatch?.bundled !== pair.bundled || mismatch.selectedBuild !== pair.selectedBuild ||
+          mismatch.launcherBuild !== pair.launcherBuild) {
+        await refreshRuntimes()
+        return
+      }
+      await changePath('larpExe', pair.bundled)
+    }
+  } finally {
+    state.pairingBusy = false
+    drawCoreMismatch()
+  }
 }
 
 export { changePath, pickPath, refreshReady }

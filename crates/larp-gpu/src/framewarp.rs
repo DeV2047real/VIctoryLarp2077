@@ -5,6 +5,7 @@
 //! budget and an orbit inferred from recent camera positions. Keep UI unwarped.
 //!
 //! Attribution:
+//! - Disabled texture retirement is adapted from @NebulaeTUT (PR #3741).
 //! - The online axis calibrator and trust gate are ported from
 //!   `chasmlol/reflex2-framewarp-reshade`.
 //! - The camera tuning controls, mirrored margins and field experiment adapt
@@ -22,7 +23,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -169,6 +170,8 @@ pub(crate) enum WarpState {
     Stretched = 6,
     /// Mouse input is in use and its scale is not yet known.
     CalibratingMouse = 7,
+    /// Single-plane present (HUD baked into the scene buffer): warp skipped to keep HUD still.
+    NoUiPlane = 8,
 }
 
 impl WarpState {
@@ -181,6 +184,7 @@ impl WarpState {
             5 => Self::FieldRefused,
             6 => Self::Stretched,
             7 => Self::CalibratingMouse,
+            8 => Self::NoUiPlane,
             _ => Self::Ready,
         }
     }
@@ -195,6 +199,11 @@ impl WarpState {
 static STATE: AtomicU8 = AtomicU8::new(WarpState::Ready as u8);
 /// NGX allocation failed, or feature creation/evaluation failed on the main path.
 static NGX_FAILED: AtomicBool = AtomicBool::new(false);
+static WARP_INITIALIZED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn reserve_active() -> bool {
+    active() && WARP_INITIALIZED.load(Ordering::Relaxed) && !NGX_FAILED.load(Ordering::Relaxed)
+}
 
 /// Records why the last frame was (not) warped. Ignored while Frame Warp is off.
 pub(crate) fn note(state: WarpState) {
@@ -203,14 +212,34 @@ pub(crate) fn note(state: WarpState) {
     }
 }
 
-/// A resize clears a refused field; the next frame states its own reason.
-pub(crate) fn clear_field_refused() {
+fn clear_state(state: WarpState) {
     let _ = STATE.compare_exchange(
-        WarpState::FieldRefused as u8,
+        state as u8,
         WarpState::Ready as u8,
         Ordering::Relaxed,
         Ordering::Relaxed,
     );
+}
+
+/// A resize clears a refused field; the next frame states its own reason.
+pub(crate) fn clear_field_refused() {
+    clear_state(WarpState::FieldRefused);
+}
+
+/// The presenter has already drained this frame's inputs. Frame generation
+/// may have consumed them and supplied its own reason for skipping a warp.
+pub(crate) fn direct_inputs<T>(has_ui_plane: bool, inputs: Option<T>) -> Option<T> {
+    if !has_ui_plane {
+        if inputs.is_some() {
+            note(WarpState::NoUiPlane);
+        }
+        return None;
+    }
+    // A menu can restore the UI plane before a new camera arrives.
+    if inputs.is_none() && STATE.load(Ordering::Relaxed) == WarpState::NoUiPlane as u8 {
+        clear_state(WarpState::NoUiPlane);
+    }
+    inputs
 }
 
 fn backend_blocker(dll_present: bool, failed: bool) -> Option<WarpState> {
@@ -254,6 +283,7 @@ fn look_locked() -> bool {
 }
 
 /// Live telemetry counters (lock-free reads for expanded F9 overlay & F10 status).
+static TIMING_PUBLICATION: Mutex<()> = Mutex::new(());
 static LAST_GPU_US: AtomicU32 = AtomicU32::new(0);
 static LAST_AGE_MS_X10: AtomicU32 = AtomicU32::new(0);
 static LAST_WARP_DEG_X100: AtomicU32 = AtomicU32::new(0);
@@ -302,6 +332,7 @@ fn camera_tuning() -> &'static CameraTuning {
 /// Selected only by the manual frame_warp entry in settings.ini.
 pub fn set_mode(mode: Mode) {
     init_from_env();
+    let _publication = TIMING_PUBLICATION.lock().unwrap_or_else(|e| e.into_inner());
     let prev = MODE.swap(mode as u8, Ordering::AcqRel);
     if prev != mode as u8 {
         GENERATION.fetch_add(1, Ordering::AcqRel);
@@ -309,11 +340,13 @@ pub fn set_mode(mode: Mode) {
         // Each frame states its own reason again; sticky failures stay.
         STATE.store(WarpState::Ready as u8, Ordering::Relaxed);
         if mode == Mode::Off {
+            WARP_INITIALIZED.store(false, Ordering::Relaxed);
             WARPED_FRAMES.store(0, Ordering::Relaxed);
             SKIPPED_FRAMES.store(0, Ordering::Relaxed);
             LAST_GPU_US.store(0, Ordering::Relaxed);
             LAST_AGE_MS_X10.store(0, Ordering::Relaxed);
             LAST_WARP_DEG_X100.store(0, Ordering::Relaxed);
+            TRIM_DISABLED.store(true, Ordering::Release);
         }
     }
 }
@@ -353,7 +386,10 @@ pub(crate) enum WarpPath {
 }
 
 impl WarpPath {
-    pub(crate) fn for_generation(field: bool, refused: bool) -> Option<Self> {
+    pub(crate) fn for_generation(has_ui_plane: bool, field: bool, refused: bool) -> Option<Self> {
+        if !has_ui_plane {
+            return None;
+        }
         match (field, refused) {
             (false, _) => Some(Self::FrameGeneration),
             (true, false) => Some(Self::RotationField),
@@ -366,11 +402,11 @@ impl WarpPath {
     }
 }
 
-pub(crate) fn generation_path(refused: bool) -> Option<WarpPath> {
+pub(crate) fn generation_path(has_ui_plane: bool, refused: bool) -> Option<WarpPath> {
     if !with_fg_active() {
         return None;
     }
-    WarpPath::for_generation(fg_field(), refused)
+    WarpPath::for_generation(has_ui_plane, fg_field(), refused)
 }
 
 /// DLSS-G bidirectional distortion field (`LARP_FRAME_WARP_FG_FIELD`, on unless
@@ -434,6 +470,7 @@ impl OverlayStats {
             WarpState::BlockedByFg => "Paused: FSR/XeSS frame generation (use DLSS or turn it off)".to_owned(),
             WarpState::FieldRefused => "Paused: DLSS-G refused the distortion field (until resize)".to_owned(),
             WarpState::Stretched => "Paused: picture stretched to the window".to_owned(),
+            WarpState::NoUiPlane => "Paused: no separate UI plane (HUD is part of the scene)".to_owned(),
             WarpState::CalibratingMouse => "NVIDIA Reflex 2 (calibrating mouse...)".to_owned(),
             WarpState::Ready => "NVIDIA Reflex 2 ready (warps while the camera turns)".to_owned(),
             WarpState::Active if self.gpu_us > 0 => format!(
@@ -1132,6 +1169,10 @@ impl ConsumedInput {
     }
 }
 
+pub(crate) fn clear_view() {
+    POSE.lock().unwrap_or_else(|e| e.into_inner()).latest = None;
+}
+
 pub(crate) fn publish_view(view: Option<View>, c: ConsumedInput) {
     let mut tracker = POSE.lock().unwrap_or_else(|e| e.into_inner());
     tracker.latest = view.map(|v| (v, c));
@@ -1675,16 +1716,84 @@ impl Drop for NgxLatewarpState {
 // 4. GPU Timestamp Timer & Frame Warp Engine
 // ============================================================================
 
+// Exactly one query pair can be in flight. The list holds a unique ticket
+// and the engine owns the slot. Dropping a list never locks the engine.
+#[derive(Debug, PartialEq, Eq)]
+enum Gate<F> {
+    Reserved,
+    Private { owner: F, sent: u64 },
+    Direct { before: u64 },
+    Sealed(u64),
+    Quarantined,
+}
+
+impl<F: PartialEq> Gate<F> {
+    fn private_ready(&self, fence: &F, finished: u64) -> bool {
+        matches!(self, Self::Private { owner, sent }
+            if owner == fence && finished != u64::MAX && finished >= *sent)
+    }
+
+    fn direct_ready(&mut self, live: bool, started: u64, finished: u64) -> bool {
+        if let Self::Direct { before } = *self {
+            // This is the next serialized host present. Its predecessor
+            // unconditionally submitted the copy after recording the warp.
+            *self = if live && started > before && started != u64::MAX {
+                Self::Sealed(started)
+            } else {
+                // Drop/reset alone proves nothing. Only resize settlement
+                // may release an unproven direct recording.
+                Self::Quarantined
+            };
+        }
+        matches!(*self, Self::Sealed(bound) if finished != u64::MAX && finished >= bound)
+    }
+}
+
+struct Ticket {
+    serial: u64,
+    _heap: ID3D12QueryHeap,
+    _readback: ID3D12Resource,
+}
+
+struct Sample<T, F> {
+    ticket: Weak<T>,
+    serial: u64,
+    generation: u64,
+    publish: bool,
+    gate: Gate<F>,
+}
+
+impl<T, F: PartialEq> Sample<T, F> {
+    fn abandoned(&self) -> bool {
+        self.gate == Gate::Reserved && self.ticket.upgrade().is_none()
+    }
+
+    fn matches(&self, ticket: &Arc<T>, serial: u64) -> bool {
+        self.serial == serial && self.ticket.as_ptr() == Arc::as_ptr(ticket) && self.gate == Gate::Reserved
+    }
+
+    fn read(self, generation: u64, read: impl FnOnce() -> Option<[u64; 2]>, freq: u64) -> Option<u32> {
+        if !self.publish || self.generation != generation {
+            return None;
+        }
+        sample_us(read()?, freq)
+    }
+}
+
 struct GpuTimer {
     heap: ID3D12QueryHeap,
     readback: ID3D12Resource,
-    ptr: *const u64,
     freq: u64,
-    has_sample: bool,
+    pending: Option<Sample<Ticket, ID3D12Fence>>,
 }
 
-// SAFETY: accessed strictly under `ENGINE` mutex.
-unsafe impl Send for GpuTimer {}
+fn sample_us([start, end]: [u64; 2], freq: u64) -> Option<u32> {
+    if freq == 0 || end <= start {
+        return None;
+    }
+    let us = ((end - start) as f64 * 1_000_000.0 / freq as f64).round() as u32;
+    (us <= 50_000).then_some(us)
+}
 
 impl GpuTimer {
     fn new(host: &Host) -> Option<Self> {
@@ -1698,62 +1807,61 @@ impl GpuTimer {
         // SAFETY: valid device & query heap desc.
         unsafe { host.device.CreateQueryHeap(&qdesc, &mut heap) }.ok()?;
         let heap = heap?;
-        let rheap = D3D12_HEAP_PROPERTIES {
-            Type: D3D12_HEAP_TYPE_READBACK,
-            ..Default::default()
-        };
-        let rdesc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-            Width: 256,
-            Height: 1,
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            Format: DXGI_FORMAT_UNKNOWN,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            ..Default::default()
-        };
-        let mut readback: Option<ID3D12Resource> = None;
-        // SAFETY: plain readback buffer creation & persistent map.
-        unsafe {
-            host.device.CreateCommittedResource(
-                &rheap,
-                D3D12_HEAP_FLAG_NONE,
-                &rdesc,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                None,
-                &mut readback,
-            )
-        }
-        .ok()?;
-        let readback = readback?;
-        let mut ptr: *mut c_void = std::ptr::null_mut();
-        let range = D3D12_RANGE { Begin: 0, End: 16 };
-        // SAFETY: persistent readback mapping.
-        unsafe { readback.Map(0, Some(&range), Some(&mut ptr)) }.ok()?;
-        Some(Self {
-            heap,
-            readback,
-            ptr: ptr.cast::<u64>(),
-            freq,
-            has_sample: false,
-        })
+        let readback = host.read_back_buffer(crate::hostmem::Pool::ReadBack, 16)?;
+        Some(Self { heap, readback, freq, pending: None })
     }
 
-    fn read_last_us(&self) -> Option<u32> {
-        if !self.has_sample || self.freq == 0 {
-            return None;
+    fn reserve(&mut self, serial: u64, path: WarpPath, generation: u64) -> Option<Arc<Ticket>> {
+        if let Some(sample) = &self.pending {
+            if !sample.abandoned() {
+                return None;
+            }
+            // A private recording abandoned before submission.
+            self.pending = None;
         }
-        // SAFETY: mapped readback buffer holds 2 u64 timestamps.
-        let (t0, t1) = unsafe { (*self.ptr, *self.ptr.add(1)) };
-        if t1 > t0 {
-            let us = ((t1 - t0) as f64 * 1_000_000.0 / self.freq as f64).round() as u32;
-            (us <= 50_000).then_some(us)
-        } else {
-            None
+        let ticket = Arc::new(Ticket {
+            serial,
+            _heap: self.heap.clone(),
+            _readback: self.readback.clone(),
+        });
+        self.pending = Some(Sample {
+            ticket: Arc::downgrade(&ticket),
+            serial,
+            generation,
+            publish: false,
+            gate: if path == WarpPath::Direct {
+                Gate::Direct { before: crate::host::started() }
+            } else {
+                Gate::Reserved
+            },
+        });
+        Some(ticket)
+    }
+
+    // Called exactly once after the matching completion proof, before the
+    // private work hold is dropped. Failure consumes the sample too.
+    fn harvest(&mut self) {
+        let Some(sample) = self.pending.take() else { return };
+        let generation = GENERATION.load(Ordering::Acquire);
+        if let Some(us) = sample.read(generation, || self.read_ticks(), self.freq) {
+            let _publication = TIMING_PUBLICATION.lock().unwrap_or_else(|e| e.into_inner());
+            if active() && generation == GENERATION.load(Ordering::Acquire) {
+                LAST_GPU_US.store(us, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn read_ticks(&self) -> Option<[u64; 2]> {
+        let range = D3D12_RANGE { Begin: 0, End: 16 };
+        let mut ptr = std::ptr::null_mut();
+        // SAFETY: completed resolve into a buffer of two timestamps.
+        unsafe {
+            if self.readback.Map(0, Some(&range), Some(&mut ptr)).is_err() {
+                return None;
+            }
+            let data = (!ptr.is_null()).then(|| ptr.cast::<[u64; 2]>().read_unaligned());
+            self.readback.Unmap(0, Some(&D3D12_RANGE::default()));
+            data
         }
     }
 
@@ -1775,7 +1883,6 @@ impl GpuTimer {
                 0,
             );
         }
-        self.has_sample = true;
     }
 }
 
@@ -1794,6 +1901,57 @@ pub(crate) struct WarpFrameInputs {
 pub(crate) struct WarpWork {
     pub(crate) output: Option<ID3D12Resource>,
     margin: Option<margin::Hold>,
+    ticket: Option<Arc<Ticket>>,
+}
+
+impl WarpWork {
+    pub(crate) fn bind_private(&self, fence: &ID3D12Fence, sent: u64, ran: bool) {
+        let Some(ticket) = &self.ticket else { return };
+        with_timer(|timer| {
+            let Some(sample) = timer.pending.as_mut() else { return };
+            if sample.matches(ticket, ticket.serial) {
+                if ran {
+                    sample.gate = Gate::Private { owner: fence.clone(), sent };
+                } else {
+                    timer.pending = None;
+                }
+            }
+        });
+    }
+}
+
+fn with_timer(f: impl FnOnce(&mut GpuTimer)) {
+    if let Some(engine) = ENGINE.get() {
+        let mut engine = engine.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(timer) = &mut engine.timer {
+            f(timer);
+        }
+    }
+}
+
+pub(crate) fn finish_private(fence: &ID3D12Fence, finished: u64) {
+    with_timer(|timer| {
+        if timer.pending.as_ref().is_some_and(|s| s.gate.private_ready(fence, finished)) {
+            timer.harvest();
+        }
+    });
+}
+
+pub(crate) fn finish_direct(host: &Host) {
+    with_timer(|timer| {
+        let Some(sample) = &mut timer.pending else { return };
+        if sample.gate.direct_ready(sample.ticket.upgrade().is_some(), crate::host::started(), crate::host::finished()) {
+            // SAFETY: a host flight number does not encode device removal.
+            if let Err(error) = unsafe { host.device.GetDeviceRemovedReason() } {
+                crate::host::fail(format_args!("frame warp direct timestamp: device removed ({error})"));
+            }
+            timer.harvest();
+        }
+    });
+}
+
+pub(crate) fn discard_timing() {
+    with_timer(|timer| timer.pending = None);
 }
 
 struct FrameWarpEngine {
@@ -1809,6 +1967,14 @@ struct FrameWarpEngine {
 
 // SAFETY: Accessed strictly under `ENGINE` mutex.
 unsafe impl Send for FrameWarpEngine {}
+
+/// Compare with a live previous owner. A cloned hold or cache hit incurs
+/// no new charge. Host memory accounting follows the final COM release.
+pub(crate) fn tag_new<T: PartialEq>(previous: Option<&T>, current: Option<&T>, tag: impl FnOnce(&T)) {
+    if let Some(texture) = current && previous != Some(texture) {
+        tag(texture);
+    }
+}
 
 impl FrameWarpEngine {
     fn new() -> Self {
@@ -1865,13 +2031,18 @@ impl FrameWarpEngine {
         {
             return false;
         }
-        self.output = out;
+        let Some(texture) = out else { return false };
+        tag_new(None, Some(&texture), |t| {
+            crate::hostmem::committed(crate::hostmem::Pool::FrameGen, &heap, t)
+        });
+        self.output = Some(texture);
         self.out_size = size;
         self.out_fmt = fmt;
         true
     }
 
     fn before_resize(&mut self) {
+        WARP_INITIALIZED.store(false, Ordering::Relaxed);
         self.margin.before_resize();
         if let Some(ref mut ngx) = self.ngx {
             ngx.release_feature();
@@ -1882,6 +2053,27 @@ impl FrameWarpEngine {
 }
 
 static ENGINE: OnceLock<Mutex<FrameWarpEngine>> = OnceLock::new();
+static TRIM_DISABLED: AtomicBool = AtomicBool::new(false);
+
+/// WarpWork owns the output for each recorded list. Keep busy margin slots
+/// visible across rapid toggles and retry until their fence holds drain.
+pub(crate) fn trim_disabled() {
+    if !TRIM_DISABLED.load(Ordering::Acquire) || active() {
+        return;
+    }
+    let Some(engine) = ENGINE.get() else { return };
+    let output = {
+        let mut engine = engine.lock().unwrap_or_else(|e| e.into_inner());
+        if active() {
+            return;
+        }
+        let busy = engine.margin.trim_idle_targets();
+        TRIM_DISABLED.store(busy, Ordering::Release);
+        engine.out_size = [0, 0];
+        engine.output.take()
+    };
+    drop(output);
+}
 
 /// Releases resolution-dependent Frame Warp textures before swapchain resize.
 pub(crate) fn before_resize() {
@@ -2009,6 +2201,10 @@ pub(crate) fn record_warp(
     }
 
     let mut eng = ENGINE.get_or_init(|| Mutex::new(FrameWarpEngine::new())).lock().unwrap_or_else(|e| e.into_inner());
+    // Off may have trimmed the engine while this frame was predicting motion.
+    if !active() {
+        return None;
+    }
     if let Some(reason) = backend_blocker(latewarp_dll().is_some(), NGX_FAILED.load(Ordering::Relaxed)) {
         note(reason);
         return None;
@@ -2025,12 +2221,11 @@ pub(crate) fn record_warp(
     if eng.timer.is_none() {
         eng.timer = GpuTimer::new(host);
     }
-    if let Some(ref timer) = eng.timer
-        && let Some(us) = timer.read_last_us()
-    {
-        LAST_GPU_US.store(us, Ordering::Relaxed);
+    let serial = eng.frame_counter;
+    if serial % 8 == 1 && let Some(timer) = &mut eng.timer {
+        work.ticket = timer.reserve(serial, path, c.generation);
     }
-    let time_this = eng.frame_counter % 8 == 1 && eng.timer.is_some();
+    let time_this = work.ticket.is_some();
 
     let hudless_tex = &shown.texture;
     let (read, unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_SHADER_RESOURCE);
@@ -2076,10 +2271,14 @@ pub(crate) fn record_warp(
         ),
     );
 
+    WARP_INITIALIZED.store(ok, Ordering::Relaxed);
     // SAFETY: restore the output to its resting copy state on either result.
     unsafe {
         if time_this && let Some(ref mut timer) = eng.timer {
             timer.end(list);
+            if let Some(sample) = &mut timer.pending {
+                sample.publish = ok;
+            }
         }
         list.ResourceBarrier(&[transition(
             &output,
@@ -2125,10 +2324,122 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disabling_before_the_first_warp_does_not_initialize_the_engine() {
+        // As in the telemetry tests, leave the process-wide mode off.
+        TRIM_DISABLED.store(true, Ordering::Release);
+        trim_disabled();
+        TRIM_DISABLED.store(false, Ordering::Release);
+        assert!(ENGINE.get().is_none());
+    }
+
+    #[test]
+    fn tickets_cancel_only_unsubmitted_work_and_harvest_once() {
+        let ticket = Arc::new(());
+        let sample = |publish, gate: Gate<u64>| Sample {
+            ticket: Arc::downgrade(&ticket), serial: 1, generation: 3, publish, gate,
+        };
+        let reserved = sample(false, Gate::Reserved);
+        assert!(!reserved.abandoned());
+        assert!(reserved.matches(&ticket, 1));
+        assert!(!reserved.matches(&ticket, 9));
+        assert!(!reserved.matches(&Arc::new(()), 1));
+        let submitted = || Gate::Private { owner: 1, sent: 7 };
+        assert_eq!(sample(false, submitted()).read(3, || panic!(), 1), None);
+        assert_eq!(sample(true, submitted()).read(4, || panic!(), 1), None);
+        assert_eq!(sample(true, submitted()).read(3, || None, 1), None);
+        let mut pending = Some(sample(true, submitted()));
+        drop(ticket);
+        assert!(reserved.abandoned());
+        assert!(!pending.as_ref().unwrap().abandoned());
+        let mut reads = 0;
+        for done in [6, 7, 8] {
+            if pending.as_ref().is_some_and(|s| s.gate.private_ready(&1, done)) {
+                let us = pending.take().unwrap().read(3, || { reads += 1; Some([1, 11]) }, 1_000_000);
+                assert_eq!(us, Some(10));
+            }
+        }
+        assert_eq!(reads, 1);
+    }
+
+    #[test]
+    fn warp_allocations_are_tagged_at_creation_once() {
+        let source = include_str!("framewarp.rs").replace("\r\n", "\n");
+        let source = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+        let field = include_str!("framewarp/field.rs");
+        for code in [source, field] {
+            assert_eq!(code.matches(".CreateCommittedResource(").count(), 1);
+            assert_eq!(code.matches("hostmem::committed(crate::hostmem::Pool::FrameGen").count(), 1);
+        }
+        assert!(source.contains("read_back_buffer(crate::hostmem::Pool::ReadBack, 16)"));
+        assert!(!include_str!("dlssfg.rs").contains("framewarp::tag_new("));
+    }
+
+    #[test]
+    fn allocation_tags_follow_new_identities_and_last_holds() {
+        let first = Arc::new(1);
+        let held = first.clone();
+        let weak = Arc::downgrade(&first);
+        let second = Arc::new(2);
+        let mut charges = Vec::new();
+        let mut charge = |t: &Arc<u32>| charges.push(**t);
+        tag_new(None, Some(&first), &mut charge);
+        tag_new(Some(&first), Some(&held), &mut charge);
+        tag_new(Some(&first), None, &mut charge);
+        tag_new(Some(&first), Some(&second), &mut charge);
+        assert_eq!(charges, [1, 2]);
+        drop(first);
+        assert!(weak.upgrade().is_some());
+        drop(held);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn direct_timer_seals_one_conservative_bound_or_quarantines() {
+        let mut direct = Gate::<u64>::Direct { before: 6 };
+        assert!(!direct.direct_ready(true, 9, 7));
+        assert_eq!(direct, Gate::Sealed(9));
+        assert!(!direct.direct_ready(false, 12, 8));
+        assert!(direct.direct_ready(false, 15, 9));
+        assert!(!direct.direct_ready(false, 15, u64::MAX));
+        let mut sync = Gate::<u64>::Direct { before: 6 };
+        assert!(sync.direct_ready(true, 7, 7));
+        for (live, started) in [(false, 7), (true, 6), (true, u64::MAX)] {
+            let mut abandoned = Gate::<u64>::Direct { before: 6 };
+            assert!(!abandoned.direct_ready(live, started, 7));
+            assert_eq!(abandoned, Gate::Quarantined);
+            assert!(!abandoned.direct_ready(true, 20, 20));
+        }
+    }
+
+    #[test]
+    fn private_timer_requires_matching_owner_and_valid_fence() {
+        let mut gate = Gate::Private { owner: 1, sent: 7 };
+        assert!(!gate.direct_ready(true, 8, 8));
+        assert!(!gate.private_ready(&2, 7));
+        assert!(!gate.private_ready(&1, 6));
+        assert!(!gate.private_ready(&1, u64::MAX));
+        assert!(gate.private_ready(&1, 7));
+        assert!(gate.private_ready(&1, 8));
+        assert!(!Gate::Reserved.private_ready(&1, 8));
+    }
+
+    #[test]
+    fn invalid_or_implausible_timestamp_pairs_are_suppressed() {
+        assert_eq!(sample_us([10, 10], 1), None);
+        assert_eq!(sample_us([10, 9], 1), None);
+        assert_eq!(sample_us([10, 20], 0), None);
+        assert_eq!(sample_us([10, 20], 1_000_000), Some(10));
+        assert_eq!(sample_us([10, 50_010], 1_000_000), Some(50_000));
+        assert_eq!(sample_us([10, 50_011], 1_000_000), None);
+    }
+
+    #[test]
     fn experimental_paths_preserve_default_and_reject_failed_fields() {
-        assert_eq!(WarpPath::for_generation(false, false), Some(WarpPath::FrameGeneration));
-        assert_eq!(WarpPath::for_generation(true, false), Some(WarpPath::RotationField));
-        assert_eq!(WarpPath::for_generation(true, true), None);
+        assert_eq!(WarpPath::for_generation(true, false, false), Some(WarpPath::FrameGeneration));
+        assert_eq!(WarpPath::for_generation(true, true, false), Some(WarpPath::RotationField));
+        assert_eq!(WarpPath::for_generation(true, true, true), None);
+        assert_eq!(WarpPath::for_generation(false, false, false), None);
+        assert_eq!(WarpPath::for_generation(false, true, false), None);
         assert_eq!(WarpPath::Direct.radius(2.0), 2.0);
         assert_eq!(WarpPath::FrameGeneration.radius(2.0), 2.0);
         assert_eq!(WarpPath::RotationField.radius(2.0), 0.0);
@@ -2230,7 +2541,7 @@ mod tests {
         };
         for state in [
             WarpState::MissingDll, WarpState::NgxFailed, WarpState::BlockedByFg, WarpState::FieldRefused,
-            WarpState::Stretched, WarpState::Ready, WarpState::Active,
+            WarpState::Stretched, WarpState::NoUiPlane, WarpState::Ready, WarpState::Active,
         ] {
             let text = stats(state).status();
             assert!(!text.contains("calibrating"), "{state:?}: {text}");
@@ -2240,6 +2551,7 @@ mod tests {
         assert!(stats(WarpState::MissingDll).status().contains("nvngx_latewarp.dll"));
         assert!(stats(WarpState::NgxFailed).status().contains("NGX feature 15 failed"));
         assert!(stats(WarpState::BlockedByFg).status().contains("FSR/XeSS"));
+        assert_eq!(stats(WarpState::NoUiPlane).status(), "Paused: no separate UI plane (HUD is part of the scene)");
         let env_off = OverlayStats { with_fg: false, ..stats(WarpState::BlockedByFg) };
         assert!(env_off.status().contains("LARP_FRAME_WARP_WITH_FG=0"));
         let ready_after_warp = OverlayStats { gpu_us: 120, age_ms: 9.5, warp_deg: 0.4, ..stats(WarpState::Ready) };
@@ -2248,14 +2560,45 @@ mod tests {
         assert!(warped.status().contains("120 us GPU"));
         // The F10 status row is 74 columns wide.
         let widest = OverlayStats { gpu_us: 50_000, age_ms: 100.0, warp_deg: 15.0, ..warped };
-        for s in (0..8).map(|v| OverlayStats { state: WarpState::from_u8(v), ..widest }).chain([env_off]) {
+        for s in (0..9).map(|v| OverlayStats { state: WarpState::from_u8(v), ..widest }).chain([env_off]) {
             assert!(s.status().chars().count() <= 74, "{}", s.status());
         }
-        for v in 0..=8 {
+        for v in 0..=9 {
             let state = WarpState::from_u8(v);
-            assert_eq!(state as u8, if v == 8 { 0 } else { v });
+            assert_eq!(state as u8, if v == 9 { 0 } else { v });
             assert_eq!(state.working(), matches!(state, WarpState::Ready | WarpState::Active));
         }
+    }
+
+    #[test]
+    fn direct_warp_reports_only_a_missing_plane_that_blocked_inputs() {
+        // Keep the process-wide mode and telemetry private to this test.
+        const CHILD: &str = "LARP_TEST_WARP_UI";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "framewarp::tests::direct_warp_reports_only_a_missing_plane_that_blocked_inputs",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed;"), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        set_mode(Mode::On);
+        let state = || WarpState::from_u8(STATE.load(Ordering::Relaxed));
+        note(WarpState::BlockedByFg);
+        for has_ui in [false, true] {
+            assert_eq!(direct_inputs(has_ui, None::<()>), None);
+            assert_eq!(state(), WarpState::BlockedByFg);
+        }
+        assert_eq!(direct_inputs(false, Some(())), None);
+        assert_eq!(state(), WarpState::NoUiPlane);
+        assert_eq!(direct_inputs(true, None::<()>), None);
+        assert_eq!(state(), WarpState::Ready);
+        assert_eq!(direct_inputs(true, Some(())), Some(()));
     }
 
     #[test]
