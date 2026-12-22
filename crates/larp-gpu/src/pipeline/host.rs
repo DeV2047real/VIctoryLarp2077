@@ -41,6 +41,10 @@ pub(crate) struct GraphicsState {
     pub(crate) topology: D3D12_PRIMITIVE_TOPOLOGY_TYPE,
     pub(crate) targets: D3D12_RT_FORMAT_ARRAY,
     depth_format: DXGI_FORMAT,
+    /// The rasterizer's depth bias as the title gave it ([`GraphicsState::scale_bias`]).
+    title_bias: i32,
+    /// The title's depth format is 16-bit depth with stencil (hosted as 24-bit depth).
+    d16: bool,
     samples: DXGI_SAMPLE_DESC,
     described: OnceLock<Box<str>>,
 }
@@ -93,6 +97,8 @@ impl Default for GraphicsState {
             topology: D3D12_PRIMITIVE_TOPOLOGY_TYPE_UNDEFINED,
             targets: D3D12_RT_FORMAT_ARRAY::default(),
             depth_format: DXGI_FORMAT_UNKNOWN,
+            title_bias: 0,
+            d16: false,
             samples: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
@@ -162,6 +168,59 @@ fn dual_source(t: &D3D12_RENDER_TARGET_BLEND_DESC) -> bool {
             })
 }
 
+/// The title's 16-bit depth with stencil, hosted as `D24_UNORM_S8_UINT` (`resource::pc_format`).
+const D16_S8: u32 = 118;
+
+/// A title depth-bias step is 256 host steps when its 16-bit depth is hosted as 24-bit depth: unscaled, the
+/// shadows of 16-bit depth passes (car headlights) show concentric rings. From larp-more-better 0.8.1 (Beer's
+/// D16_S8 depth-bias scaling). `LARP_D16_BIAS=0` turns it off.
+fn d16_bias(bias: i32) -> i32 {
+    bias.saturating_mul(256)
+}
+
+fn d16_bias_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !matches!(std::env::var("LARP_D16_BIAS").ok().as_deref().map(str::trim), Some("0" | "off")))
+}
+
+#[cfg(test)]
+mod d16_bias_tests {
+    use super::*;
+
+    #[test]
+    fn a_16_bit_depth_bias_step_is_256_host_steps_in_either_order() {
+        assert_eq!(d16_bias(0), 0);
+        assert_eq!(d16_bias(-4), -1024);
+        assert_eq!(d16_bias(i32::MAX), i32::MAX);
+        let raster = D3D12_RASTERIZER_DESC { DepthBias: -4, ..Default::default() };
+        let mut sub = [0u8; 4 + size_of::<D3D12_RASTERIZER_DESC>()];
+        // SAFETY: the buffer holds the description after its 4-byte type.
+        unsafe { sub.as_mut_ptr().add(4).cast::<D3D12_RASTERIZER_DESC>().write_unaligned(raster) };
+        let format = [0u8, 0, 0, 0, 118, 0, 0, 0];
+        for raster_first in [true, false] {
+            let mut g = GraphicsState::default();
+            // SAFETY: whole subobjects of their types.
+            unsafe {
+                if raster_first {
+                    g.read(10, sub.as_ptr());
+                    g.read(16, format.as_ptr());
+                } else {
+                    g.read(16, format.as_ptr());
+                    g.read(10, sub.as_ptr());
+                }
+            }
+            assert_eq!(g.rasterizer.DepthBias, if d16_bias_on() { -1024 } else { -4 });
+        }
+    }
+}
+
+impl GraphicsState {
+    /// The host's depth bias: the rasterizer and the depth format may come in either order in the stream.
+    fn scale_bias(&mut self) {
+        self.rasterizer.DepthBias = if self.d16 && d16_bias_on() { d16_bias(self.title_bias) } else { self.title_bias };
+    }
+}
+
 /// The console ignores blending on integer targets. The world enables it
 /// on an `R8_UINT` target, which causes vkd3d-proton to reject the pipeline
 /// with `E_INVALIDARG`. Expand shared blend descriptions so we can disable
@@ -211,7 +270,11 @@ impl GraphicsState {
             match kind {
                 8 => self.blend = data.cast::<D3D12_BLEND_DESC>().read_unaligned(),
                 9 => self.sample_mask = data.cast::<u32>().read_unaligned(),
-                10 => self.rasterizer = data.cast::<D3D12_RASTERIZER_DESC>().read_unaligned(),
+                10 => {
+                    self.rasterizer = data.cast::<D3D12_RASTERIZER_DESC>().read_unaligned();
+                    self.title_bias = self.rasterizer.DepthBias;
+                    self.scale_bias();
+                }
                 11 => {
                     self.depth = data.cast::<D3D12_DEPTH_STENCIL_DESC>().read_unaligned();
                     self.depth_bounds = false;
@@ -274,6 +337,8 @@ impl GraphicsState {
                 16 => {
                     let f = data.cast::<u32>().read_unaligned();
                     self.depth_format = DXGI_FORMAT(crate::resource::pc_format(f) as i32);
+                    self.d16 = f == D16_S8;
+                    self.scale_bias();
                 }
                 17 => self.samples = data.cast::<DXGI_SAMPLE_DESC>().read_unaligned(),
                 _ => return false,

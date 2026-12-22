@@ -6,6 +6,12 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Car headlight shadows without rings.** The title's 16-bit depth is drawn as 24-bit depth here, and its depth
+  bias is now scaled to match (256 host steps a step), which removes the concentric rings in headlight shadows. From
+  larp-more-better 0.8.1 (Beer's D16_S8 depth-bias scaling); `LARP_D16_BIAS=0` turns it off. Those shadow
+  pipelines are made again once.
+* **No start-up crash with mods (stack overflow, 0xc00000fd).** A mod's import hooked twice kept the hook as the
+  real function, which then called itself (the radio mod asks for the window in front every 10 ms).
 * **DualSense icons in Homestead's prompts.** With a PlayStation pad used last, the runner draws the button icons
   from `larp-prompts` beside `homestead.dll` (Cross.png, Circle.png, ...) where Homestead writes A, B, X, LB / RB or
   D-pad, in the text's colour; without them the text stays. While Homestead's page is up, Circle takes it back to the
