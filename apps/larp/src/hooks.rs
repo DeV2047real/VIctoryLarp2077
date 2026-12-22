@@ -3906,6 +3906,10 @@ pub fn pause_menu(blake3_hex: &str, base: usize) {
         tracing::warn!("hook: the pause menu is not as expected; no rows of ours in it");
         return;
     }
+    // Homestead hooks the input routing only while it is the title's own: it goes first, ours in front of it after.
+    if !larp_hle::modules::gameinput::homestead::wait_for_menu(std::time::Duration::from_secs(8)) {
+        tracing::warn!("hook: Homestead did not say it hooked the pause menu within 8 s; ours go in now");
+    }
     let hooks: [(larp_game::hooks::Function, usize, &AtomicUsize, &str); 3] = [
         (p.text_lookup, text_lookup_detour as *const () as usize, &TEXT_LOOKUP, "text lookup"),
         (p.send, pause_send_detour as *const () as usize, &PAUSE_SEND, "widget messages"),

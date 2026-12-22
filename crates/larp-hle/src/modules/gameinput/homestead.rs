@@ -14,6 +14,9 @@ use std::time::Duration;
 static LOG: OnceLock<PathBuf> = OnceLock::new();
 static OPEN: AtomicBool = AtomicBool::new(false);
 static HOLDING: AtomicBool = AtomicBool::new(false);
+/// Homestead has said whether its pause-menu hook is in ("directory: native menu installed", or that it found no
+/// entry for it).
+static MENU_SETTLED: AtomicBool = AtomicBool::new(false);
 
 /// How often the log is looked at.
 const EVERY: Duration = Duration::from_millis(30);
@@ -21,8 +24,33 @@ const EVERY: Duration = Duration::from_millis(30);
 /// Homestead was loaded with its log here: followed from now on.
 pub fn watch_log(path: PathBuf) {
     if LOG.set(path.clone()).is_ok() {
-        let _ = std::thread::Builder::new().name("larp: homestead page".into()).spawn(move || watch(path));
+        // From the log's end before Homestead loads: its first lines (and its pause hook's) are read.
+        let from = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let _ = std::thread::Builder::new().name("larp: homestead page".into()).spawn(move || watch(path, from));
     }
+}
+
+/// Waits (at most `limit`) for Homestead to hook the pause menu's input routing, where it is loaded: it hooks it only
+/// while the function is still the title's own, and gives up its row in the pause menu when another hook is there
+/// first. The runner's hook goes in front of Homestead's after it. Whether Homestead said it is done.
+pub fn wait_for_menu(limit: Duration) -> bool {
+    if LOG.get().is_none() {
+        return true;
+    }
+    let until = std::time::Instant::now() + limit;
+    while !MENU_SETTLED.load(Ordering::Acquire) {
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+/// A line of Homestead's log says its pause-menu hook is settled (in, or none to be had).
+fn menu_settled(line: &str) -> bool {
+    line.split_once("directory: ")
+        .is_some_and(|(_, rest)| rest.starts_with("native menu installed") || rest.starts_with("no native entry"))
 }
 
 /// Homestead's page is up (and the title still paused under it).
@@ -58,8 +86,8 @@ pub fn said(line: &str) -> Option<bool> {
 }
 
 /// Follows the lines added to the log from now on.
-fn watch(path: PathBuf) {
-    let mut at: Option<u64> = None;
+fn watch(path: PathBuf, from: u64) {
+    let mut at: Option<u64> = Some(from);
     let mut rest = String::new();
     loop {
         if let Ok(mut file) = std::fs::File::open(&path) {
@@ -72,6 +100,9 @@ fn watch(path: PathBuf) {
                     at = Some(from + bytes.len() as u64);
                     rest.push_str(&String::from_utf8_lossy(&bytes));
                     while let Some(end) = rest.find('\n') {
+                        if menu_settled(&rest[..end]) {
+                            MENU_SETTLED.store(true, Ordering::Release);
+                        }
                         if let Some(open) = said(&rest[..end]) {
                             OPEN.store(open, Ordering::Relaxed);
                         }
@@ -88,7 +119,7 @@ fn watch(path: PathBuf) {
 
 #[cfg(test)]
 mod tests {
-    use super::said;
+    use super::{menu_settled, said};
 
     #[test]
     fn reads_homesteads_lines() {
@@ -97,5 +128,8 @@ mod tests {
         assert_eq!(said("[  542.306] directory: unavailable, paused false, focused true, clear true, free true"), Some(false));
         assert_eq!(said("[  377.084] directory: selected"), None);
         assert_eq!(said("[    0.565] directory: native menu installed"), None);
+        assert!(menu_settled("[    0.565] directory: native menu installed"));
+        assert!(menu_settled("[    1.119] directory: no native entry (unknown UI entry 22bee30). Pause in free roam and press H."));
+        assert!(!menu_settled("[  333.213] directory: native row after Settings (133718 bytes)"));
     }
 }

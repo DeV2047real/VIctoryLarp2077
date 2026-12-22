@@ -6,6 +6,9 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Homestead's row is always in the pause menu.** Homestead puts it there only if it hooks the pause menu before
+  the runner does; on a slow start the runner was first and the row was missing. The runner now waits for Homestead
+  (at most 8 s), then hooks in front of it.
 * **Car headlight shadows without rings.** The title's 16-bit depth is drawn as 24-bit depth here, and its depth
   bias is now scaled to match (256 host steps a step), which removes the concentric rings in headlight shadows. From
   larp-more-better 0.8.1 (Beer's D16_S8 depth-bias scaling); `LARP_D16_BIAS=0` turns it off. Those shadow
