@@ -125,7 +125,7 @@ fn load_mod(path: &Path) -> Result<(), u32> {
 
 /// [nvfix] The XInput a mod reads, bridged to the host's pads: a mod that asks `GetProcAddress`
 /// for XInput's `XInputGetState` (or `XInputGetStateEx`, ordinal 100, which has the Guide button)
-/// gets ours. Ours answers with XInput's own pad where XInput has one; where it has none (a
+/// gets ours, and so does a mod that imports them (Homestead). Ours answers with XInput's own pad where XInput has one; where it has none (a
 /// DualSense), with the host's first pad (`larp_hle::modules::gameinput::xinput_buttons`): its
 /// buttons, without Guide (a mod that wants the PS button reads the pad itself, as Meritline does).
 #[cfg(windows)]
@@ -169,6 +169,39 @@ mod xinput {
             }
             let dll = unsafe { std::ffi::CStr::from_ptr((base + name) as *const std::ffi::c_char) };
             let names = if names != 0 { names } else { slots };
+            // A mod that links XInput itself (Homestead): its XInputGetState imports are ours too.
+            if XINPUT.iter().any(|x| dll.to_bytes().eq_ignore_ascii_case(x.as_bytes())) {
+                for i in 0.. {
+                    let entry = unsafe { ((base + names + i * 8) as *const u64).read_unaligned() };
+                    if entry == 0 {
+                        break;
+                    }
+                    let (ours, real) = if entry & 1 << 63 != 0 {
+                        if entry & 0xFFFF != 100 {
+                            continue;
+                        }
+                        (state_ex as *const () as usize, &REAL_STATE_EX)
+                    } else {
+                        let symbol = unsafe { std::ffi::CStr::from_ptr((base + entry as usize + 2) as *const std::ffi::c_char) };
+                        if symbol.to_bytes() != b"XInputGetState" {
+                            continue;
+                        }
+                        (state as *const () as usize, &REAL_STATE)
+                    };
+                    let slot = (base + slots + i * 8) as *mut usize;
+                    let mut old = 0;
+                    // SAFETY: the module's own import slot, bound by the loader; made writable for the one write.
+                    unsafe {
+                        if VirtualProtect(slot.cast(), 8, PAGE_READWRITE, &mut old) == 0 {
+                            continue;
+                        }
+                        real.store(slot.read(), Ordering::Relaxed);
+                        slot.write(ours);
+                        VirtualProtect(slot.cast(), 8, old, &mut old);
+                    }
+                    hooked = true;
+                }
+            }
             if dll.to_bytes().eq_ignore_ascii_case(b"kernel32.dll") {
                 for i in 0.. {
                     let entry = unsafe { ((base + names + i * 8) as *const u64).read_unaligned() };
