@@ -41,6 +41,37 @@ pub const fn joaat(key: &str) -> u32 {
 /// Our rows' text labels.
 pub const OPTIONS: u32 = joaat(crate::pauselayout::OPTIONS_KEY);
 pub const EXIT: u32 = joaat(crate::pauselayout::EXIT_KEY);
+pub const ACHIEVEMENTS: u32 = joaat(crate::pauselayout::ACHIEVEMENTS_KEY);
+
+/// Meritline's (merged build) "open the full page" export, once found.
+static MERITLINE: OnceLock<usize> = OnceLock::new();
+type OpenHub = unsafe extern "system" fn() -> i32;
+
+/// Meritline's page opener: from the loaded `Achievements.dll` that exports `meritline_open_hub`.
+fn meritline() -> Option<OpenHub> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    let at = match MERITLINE.get() {
+        Some(&at) => at,
+        None => {
+            let name: Vec<u16> = "Achievements.dll".encode_utf16().chain([0]).collect();
+            // SAFETY: a terminated name; the module, when loaded, stays for the process.
+            let module = unsafe { GetModuleHandleW(name.as_ptr()) };
+            if module.is_null() {
+                return None;
+            }
+            // SAFETY: a loaded module and a terminated name.
+            let at = unsafe { GetProcAddress(module, b"meritline_open_hub\0".as_ptr()) }? as usize;
+            *MERITLINE.get_or_init(|| at)
+        }
+    };
+    // SAFETY: the export's address, a function taking nothing and returning an i32.
+    Some(unsafe { std::mem::transmute::<usize, OpenHub>(at) })
+}
+
+/// Whether the pause menu gets the Achievements row: Meritline's merged build is loaded.
+pub fn achievements_ready() -> bool {
+    on() && meritline().is_some()
+}
 
 /// A text widget's label hash.
 const TEXT_LABEL: usize = 0x198;
@@ -127,8 +158,9 @@ static ENTRY_VTABLE: OnceLock<[usize; 6]> = OnceLock::new();
 static ENTRIES: OnceLock<[TextEntry; TEXTS.len()]> = OnceLock::new();
 
 /// Our texts in the title's screens: their label, and their key in our catalogs.
-const TEXTS: [(u32, &str); 6] = [
+const TEXTS: [(u32, &str); 7] = [
     (OPTIONS, "pause.options"),
+    (ACHIEVEMENTS, "pause.achievements"),
     (EXIT, "pause.exit_game"),
     (joaat(crate::phonelayout::BROWSER.name_key), "phone.browser"),
     (BROWSER, "phone.opening"),
@@ -169,9 +201,9 @@ fn children(node: usize) -> Option<Vec<usize>> {
 }
 
 /// Which of our labels the text widgets under `node` carry: 1 Options, 2 Exit Game, 3 the
-/// browser's screen, 4 Spotify's, 0 none (or several, as a list holding both rows would).
+/// browser's screen, 4 Spotify's, 5 Achievements, 0 none (or several, as a list holding both rows would).
 fn ours_below(at: &Addresses, node: usize) -> u8 {
-    fn visit(at: &Addresses, node: usize, depth: usize, found: &mut [bool; 4], texts: &mut usize) {
+    fn visit(at: &Addresses, node: usize, depth: usize, found: &mut [bool; 5], texts: &mut usize) {
         if node == 0 || depth > LABEL_DEPTH {
             return;
         }
@@ -182,6 +214,7 @@ fn ours_below(at: &Addresses, node: usize) -> u8 {
                 Some(EXIT) => found[1] = true,
                 Some(BROWSER) => found[2] = true,
                 Some(SPOTIFY) => found[3] = true,
+                Some(ACHIEVEMENTS) => found[4] = true,
                 _ => {}
             }
         }
@@ -189,14 +222,15 @@ fn ours_below(at: &Addresses, node: usize) -> u8 {
             visit(at, c, depth + 1, found, texts);
         }
     }
-    let (mut found, mut texts) = ([false; 4], 0);
+    let (mut found, mut texts) = ([false; 5], 0);
     visit(at, node, 0, &mut found, &mut texts);
     match found {
-        [true, false, false, false] => 1,
-        [false, true, false, false] => 2,
+        [true, false, false, false, false] => 1,
+        [false, true, false, false, false] => 2,
         // (The only text there: the whole phone screen holds it too, open or not.)
-        [false, false, true, false] if texts == 1 => 3,
-        [false, false, false, true] if texts == 1 => 4,
+        [false, false, true, false, false] if texts == 1 => 3,
+        [false, false, false, true, false] if texts == 1 => 4,
+        [false, false, false, false, true] => 5,
         _ => 0,
     }
 }
@@ -275,10 +309,14 @@ pub unsafe fn routing(event: usize) -> bool {
     }
     let row = FOCUSED.load(Ordering::Acquire);
     // The row picked must still be ours (its widget not reused for another since).
-    if !matches!(row, 1 | 2) || ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) != row {
+    if !matches!(row, 1 | 2 | 5) || ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) != row {
         return false;
     }
-    if row == 2 {
+    if row == 5 {
+        // Meritline opens its full page over the pause menu on its next frame.
+        let taken = meritline().is_some_and(|open| unsafe { open() } != 0);
+        tracing::info!(taken, "pause menu: Achievements pressed");
+    } else if row == 2 {
         tracing::info!("pause menu: Exit Game pressed; closing the game");
         static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !CLOSING.swap(true, Ordering::AcqRel) {

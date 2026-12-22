@@ -6,6 +6,8 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Achievements row in the pause menu**, above Settings, with a trophy icon, while Meritline's merged
+  build (`Achievements.dll` exporting `meritline_open_hub`) is loaded: pressing it opens Meritline's full page.
 * **Homestead works with a DualSense.** A mod that links XInput itself now sees the host's pad too, as mods that
   look XInput up already did; Homestead then shows its controller prompts and takes the D-pad, A, B and X.
 * **The radio wheel's white frame around the picked station is back.** The weapon wheel hides its own frame instead of
