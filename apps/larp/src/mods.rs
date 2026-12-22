@@ -205,7 +205,11 @@ mod xinput {
                         if VirtualProtect(slot.cast(), 8, PAGE_READWRITE, &mut old) == 0 {
                             continue;
                         }
-                        real.store(slot.read(), Ordering::Relaxed);
+                        // a second look at the same module (the load notification, then after the load) must not
+                        // keep ours as the real one: it would call itself
+                        if slot.read() != ours {
+                            real.store(slot.read(), Ordering::Relaxed);
+                        }
                         slot.write(ours);
                         VirtualProtect(slot.cast(), 8, old, &mut old);
                     }
@@ -231,7 +235,11 @@ mod xinput {
                         if VirtualProtect(slot.cast(), 8, PAGE_READWRITE, &mut old) == 0 {
                             continue;
                         }
-                        real.store(slot.read(), Ordering::Relaxed);
+                        // a second look at the same module (the load notification, then after the load) must not
+                        // keep ours as the real one: it would call itself
+                        if slot.read() != ours {
+                            real.store(slot.read(), Ordering::Relaxed);
+                        }
                         slot.write(ours);
                         VirtualProtect(slot.cast(), 8, old, &mut old);
                     }
@@ -260,7 +268,7 @@ mod xinput {
                         if VirtualProtect(slot.cast(), 8, PAGE_READWRITE, &mut old) == 0 {
                             continue;
                         }
-                        REAL_FOREGROUND.store(slot.read(), Ordering::Relaxed);
+                        REAL_FOREGROUND.store(windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow as *const () as usize, Ordering::Relaxed);
                         slot.write(foreground as *const () as usize);
                         VirtualProtect(slot.cast(), 8, old, &mut old);
                     }
