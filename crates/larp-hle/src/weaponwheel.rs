@@ -243,6 +243,9 @@ impl Cards {
                 b"RECT_FocusElement" => {
                     self.clash |= !(0.0..=32.0).contains(&gap);
                     self.round(c, RADIUS + gap);
+                    // the white frame of the picked tile: hidden here, not in the style catalog
+                    set_visible(c, false);
+                    set_alpha(c, 0);
                     self.focus += 1;
                 }
                 b"RECT_BackgroundTutorial" => {
@@ -540,8 +543,9 @@ const CATALOG_PART: usize = 65_536;
 const CATALOG_HASH: &str = "5e92477cb4fd5c79d24de2e5e0c2c7adc51316be0fc4b6d7b038e5b3bc11e014";
 
 /// The changed bytes: where, the title's and ours.
-const COLOURS: [(usize, &[u8], &[u8]); 12] = [
-    (0x01_BEBC, &[0x64], &[0x00]),
+/// The mod's change of the focus frame's alpha (0x01_BEBC, 100 to 0) is left out: that style frames
+/// the picked tile of the radio wheel too. The weapon wheel hides its frames itself ([`edit`]).
+const COLOURS: [(usize, &[u8], &[u8]); 11] = [
     (0x01_F8CC, &[0x1E], &[0x00]),
     (0x01_F8D8, &[0xC5, 0xF3, 0xFD, 0xAC, 0x0A], &[0x09, 0x1A, 0xF9, 0xE1, 0x15]),
     (0x01_FF7C, &[0x1E], &[0x00]),

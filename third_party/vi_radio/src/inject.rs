@@ -568,7 +568,7 @@ impl SpotifyVolume {
             log(&format!("inject: Spotify lowered to {V_LOW} (was {:.2}); its audio goes through the game", self.saved.map_or(1.0, |s| s.0)));
         }
         COMP.store((1.0 / V_LOW).to_bits(), Ordering::SeqCst);
-        if !FEED.swap(true, Ordering::SeqCst) { log("inject: feeding on"); }
+        if !FEED.swap(true, Ordering::SeqCst) { log("inject: feeding on"); crate::volume::station_started(); }
         spotify_priority(true);
     }
 

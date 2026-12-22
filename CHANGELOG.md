@@ -6,6 +6,12 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Homestead works with a DualSense.** A mod that links XInput itself now sees the host's pad too, as mods that
+  look XInput up already did; Homestead then shows its controller prompts and takes the D-pad, A, B and X.
+* **The radio wheel's white frame around the picked station is back.** The weapon wheel hides its own frame instead of
+  turning that style off for every menu.
+* **The radio triggers stop at 10 %** (L2 is also the brake), and the mod's own stations follow the volume against the
+  value the station started with, as the game takes the volume when a station starts.
 * **The runner's pause rows, phone apps and weapon wheel work beside Homestead.** Homestead hooks the same pause
   menu function first; the runner gave up all of its pause hooks then. Its hook now goes before another mod's. The
   runner's rows come after the rows other mods put below Settings (Settings, Homestead, Runner Options, Exit).

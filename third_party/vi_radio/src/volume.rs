@@ -1,8 +1,8 @@
 //! The car radio's volume from the radio wheel: while the wheel is open, the right / left trigger (R2 / L2; up / down
 //! arrow on the keyboard) turn it up / down a step of 10 %, for every station (pad.rs reads the buttons). It is the game's own
-//! radio volume, the one its settings have (0..10). The game does not hear that value change live (2026-12-21: the
-//! log showed 10 -> 0 and back with no change heard), so this mod's own audio (Spotify, On Demand, local files) is
-//! scaled by it here (`gain`, inject.rs), against the settings value read at the first press. It is not saved: the next start,
+//! radio volume, the one its settings have (0..10). The game takes that value when a station starts, not while it plays
+//! (2026-12-21: turned 10 -> 0 on Spotify, nothing heard; turned to 0, every station tuned after was silent), so this mod's own audio is
+//! scaled by it here (`gain`, inject.rs) against the value its station started with. The triggers stop at 10 %. It is not saved: the next start,
 //! or a change of the game's audio settings, brings back the value set there. The wheel shows "Volume 60%" in the
 //! song title's place for a moment. `volume_buttons = false` in vi_radio.toml turns it off.
 //!
@@ -17,15 +17,19 @@ use std::time::Instant;
 const VOLUME: usize = 0x9f15e98; // i32, 0..=MAX
 const WHEEL: usize = 0x9e2ff10;  // u8, 1 while the radio wheel is open
 const MAX: u32 = 10;
+/// The lowest the triggers turn it: L2 is the brake too, and a radio turned to 0 sounds broken (2026-12-21: turned
+/// to 0 by holding L2 and left there). The game's settings can still set 0.
+const MIN: u32 = 1;
 /// How long the wheel shows the volume after a press.
 const SHOW_MS: u64 = 1500;
 
 pub static ON: AtomicBool = AtomicBool::new(true);
 static SHOWN_KEY: AtomicU32 = AtomicU32::new(0);
-/// The game's volume at the first press (its settings value); u32::MAX before.
+/// The volume the game plays our station at: the value when our station last started (the game takes the value at a
+/// station's start, not while it plays), or before that the value at the first press; u32::MAX before either.
 static BASE: AtomicU32 = AtomicU32::new(u32::MAX);
-/// What our own audio (Spotify, On Demand, local files) is multiplied by: the volume set here over the settings value
-/// (f32 bits). The game does not take the value written from its settings live, so its sound would not change.
+/// What our own audio (Spotify, On Demand, local files) is multiplied by: the volume set here over [`BASE`] (f32 bits),
+/// so a turn is heard at once and does not count twice after the station starts again.
 static GAIN: AtomicU32 = AtomicU32::new(0x3F80_0000);
 /// The most our audio is raised over the settings value.
 const GAIN_MAX: f32 = 2.0;
@@ -51,7 +55,7 @@ pub fn wheel_open() -> bool { image().is_some_and(|i| unsafe { rb(i + WHEEL) } =
 /// The volume a press makes of `v`; None if `v` is no volume (then nothing is written).
 fn turned(v: u32, t: Turn) -> Option<u32> {
     if v > MAX { return None; }
-    Some(match t { Turn::Up => (v + 1).min(MAX), Turn::Down => v.saturating_sub(1) })
+    Some(match t { Turn::Up => (v + 1).min(MAX), Turn::Down => v.saturating_sub(1).max(MIN.min(v)) })
 }
 
 fn text_key(v: u32) -> u32 { crate::songs::joaat(&format!("vi_radio_volume_{v}")) }
@@ -60,6 +64,15 @@ fn text_key(v: u32) -> u32 { crate::songs::joaat(&format!("vi_radio_volume_{v}")
 fn gain_for(base: u32, v: u32) -> f32 {
     let base = if base == 0 || base > MAX { MAX } else { base };
     (v as f32 / base as f32).min(GAIN_MAX)
+}
+
+/// Our station starts playing (inject.rs, feeding on): the game takes the volume as it is now, so ours is 1 again.
+pub fn station_started() {
+    let Some(image) = image() else { return };
+    let v = unsafe { rd(image + VOLUME) };
+    if v > MAX { return; }
+    BASE.store(v, Ordering::Relaxed);
+    GAIN.store(1f32.to_bits(), Ordering::Relaxed);
 }
 
 /// What the radio mod's own audio is multiplied by (1.0 until the volume is turned here).
@@ -101,7 +114,9 @@ mod tests {
         assert_eq!(turned(5, Turn::Up), Some(6));
         assert_eq!(turned(5, Turn::Down), Some(4));
         assert_eq!(turned(MAX, Turn::Up), Some(MAX));
-        assert_eq!(turned(0, Turn::Down), Some(0));
+        assert_eq!(turned(0, Turn::Down), Some(0)); // set to 0 in the settings: left there
+        assert_eq!(turned(1, Turn::Down), Some(MIN)); // the triggers stop at 10 %
+        assert_eq!(turned(2, Turn::Down), Some(1));
         assert_eq!(turned(11, Turn::Down), None); // not a volume
     }
 
