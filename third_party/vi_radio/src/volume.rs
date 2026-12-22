@@ -1,4 +1,5 @@
-//! The car radio's volume from the radio wheel: while the wheel is open, the right / left trigger (R2 / L2; up / down
+//! The car radio's volume from the radio wheel: while the wheel is open (and the radio is not on ON DEMAND, whose
+//! episodes the triggers seek in), the right / left trigger (R2 / L2; up / down
 //! arrow on the keyboard) turn it up / down a step of 10 %, for every station (pad.rs reads the buttons). It is the game's own
 //! radio volume, the one its settings have (0..10). The game takes that value when a station starts, not while it plays
 //! (2026-12-21: turned 10 -> 0 on Spotify, nothing heard; turned to 0, every station tuned after was silent), so this mod's own audio is
@@ -52,6 +53,18 @@ fn image() -> Option<usize> {
 /// The radio wheel is on screen.
 pub fn wheel_open() -> bool { image().is_some_and(|i| unsafe { rb(i + WHEEL) } == 1) }
 
+/// The radio plays ON DEMAND: there the triggers are the game's (they seek in the episode), not the volume's.
+/// Plain reads only (the pad thread): the station the game reports for the player (R+0xF60, 0 for a passenger), else
+/// whether the ON DEMAND menu last saw an episode playing.
+fn on_demand() -> bool {
+    let Some(image) = image() else { return false };
+    let r = crate::game::radio_object(image);
+    if r == 0 { return false; }
+    let st = crate::game::current_station(r);
+    if st != 0 { return crate::game::station_hash(st) == crate::odaudio::OD_STATION; }
+    crate::odaudio::episode_playing()
+}
+
 /// The volume a press makes of `v`; None if `v` is no volume (then nothing is written).
 fn turned(v: u32, t: Turn) -> Option<u32> {
     if v > MAX { return None; }
@@ -81,7 +94,7 @@ pub fn gain() -> f32 { f32::from_bits(GAIN.load(Ordering::Relaxed)) }
 /// Turn the radio up or down a step (the pad thread; only with the wheel open).
 pub fn turn(t: Turn) {
     static BAD: AtomicBool = AtomicBool::new(false);
-    if !ON.load(Ordering::Relaxed) || !wheel_open() { return; }
+    if !ON.load(Ordering::Relaxed) || !wheel_open() || on_demand() { return; }
     let Some(image) = image() else { return };
     let was = unsafe { rd(image + VOLUME) };
     let Some(v) = turned(was, t) else {
