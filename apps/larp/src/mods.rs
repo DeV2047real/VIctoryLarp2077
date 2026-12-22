@@ -22,6 +22,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod prompts;
+
 static MFG_LOADED: AtomicBool = AtomicBool::new(false);
 
 pub fn mfg_loaded() -> bool {
@@ -82,6 +84,14 @@ fn load_mod(path: &Path) -> Result<(), u32> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+
+    // [nvfix] Homestead: its page's state from its log, and the DualSense icons for its prompts.
+    if path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("homestead"))
+        && let Some(dir) = path.parent()
+    {
+        larp_hle::modules::gameinput::homestead::watch_log(dir.join("Homestead").join("homestead.log"));
+        prompts::icons_in(dir.join("larp-prompts"));
+    }
 
     /// `UNICODE_STRING`.
     #[repr(C)]
@@ -217,8 +227,34 @@ mod xinput {
                         if symbol.to_bytes() != b"XInputGetState" {
                             continue;
                         }
-                        (state as *const () as usize, &REAL_STATE)
+                        (state_static as *const () as usize, &REAL_STATE)
                     };
+                    let slot = (base + slots + i * 8) as *mut usize;
+                    let mut old = 0;
+                    // SAFETY: the module's own import slot, bound by the loader; made writable for the one write.
+                    unsafe {
+                        if VirtualProtect(slot.cast(), 8, PAGE_READWRITE, &mut old) == 0 {
+                            continue;
+                        }
+                        real.store(slot.read(), Ordering::Relaxed);
+                        slot.write(ours);
+                        VirtualProtect(slot.cast(), 8, old, &mut old);
+                    }
+                    hooked = true;
+                }
+            }
+            // Homestead draws its page with GDI+: its text gets the DualSense icons (`prompts`).
+            if dll.to_bytes().eq_ignore_ascii_case(b"gdiplus.dll") {
+                for i in 0.. {
+                    let entry = unsafe { ((base + names + i * 8) as *const u64).read_unaligned() };
+                    if entry == 0 {
+                        break;
+                    }
+                    if entry & 1 << 63 != 0 {
+                        continue;
+                    }
+                    let symbol = unsafe { std::ffi::CStr::from_ptr((base + entry as usize + 2) as *const std::ffi::c_char) };
+                    let Some((ours, real)) = super::prompts::hook_for(symbol.to_bytes()) else { continue };
                     let slot = (base + slots + i * 8) as *mut usize;
                     let mut old = 0;
                     // SAFETY: the module's own import slot, bound by the loader; made writable for the one write.
@@ -298,6 +334,26 @@ mod xinput {
         unsafe { answer(&REAL_STATE, user, out, false) }
     }
 
+    /// A mod that imports XInput itself (Homestead): as [`state`], and while Homestead's page is up
+    /// R2 is its tab button (X, Square) too.
+    unsafe extern "system" fn state_static(user: u32, out: *mut u8) -> u32 {
+        let code = unsafe { answer(&REAL_STATE, user, out, false) };
+        if code == 0 && user == 0 && !out.is_null() && larp_hle::modules::gameinput::homestead::page_open() {
+            // SAFETY: the caller's XINPUT_STATE, 16 bytes, just filled.
+            unsafe {
+                let w = out.add(4).cast::<u16>();
+                let was = w.read_unaligned();
+                let b = if *out.add(7) >= 64 { was | 0x4000 } else { was };
+                if b != was {
+                    w.write_unaligned(b);
+                    let p = out.cast::<u32>();
+                    p.write_unaligned(p.read_unaligned() ^ 0x4000_0000);
+                }
+            }
+        }
+        code
+    }
+
     unsafe extern "system" fn state_ex(user: u32, out: *mut u8) -> u32 {
         unsafe { answer(&REAL_STATE_EX, user, out, true) }
     }
@@ -342,13 +398,17 @@ mod xinput {
         if !guide {
             buttons &= !0x0400;
         }
-        if LAST.swap(u32::from(buttons), Ordering::Relaxed) != u32::from(buttons) {
+        let (lt, rt) = larp_hle::modules::gameinput::xinput_triggers();
+        let now = u32::from(buttons) | u32::from(lt) << 16 | u32::from(rt) << 24;
+        if LAST.swap(now, Ordering::Relaxed) != now {
             PACKET.fetch_add(1, Ordering::Relaxed);
         }
         // XINPUT_STATE: the packet number, then XINPUT_GAMEPAD (buttons, triggers, sticks at rest).
         let mut state = [0u8; 16];
         state[..4].copy_from_slice(&PACKET.load(Ordering::Relaxed).to_le_bytes());
         state[4..6].copy_from_slice(&buttons.to_le_bytes());
+        state[6] = lt;
+        state[7] = rt;
         // SAFETY: the caller's XINPUT_STATE, 16 bytes.
         unsafe { std::ptr::copy_nonoverlapping(state.as_ptr(), out, 16) };
         0
