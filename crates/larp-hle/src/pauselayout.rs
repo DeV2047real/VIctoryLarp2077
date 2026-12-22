@@ -83,9 +83,6 @@ const HOME_ICON: &str = "M82 112H98C101 112 103 110 103 107V64C103 64 64 36 64 3
      0 63 110 63C111 64 112 64 113 64C115 64 117 63 118 61C120 58 119 55 117 53Z";
 /// Homestead's row.
 const HOMESTEAD_ROW: &[u8] = b"Homestead_Properties";
-/// How much of a picked row's icon shows (of 100): see-through, as the title's own icons are on
-/// the picked row, not solid black.
-const FOCUSED_ALPHA: i64 = 30;
 /// An icon's side in the row (the title's own are in a panel of this size).
 const ICON_SIZE: f64 = 64.0;
 
@@ -157,17 +154,6 @@ fn vector_icon(e: &mut Element, data: &str) -> bool {
         with_text(b"Data", data),
         structure(b"ContentSize", vec![side(b"x"), side(b"y")], Vec::new()),
     ]);
-    if focused {
-        e.kids.push(Node::Element(Element {
-            name: b"Alpha".to_vec(),
-            kind: 1,
-            value: FOCUSED_ALPHA.to_le_bytes().to_vec(),
-            a: 0,
-            b: 0,
-            attrs: Vec::new(),
-            kids: Vec::new(),
-        }));
-    }
     true
 }
 
@@ -512,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn homestead_s_row_takes_the_house_and_picked_icons_are_see_through() {
+    fn homestead_s_row_takes_the_house() {
         let panel = |name: &str| {
             let rect = el("Item", vec![Node::Element(el("FillProperties", vec![]))]);
             let mut e = el("Picture", vec![Node::Element(el("Name", vec![text(name)])), Node::Element(el("Children", vec![Node::Element(rect)]))]);
@@ -533,11 +519,9 @@ mod tests {
             assert_eq!(icon.attrs[0].value, b"UIPath");
             assert_eq!(icon.child(b"Data").unwrap().text(), Some(HOME_ICON.as_bytes()));
             assert!(icon.child(b"Children").is_none() && icon.child(b"SpecializedLayoutParams").is_some());
-            assert_eq!(icon.child(b"Alpha").is_some(), focused);
+            assert!(icon.child(b"Alpha").is_none());
+            assert_eq!(icon.child(b"Color").unwrap().text().is_some_and(|c| c.starts_with(b"COLOR_TEXT_DARK")), focused);
         }
-        // our own rows' picked icons too
-        let options: Vec<&Element> = rows[2].kids.iter().filter_map(|k| if let Node::Element(e) = k && e.name == b"Picture" { Some(e) } else { None }).collect();
-        assert_eq!(options[1].child(b"Alpha").map(|a| a.value.clone()), Some(FOCUSED_ALPHA.to_le_bytes().to_vec()));
     }
 
     #[test]

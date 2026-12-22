@@ -12,14 +12,17 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   pause menu without the game closing the pause menu too, and R2 switches its tabs (as Square does).
 * **L2 and R2 reach the mods with a DualSense.** The XInput the mods see had the triggers at rest: the radio's volume
   and Meritline's tabs now get them.
-* **Homestead's row gets a house icon**, and the icons of the rows other mods and the runner add are see-through on the
-  picked row, as the game's own are, not black.
+* **Homestead's row gets a house icon.** The icons of the added rows stay black on the picked row.
+* **Homestead opens again from its pause row.** It opens its page only while the game's window is in front, and after
+  its page first closed another of the runner's windows was: a window of the runner's own in front now counts as the
+  game's for it.
+* **The radio triggers leave ON DEMAND alone**: with the radio on ON DEMAND, L2 and R2 seek in the episode as the
+  game has them, and turn no volume.
 * **Achievements row in the pause menu**, above Settings, with a trophy icon, while Meritline's merged
   build (`Achievements.dll` exporting `meritline_open_hub`) is loaded: pressing it opens Meritline's full page.
 * **Homestead works with a DualSense.** A mod that links XInput itself now sees the host's pad too, as mods that
   look XInput up already did; Homestead then shows its controller prompts and takes the D-pad, A, B and X.
-* **The white frame around the picked slot stays in both wheels**, the radio's and the weapon wheel's: neither style
-  turns it off.
+* **The weapon wheel has no white frame around the picked slot** (it came out square around the ring's slices).
 * **The radio triggers stop at 10 %** (L2 is also the brake), and the mod's own stations follow the volume against the
   value the station started with, as the game takes the volume when a station starts.
 * **The runner's pause rows, phone apps and weapon wheel work beside Homestead.** Homestead hooks the same pause

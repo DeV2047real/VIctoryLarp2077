@@ -238,6 +238,35 @@ mod xinput {
                     hooked = true;
                 }
             }
+            // Homestead opens its page only while the game's window is in front: a runner window
+            // of this process in front counts as the game's (`foreground`).
+            if dll.to_bytes().eq_ignore_ascii_case(b"user32.dll") {
+                for i in 0.. {
+                    let entry = unsafe { ((base + names + i * 8) as *const u64).read_unaligned() };
+                    if entry == 0 {
+                        break;
+                    }
+                    if entry & 1 << 63 != 0 {
+                        continue;
+                    }
+                    let symbol = unsafe { std::ffi::CStr::from_ptr((base + entry as usize + 2) as *const std::ffi::c_char) };
+                    if symbol.to_bytes() != b"GetForegroundWindow" {
+                        continue;
+                    }
+                    let slot = (base + slots + i * 8) as *mut usize;
+                    let mut old = 0;
+                    // SAFETY: the module's own import slot, bound by the loader; made writable for the one write.
+                    unsafe {
+                        if VirtualProtect(slot.cast(), 8, PAGE_READWRITE, &mut old) == 0 {
+                            continue;
+                        }
+                        REAL_FOREGROUND.store(slot.read(), Ordering::Relaxed);
+                        slot.write(foreground as *const () as usize);
+                        VirtualProtect(slot.cast(), 8, old, &mut old);
+                    }
+                    hooked = true;
+                }
+            }
             if dll.to_bytes().eq_ignore_ascii_case(b"kernel32.dll") {
                 for i in 0.. {
                     let entry = unsafe { ((base + names + i * 8) as *const u64).read_unaligned() };
@@ -268,6 +297,82 @@ mod xinput {
             desc += 20;
         }
         hooked
+    }
+
+    static REAL_FOREGROUND: AtomicUsize = AtomicUsize::new(0);
+
+    /// Classes of this process's windows that are not the game's: the runner's backdrops, a
+    /// console, and Homestead's own (the windows Homestead itself leaves out when it looks for
+    /// the game's).
+    pub(super) fn not_the_game(class: &str) -> bool {
+        class.starts_with("Homestead")
+            || matches!(class, "larp-backdrop" | "bodgy-backdrop" | "ConsoleWindowClass")
+    }
+
+    /// `GetForegroundWindow` for a mod: the window in front, but where that is a window of this
+    /// process other than the mod's own (the runner's presentation window, or the title's
+    /// window after a mod window closed), the game's window as the mod finds it: the title's
+    /// shown `sgaWindowClass` window, else the largest shown window of this process.
+    unsafe extern "system" fn foreground() -> usize {
+        use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetClassNameW, GetClientRect, GetWindowThreadProcessId, IsWindowVisible,
+        };
+        // SAFETY: user32's function, saved before its import was replaced.
+        let real: unsafe extern "system" fn() -> usize = unsafe { std::mem::transmute(REAL_FOREGROUND.load(Ordering::Relaxed)) };
+        let front = unsafe { real() };
+        let class = |hwnd: HWND| {
+            let mut buf = [0u16; 64];
+            // SAFETY: a window handle and our buffer of its length.
+            let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), 64) }.max(0) as usize;
+            String::from_utf16_lossy(&buf[..n])
+        };
+        let mut pid = 0;
+        // SAFETY: a window handle (or none) and our out value.
+        unsafe { GetWindowThreadProcessId(front as HWND, &mut pid) };
+        if front == 0 || pid != unsafe { GetCurrentProcessId() } || class(front as HWND).starts_with("Homestead") {
+            return front;
+        }
+        #[derive(Default)]
+        struct Found {
+            game: usize,
+            largest: (i64, usize),
+        }
+        unsafe extern "system" fn visit(hwnd: HWND, found: LPARAM) -> i32 {
+            // SAFETY: `found` is ours for the enumeration.
+            let found = unsafe { &mut *(found as *mut Found) };
+            let mut pid = 0;
+            // SAFETY: a window handle from the enumeration.
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if pid != unsafe { GetCurrentProcessId() } || unsafe { IsWindowVisible(hwnd) } == 0 {
+                return 1;
+            }
+            let mut buf = [0u16; 64];
+            let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), 64) }.max(0) as usize;
+            let class = String::from_utf16_lossy(&buf[..n]);
+            if class == "sgaWindowClass" {
+                found.game = hwnd as usize;
+            } else if !not_the_game(&class) {
+                let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                unsafe { GetClientRect(hwnd, &mut r) };
+                let area = i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
+                if area > found.largest.0 {
+                    found.largest = (area, hwnd as usize);
+                }
+            }
+            1
+        }
+        let mut found = Found::default();
+        // SAFETY: `found` outlives the enumeration.
+        unsafe { EnumWindows(Some(visit), &raw mut found as LPARAM) };
+        if found.game != 0 {
+            found.game
+        } else if found.largest.1 != 0 {
+            found.largest.1
+        } else {
+            front
+        }
     }
 
     fn is_xinput(module: usize) -> bool {
