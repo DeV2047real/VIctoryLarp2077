@@ -75,6 +75,17 @@ const ACHIEVEMENTS_ICON: &str = "M80 106V101C80 99 78 98 77 98H51C50 98 48 99 48
      0 56 97 57 93 57C95 51 95 44 95 36C96 29 96 26 96 22H106C107 22 107 22 107 23ZM92 114V113C92 11\
      1 91 109 89 109H39C37 109 36 111 36 113V114C36 115 35 117 34 119V120H35H93H94V119C93 117 92 11\
      5 92 114Z";
+/// The user's house (Home.svg), fitted to the box: Homestead's row, in place of its own icon.
+const HOME_ICON: &str = "M82 112H98C101 112 103 110 103 107V64C103 64 64 36 64 36C64 36 25 64 25 64V107C25 110 27 112 3\
+     0 112H46C48 112 49 110 49 109V85C49 84 50 82 52 82H76C77 82 79 84 79 85V109C79 110 80 112 82 112\
+     ZM117 53C117 53 106 46 106 46V29C106 27 105 25 103 25H93C91 25 89 27 89 29V33C89 33 67 17 67 17C\
+     65 16 62 16 60 17C60 17 11 53 11 53C9 55 8 58 9 60C11 64 15 65 18 63C18 63 64 30 64 30C64 30 11\
+     0 63 110 63C111 64 112 64 113 64C115 64 117 63 118 61C120 58 119 55 117 53Z";
+/// Homestead's row.
+const HOMESTEAD_ROW: &[u8] = b"Homestead_Properties";
+/// How much of a picked row's icon shows (of 100): see-through, as the title's own icons are on
+/// the picked row, not solid black.
+const FOCUSED_ALPHA: i64 = 30;
 /// An icon's side in the row (the title's own are in a panel of this size).
 const ICON_SIZE: f64 = 64.0;
 
@@ -99,21 +110,29 @@ fn structure(name: &[u8], attrs: Vec<Attr>, kids: Vec<Node>) -> Node {
 /// bindings stay: by those the row shows one or the other and colours it like its label. False
 /// for any other element, which is left alone.
 fn vector_icon(e: &mut Element, data: &str) -> bool {
-    let colour = match e.child(b"Texture").and_then(Element::text) {
-        Some(b"index_settings") => "COLOR_TEXT_LIGHT_EMPHASIS_XHIGH",
-        Some(b"index_settings_focus") => "COLOR_TEXT_DARK_EMPHASIS_XHIGH",
+    // the Settings row's pictures (by texture), or another mod's (Homestead's, drawn of rectangles) by name
+    let focused = match (e.child(b"Texture").and_then(Element::text), e.child(b"Name").and_then(Element::text)) {
+        (Some(b"index_settings"), _) => false,
+        (Some(b"index_settings_focus"), _) => true,
+        (None, Some(b"IMG_Icon")) => false,
+        (None, Some(b"IMG_Icon_Focused")) => true,
         _ => return false,
     };
+    let colour = if focused { "COLOR_TEXT_DARK_EMPHASIS_XHIGH" } else { "COLOR_TEXT_LIGHT_EMPHASIS_XHIGH" };
     let Some(class) = e.attrs.iter_mut().find(|a| a.name == b"type") else { return false };
     let nul = match class.value.as_slice() {
-        b"UIImage" => &b""[..],
-        b"UIImage\0" => b"\0",
+        b"UIImage" | b"rage__fwuiPanel" => &b""[..],
+        b"UIImage\0" | b"rage__fwuiPanel\0" => b"\0",
         _ => return false,
     };
     class.value = [b"UIPath", nul].concat();
     e.kids.retain(|k| {
-        !matches!(k, Node::Element(c) if [&b"LayoutParams"[..], b"TextureDictionary", b"Texture", b"Color"].contains(&c.name.as_slice()))
+        !matches!(k, Node::Element(c) if [&b"LayoutParams"[..], b"TextureDictionary", b"Texture", b"Color", b"Children", b"Alpha"].contains(&c.name.as_slice()))
     });
+    if e.child(b"SpecializedLayoutParams").is_none() {
+        let class = Attr { name: b"type".to_vec(), kind: 6, value: [&b"rage__fwuiStretchParams"[..], nul].concat() };
+        e.kids.push(structure(b"SpecializedLayoutParams", vec![class], Vec::new()));
+    }
     let layout = vec![
         number(b"width", ICON_SIZE),
         number(b"height", ICON_SIZE),
@@ -138,6 +157,17 @@ fn vector_icon(e: &mut Element, data: &str) -> bool {
         with_text(b"Data", data),
         structure(b"ContentSize", vec![side(b"x"), side(b"y")], Vec::new()),
     ]);
+    if focused {
+        e.kids.push(Node::Element(Element {
+            name: b"Alpha".to_vec(),
+            kind: 1,
+            value: FOCUSED_ALPHA.to_le_bytes().to_vec(),
+            a: 0,
+            b: 0,
+            attrs: Vec::new(),
+            kids: Vec::new(),
+        }));
+    }
     true
 }
 
@@ -209,6 +239,12 @@ fn insert(kids: &mut Vec<Node>, achievements: bool) -> usize {
             // after the rows other mods put after Settings (Homestead's), so theirs keep their place
             let mut at = i + 1;
             while kids.get(at).is_some_and(is_added_row) {
+                if let Node::Element(row) = &mut kids[at]
+                    && row.child(b"Name").and_then(Element::text) == Some(HOMESTEAD_ROW)
+                    && vector_icons(row, HOME_ICON) != 2
+                {
+                    tracing::warn!("pause menu: Homestead's row pictures are not as expected; its icon may be its own");
+                }
                 at += 1;
             }
             kids.splice(at..at, rows);
@@ -476,6 +512,35 @@ mod tests {
     }
 
     #[test]
+    fn homestead_s_row_takes_the_house_and_picked_icons_are_see_through() {
+        let panel = |name: &str| {
+            let rect = el("Item", vec![Node::Element(el("FillProperties", vec![]))]);
+            let mut e = el("Picture", vec![Node::Element(el("Name", vec![text(name)])), Node::Element(el("Children", vec![Node::Element(rect)]))]);
+            e.attrs.push(Attr { name: b"type".to_vec(), kind: 6, value: b"rage__fwuiPanel".to_vec() });
+            Node::Element(e)
+        };
+        let homestead = Node::Element(el(
+            "Item",
+            vec![Node::Element(el("Name", vec![text("Homestead_Properties")])), panel("IMG_Icon"), panel("IMG_Icon_Focused")],
+        ));
+        let list = el("Children", vec![row("PREFAB_List_Item_Settings", "PM_INDX_SET", "to_settings"), homestead]);
+        let screen = el("UIScreen", vec![Node::Element(el("Name", vec![text("SCRN_PauseMenu")])), Node::Element(list)]);
+        let out = edit_with(&write(&Doc { version: Some(1), kids: vec![Node::Element(screen)] }).unwrap(), false).unwrap();
+        let rows = rows(&out);
+        let icons: Vec<&Element> = rows[1].kids.iter().filter_map(|k| if let Node::Element(e) = k && e.name == b"Picture" { Some(e) } else { None }).collect();
+        assert_eq!(icons.len(), 2);
+        for (icon, focused) in icons.iter().zip([false, true]) {
+            assert_eq!(icon.attrs[0].value, b"UIPath");
+            assert_eq!(icon.child(b"Data").unwrap().text(), Some(HOME_ICON.as_bytes()));
+            assert!(icon.child(b"Children").is_none() && icon.child(b"SpecializedLayoutParams").is_some());
+            assert_eq!(icon.child(b"Alpha").is_some(), focused);
+        }
+        // our own rows' picked icons too
+        let options: Vec<&Element> = rows[2].kids.iter().filter_map(|k| if let Node::Element(e) = k && e.name == b"Picture" { Some(e) } else { None }).collect();
+        assert_eq!(options[1].child(b"Alpha").map(|a| a.value.clone()), Some(FOCUSED_ALPHA.to_le_bytes().to_vec()));
+    }
+
+    #[test]
     fn the_achievements_row_goes_before_settings_with_the_trophy() {
         let out = edit_with(&screen(), true).unwrap();
         let rows = rows(&out);
@@ -534,7 +599,7 @@ mod tests {
 
     #[test]
     fn icons_use_only_what_the_title_s_own_paths_do() {
-        for data in [OPTIONS_ICON, EXIT_ICON, ACHIEVEMENTS_ICON] {
+        for data in [OPTIONS_ICON, EXIT_ICON, ACHIEVEMENTS_ICON, HOME_ICON] {
             assert!(data.len() <= 1005, "{}", data.len());
             assert!(data.starts_with('M') && data.ends_with('Z'));
             assert!(data.chars().all(|c| "MHVCZ 0123456789".contains(c)), "{data}");

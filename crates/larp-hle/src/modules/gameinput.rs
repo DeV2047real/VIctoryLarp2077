@@ -26,6 +26,7 @@ use crate::{HleExport, HleModule};
 
 pub mod mnk;
 pub mod mouse;
+pub mod homestead;
 mod modlist;
 mod playstation;
 mod ps5_trigger;
@@ -89,6 +90,11 @@ fn note_pad_kind(buttons: u32, playstation: bool) {
     if buttons != 0 {
         LAST_PRESS_PLAYSTATION.store(playstation, Ordering::Relaxed);
     }
+}
+
+/// [nvfix] The last thing used was a PlayStation pad (a mod's prompts show its buttons).
+pub fn playstation_pad_last() -> bool {
+    PAD_IN_USE.load(Ordering::Relaxed) && LAST_PRESS_PLAYSTATION.load(Ordering::Relaxed)
 }
 
 /// [nvfix] Whether a pad was used after the mouse and keyboard: the cursor is hidden over the
@@ -388,6 +394,20 @@ static GUIDE_LONG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// [nvfix] The first host pad's buttons at the last poll, as XInput's `wButtons`, with 1 << 16
 /// set when a pad is there (0: none).
 static XINPUT_BUTTONS: AtomicU32 = AtomicU32::new(0);
+/// [nvfix] The first host pad's triggers for the mods' XInput: left in the low byte, right above (0..=255).
+static XINPUT_TRIGGERS: AtomicU32 = AtomicU32::new(0);
+
+/// [nvfix] The host pads' triggers as XInput gives them (`bLeftTrigger`, `bRightTrigger`), for the mods
+/// that read XInput while the pad is one XInput does not see: the radio's volume (L2 / R2),
+/// Meritline's tabs.
+pub fn xinput_triggers() -> (u8, u8) {
+    let v = XINPUT_TRIGGERS.load(Ordering::Relaxed);
+    (v as u8, (v >> 8) as u8)
+}
+
+fn trigger_byte(v: f32) -> u32 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u32
+}
 
 /// [nvfix] The first host pad, as an XInput pad's buttons (`XINPUT_GAMEPAD`'s `wButtons`), for the
 /// mods that read XInput while the pad is one XInput does not see (a DualSense). No Guide bit: a
@@ -544,6 +564,10 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
         }
     }
     XINPUT_BUTTONS.store(first.map_or(0, |b| 1 << 16 | u32::from(as_xinput(b))), Ordering::Relaxed);
+    XINPUT_TRIGGERS.store(
+        pads.iter().flatten().next().map_or(0, |p| trigger_byte(p.left_trigger) | trigger_byte(p.right_trigger) << 8),
+        Ordering::Relaxed,
+    );
     if create_tap(create, create_chord) {
         held |= menu::FIRST_PERSON;
     }
@@ -611,7 +635,17 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
         }
         (rest, Vec::new())
     } else {
-        browser_input(pads, keys)
+        let (mut pads, keys) = browser_input(pads, keys);
+        // [nvfix] Homestead's page takes the pad's Back itself (to the pause menu, not out of it).
+        let pressed = pads.iter().flatten().fold(0, |all, p| all | p.buttons);
+        let mut seen = pressed;
+        homestead::hold_back_from_title(&mut seen, B);
+        if pressed & B != seen & B {
+            for pad in pads.iter_mut().flatten() {
+                pad.buttons &= !B;
+            }
+        }
+        (pads, keys)
     }
 }
 

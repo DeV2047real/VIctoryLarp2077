@@ -6,12 +6,20 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **DualSense icons in Homestead's prompts.** With a PlayStation pad used last, the runner draws the button icons
+  from `larp-prompts` beside `homestead.dll` (Cross.png, Circle.png, ...) where Homestead writes A, B, X, LB / RB or
+  D-pad, in the text's colour; without them the text stays. While Homestead's page is up, Circle takes it back to the
+  pause menu without the game closing the pause menu too, and R2 switches its tabs (as Square does).
+* **L2 and R2 reach the mods with a DualSense.** The XInput the mods see had the triggers at rest: the radio's volume
+  and Meritline's tabs now get them.
+* **Homestead's row gets a house icon**, and the icons of the rows other mods and the runner add are see-through on the
+  picked row, as the game's own are, not black.
 * **Achievements row in the pause menu**, above Settings, with a trophy icon, while Meritline's merged
   build (`Achievements.dll` exporting `meritline_open_hub`) is loaded: pressing it opens Meritline's full page.
 * **Homestead works with a DualSense.** A mod that links XInput itself now sees the host's pad too, as mods that
   look XInput up already did; Homestead then shows its controller prompts and takes the D-pad, A, B and X.
-* **The radio wheel's white frame around the picked station is back.** The weapon wheel hides its own frame instead of
-  turning that style off for every menu.
+* **The white frame around the picked slot stays in both wheels**, the radio's and the weapon wheel's: neither style
+  turns it off.
 * **The radio triggers stop at 10 %** (L2 is also the brake), and the mod's own stations follow the volume against the
   value the station started with, as the game takes the volume when a station starts.
 * **The runner's pause rows, phone apps and weapon wheel work beside Homestead.** Homestead hooks the same pause
