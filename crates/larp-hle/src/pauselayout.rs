@@ -19,6 +19,9 @@ use crate::rbf::{self, Attr, Element, Node};
 /// Our rows' text keys (`crate::pausemenu::OPTIONS` and `EXIT` are their hashes).
 pub const OPTIONS_KEY: &str = "LARP_PM_OPTIONS";
 pub const EXIT_KEY: &str = "LARP_PM_EXIT";
+/// The Achievements row, before Settings: only while Meritline (merged build) is loaded, which
+/// opens its page when the row is pressed (`crate::pausemenu`).
+pub const ACHIEVEMENTS_KEY: &str = "LARP_PM_ACHIEVEMENTS";
 
 /// The screen's row we copy, and what is changed in each copy.
 const SETTINGS_ROW: &[u8] = b"PREFAB_List_Item_Settings";
@@ -29,7 +32,11 @@ const PREFIX: &[u8] = b"memory:$";
 
 /// Texts swapped in a copy (without their NULs): the row's name and its label.
 fn swaps(key: &str) -> Vec<(&'static [u8], Vec<u8>)> {
-    let name: &[u8] = if key == OPTIONS_KEY { b"PREFAB_List_Item_LarpOptions" } else { b"PREFAB_List_Item_LarpExit" };
+    let name: &[u8] = match key {
+        OPTIONS_KEY => b"PREFAB_List_Item_LarpOptions",
+        ACHIEVEMENTS_KEY => b"PREFAB_List_Item_LarpAchievements",
+        _ => b"PREFAB_List_Item_LarpExit",
+    };
     vec![(SETTINGS_ROW, name.to_vec()), (SETTINGS_LABEL, key.as_bytes().to_vec())]
 }
 
@@ -56,6 +63,18 @@ const EXIT_ICON: &str = "M114 51H82C81 51 81 50 81 49V42C81 41 80 41 80 41C79 40
      2 69H87C86 69 86 70 86 71V93C86 94 85 95 84 95H63C62 95 61 94 61 93V62C61 62 62 62 62 61C62 61 \
      62 61 63 62C63 62 78 74 78 74C78 74 79 74 80 74C80 74 81 73 81 73V65C81 64 81 64 82 64H114C115 \
      64 116 63 116 62V52C116 52 115 51 114 51Z";
+/// The user's trophy (achievement.svg), fitted to the box.
+const ACHIEVEMENTS_ICON: &str = "M80 106V101C80 99 78 98 77 98H51C50 98 48 99 48 101V106H80ZM113 23C113 19 110 16 106 16H98C98 1\
+     5 98 15 99 14C100 11 100 8 96 8H32C28 8 28 11 29 14C30 15 30 15 30 16H22C18 16 15 19 15 23V42C1\
+     5 48 17 54 21 57C25 61 30 64 36 64H37C40 73 46 79 57 81C57 81 56 95 56 95H72C72 95 71 81 71 81C8\
+     2 79 88 73 91 64H92C98 64 103 61 107 57C111 54 113 48 113 42V23ZM35 57C31 57 28 56 25 53C22 50 2\
+     1 47 21 42V23C21 22 21 22 22 22H32C32 26 32 29 33 36C33 44 33 51 35 57ZM82 34C83 34 83 35 83 35C\
+     83 35 74 44 74 44C74 44 76 56 76 56C76 56 76 57 75 57C75 57 64 51 64 51C64 51 53 57 53 57C53 5\
+     7 52 56 52 56C52 56 54 44 54 44C54 44 45 35 45 35C45 35 45 34 46 34C46 34 58 32 58 32C58 32 63 2\
+     1 63 21C64 20 64 20 65 21C65 21 70 32 70 32C70 32 82 34 82 34ZM107 23V42C107 47 106 50 103 53C10\
+     0 56 97 57 93 57C95 51 95 44 95 36C96 29 96 26 96 22H106C107 22 107 22 107 23ZM92 114V113C92 11\
+     1 91 109 89 109H39C37 109 36 111 36 113V114C36 115 35 117 34 119V120H35H93H94V119C93 117 92 11\
+     5 92 114Z";
 /// An icon's side in the row (the title's own are in a panel of this size).
 const ICON_SIZE: f64 = 64.0;
 
@@ -162,25 +181,31 @@ fn is_added_row(node: &Node) -> bool {
         && e.child(b"Name").and_then(Element::text).is_some_and(|n| !n.starts_with(b"PREFAB_") && !n.starts_with(b"PRE_"))
 }
 
-/// Puts our two rows after the Settings row (and rows other mods put after it) in the list holding it; how many lists had one.
-fn insert(kids: &mut Vec<Node>) -> usize {
+/// A copy of the Settings row `e` as ours for `key`, with `icon`.
+fn our_row(e: &Element, key: &str, icon: &str) -> Node {
+    let mut row = e.clone();
+    rework(&mut row, &swaps(key));
+    if vector_icons(&mut row, icon) != 2 {
+        tracing::warn!(key, "pause menu: the row's pictures are not as expected; an icon may be the title's");
+    }
+    Node::Element(row)
+}
+
+/// Puts our two rows after the Settings row (and rows other mods put after it) in the list
+/// holding it, and with `achievements` the Achievements row before it; how many lists had one.
+fn insert(kids: &mut Vec<Node>, achievements: bool) -> usize {
     let mut done = 0;
     let mut i = 0;
     while i < kids.len() {
         if let Node::Element(e) = &kids[i]
             && is_settings_row(e)
         {
-            let rows: Vec<Node> = [OPTIONS_KEY, EXIT_KEY]
-                .iter()
-                .map(|key| {
-                    let mut row = e.clone();
-                    rework(&mut row, &swaps(key));
-                    if vector_icons(&mut row, if *key == OPTIONS_KEY { OPTIONS_ICON } else { EXIT_ICON }) != 2 {
-                        tracing::warn!(key, "pause menu: the row's pictures are not as expected; an icon may be the title's");
-                    }
-                    Node::Element(row)
-                })
-                .collect();
+            let rows = vec![our_row(e, OPTIONS_KEY, OPTIONS_ICON), our_row(e, EXIT_KEY, EXIT_ICON)];
+            if achievements {
+                let row = our_row(e, ACHIEVEMENTS_KEY, ACHIEVEMENTS_ICON);
+                kids.insert(i, row);
+                i += 1;
+            }
             // after the rows other mods put after Settings (Homestead's), so theirs keep their place
             let mut at = i + 1;
             while kids.get(at).is_some_and(is_added_row) {
@@ -192,7 +217,7 @@ fn insert(kids: &mut Vec<Node>) -> usize {
             continue;
         }
         if let Node::Element(e) = &mut kids[i] {
-            done += insert(&mut e.kids);
+            done += insert(&mut e.kids, achievements);
         }
         i += 1;
     }
@@ -202,11 +227,15 @@ fn insert(kids: &mut Vec<Node>) -> usize {
 /// The pause screen `bytes` with our rows in it; `None` for any other file, or a pause screen
 /// not as expected (no Settings row, or more than one).
 pub fn edit(bytes: &[u8]) -> Option<Vec<u8>> {
+    edit_with(bytes, crate::pausemenu::achievements_ready())
+}
+
+fn edit_with(bytes: &[u8], achievements: bool) -> Option<Vec<u8>> {
     if !bytes.starts_with(b"RBF0") || !bytes.windows(SCREEN.len()).any(|w| w == SCREEN) {
         return None;
     }
     let mut doc = rbf::parse(bytes)?;
-    if insert(&mut doc.kids) != 1 {
+    if insert(&mut doc.kids, achievements) != 1 {
         return None;
     }
     rbf::write(&doc)
@@ -432,7 +461,7 @@ mod tests {
             ],
         );
         let screen = el("UIScreen", vec![Node::Element(el("Name", vec![text("SCRN_PauseMenu")])), Node::Element(list)]);
-        let out = edit(&write(&Doc { version: Some(1), kids: vec![Node::Element(screen)] }).unwrap()).unwrap();
+        let out = edit_with(&write(&Doc { version: Some(1), kids: vec![Node::Element(screen)] }).unwrap(), false).unwrap();
         let names: Vec<_> = rows(&out).iter().map(|r| r.child(b"Name").unwrap().text().unwrap().to_vec()).collect();
         assert_eq!(
             names,
@@ -447,8 +476,28 @@ mod tests {
     }
 
     #[test]
+    fn the_achievements_row_goes_before_settings_with_the_trophy() {
+        let out = edit_with(&screen(), true).unwrap();
+        let rows = rows(&out);
+        let names: Vec<_> = rows.iter().map(|r| r.child(b"Name").unwrap().text().unwrap().to_vec()).collect();
+        assert_eq!(
+            names,
+            [
+                &b"PREFAB_List_Item_Map"[..],
+                b"PREFAB_List_Item_LarpAchievements",
+                b"PREFAB_List_Item_Settings",
+                b"PREFAB_List_Item_LarpOptions",
+                b"PREFAB_List_Item_LarpExit"
+            ]
+        );
+        assert_eq!(rows[1].child(b"Text").unwrap().text(), Some(ACHIEVEMENTS_KEY.as_bytes()));
+        assert!(rows[1].child(b"Behaviors").unwrap().child(b"FlowOp").is_none());
+        assert!(rows[2].child(b"Behaviors").unwrap().child(b"FlowOp").is_some());
+    }
+
+    #[test]
     fn our_rows_go_after_settings_labelled_and_without_its_link() {
-        let out = edit(&screen()).unwrap();
+        let out = edit_with(&screen(), false).unwrap();
         let rows = rows(&out);
         let names: Vec<_> = rows.iter().map(|r| r.child(b"Name").unwrap().text().unwrap().to_vec()).collect();
         assert_eq!(
@@ -485,7 +534,7 @@ mod tests {
 
     #[test]
     fn icons_use_only_what_the_title_s_own_paths_do() {
-        for data in [OPTIONS_ICON, EXIT_ICON] {
+        for data in [OPTIONS_ICON, EXIT_ICON, ACHIEVEMENTS_ICON] {
             assert!(data.len() <= 1005, "{}", data.len());
             assert!(data.starts_with('M') && data.ends_with('Z'));
             assert!(data.chars().all(|c| "MHVCZ 0123456789".contains(c)), "{data}");
