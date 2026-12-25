@@ -3,7 +3,8 @@
 //! third argument. While drawing is recorded, each time the text in the state changes (a new page,
 //! entry or option), the state is written as `state-NNNN.txt`, at most `MOST` times a run: its bytes,
 //! with every Rust `String` and `Vec` in it (capacity, pointer, length) decoded two levels down. The
-//! map from 0.4.0's menu to rc25's page.
+//! map from 0.4.0's menu to rc25's page. Beside it, `state-NNNN.bin` holds the state and every buffer
+//! reachable from it, three pointers deep (`snapshot`), so a page can be replayed away from the game.
 
 /// The painter's offset in the 0.4.0 release and its first instructions (`push rbp; push r15; push r14`).
 const PAINTER: usize = 0x18_9DE0;
@@ -12,6 +13,8 @@ const PROLOGUE: [u8; 5] = [0x55, 0x41, 0x57, 0x41, 0x56];
 const STATE_LEN: usize = 0x600;
 /// How many states a run writes at most.
 const MOST: usize = 2000;
+/// How many bytes one snapshot holds at most.
+const SNAP_MOST: usize = 1 << 20;
 /// How much behind each pointer found in it.
 const BEHIND: usize = 0x200;
 
@@ -51,6 +54,64 @@ pub fn describe(bytes: &[u8], read: &dyn Fn(usize, usize) -> Option<Vec<u8>>, de
         let floats = if (f.abs() > 0.01 && f.abs() < 10000.0) || (g.abs() > 0.01 && g.abs() < 10000.0) { format!(" f{f:.2},{g:.2}") } else { String::new() };
         out.push_str(&format!("+{i:03x} {v:016x}{floats} {note}\n"));
         i += 8;
+    }
+    out
+}
+
+/// The state at `at` and what it points to, `depth` pointers deep: each region once, as
+/// (address, bytes), at most `SNAP_MOST` bytes in all. A (capacity, pointer, length) triple brings
+/// up to 0x80 bytes per element behind the pointer, any other pointer 0x100 bytes.
+pub fn snapshot(at: usize, len: usize, read: &dyn Fn(usize, usize) -> Option<Vec<u8>>, depth: u32) -> Vec<(usize, Vec<u8>)> {
+    let mut out: Vec<(usize, Vec<u8>)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0usize;
+    let mut todo = vec![(at, len, depth)];
+    while let Some((at, len, depth)) = todo.pop() {
+        if !seen.insert(at) || total >= SNAP_MOST {
+            continue;
+        }
+        // The longest readable of the asked length, halving down to 16 bytes.
+        let mut want = len.min(SNAP_MOST - total);
+        let bytes = loop {
+            if let Some(b) = read(at, want) {
+                break Some(b);
+            }
+            if want <= 16 {
+                break None;
+            }
+            want /= 2;
+        };
+        let Some(bytes) = bytes else { continue };
+        total += bytes.len();
+        if depth > 0 {
+            let q = |i: usize| bytes.get(i..i + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()) as usize);
+            let mut i = 0;
+            while i + 8 <= bytes.len() {
+                let v = q(i).unwrap_or(0);
+                if plausible(v) {
+                    // The pointer of a (capacity, pointer, length) triple: its elements.
+                    let n = match (i.checked_sub(8).and_then(|j| q(j)), q(i + 8)) {
+                        (Some(cap), Some(n)) if n <= cap && cap < 1 << 24 && n > 0 => n,
+                        _ => 0,
+                    };
+                    let want = if n > 0 { (n * 0x80).clamp(0x40, 0x4000) } else { 0x100 };
+                    todo.push((v, want, depth - 1));
+                }
+                i += 8;
+            }
+        }
+        out.push((at, bytes));
+    }
+    out
+}
+
+/// A snapshot as a file: `LARPSNAP`, then for each region its address, its length and its bytes.
+pub fn snapshot_bytes(regions: &[(usize, Vec<u8>)]) -> Vec<u8> {
+    let mut out = b"LARPSNAP".to_vec();
+    for (at, bytes) in regions {
+        out.extend_from_slice(&(*at as u64).to_le_bytes());
+        out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        out.extend_from_slice(bytes);
     }
     out
 }
@@ -126,6 +187,7 @@ mod hooks {
                 let pictures = super::super::record::written();
                 let text = format!("# state @ {state:#x}, size {d} x {e}, {ms} ms, after picture {pictures:04}\n{full}");
                 let _ = std::fs::write(dir.join(format!("state-{n:04}.txt")), text);
+                let _ = std::fs::write(dir.join(format!("state-{n:04}.bin")), snapshot_bytes(&snapshot(state, STATE_LEN, &read, 3)));
             }
         }
         // SAFETY: the painter as it was, with its own arguments.
@@ -149,6 +211,28 @@ mod tests {
         let read = |at: usize, len: usize| (at == ptr).then(|| text[..len.min(text.len())].to_vec());
         let out = describe(&bytes, &read, 1);
         assert!(out.lines().next().unwrap().contains("String(10) \"Properties\""), "{out}");
+    }
+
+    #[test]
+    fn a_snapshot_follows_a_vec_to_its_elements_once() {
+        let state = 0x10_0000usize;
+        let buf = 0x20_0000usize;
+        let mut s = Vec::new();
+        for v in [2usize, buf, 2, buf] {
+            s.extend_from_slice(&v.to_le_bytes());
+        }
+        let read = move |at: usize, len: usize| match at {
+            a if a == state => Some(s[..len.min(32)].to_vec()),
+            a if a == buf && len <= 0x100 => Some(vec![7u8; len]),
+            _ => None,
+        };
+        let regions = snapshot(state, 32, &read, 2);
+        assert_eq!(regions.len(), 2, "{:?}", regions.iter().map(|r| (r.0, r.1.len())).collect::<Vec<_>>());
+        assert_eq!(regions[1].0, buf);
+        assert_eq!(regions[1].1.len(), 0x100);
+        let file = snapshot_bytes(&regions);
+        assert_eq!(&file[..8], b"LARPSNAP");
+        assert_eq!(file.len(), 8 + 16 + 32 + 16 + 0x100);
     }
 
     #[test]
