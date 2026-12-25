@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod prompts;
+mod record;
 
 static MFG_LOADED: AtomicBool = AtomicBool::new(false);
 
@@ -60,6 +61,7 @@ fn load_mod(path: &Path) -> Result<(), u32> {
     {
         larp_hle::modules::gameinput::homestead::watch_log(dir.join("Homestead").join("homestead.log"));
         prompts::icons_in(dir.join("larp-prompts"));
+        record::start(dir);
     }
 
     /// `UNICODE_STRING`.
@@ -227,7 +229,10 @@ mod xinput {
                         continue;
                     }
                     let symbol = unsafe { std::ffi::CStr::from_ptr((base + entry as usize + 2) as *const std::ffi::c_char) };
-                    let Some((ours, real)) = super::prompts::hook_for(symbol.to_bytes()) else { continue };
+                    // The recorder (`record`, when on) first, then the prompts' icons, then GDI+.
+                    let prompt = super::prompts::hook_for(symbol.to_bytes());
+                    let recorder = super::record::hook_for(symbol.to_bytes());
+                    let Some((ours, real)) = recorder.or(prompt) else { continue };
                     let slot = (base + slots + i * 8) as *mut usize;
                     let mut old = 0;
                     // SAFETY: the module's own import slot, bound by the loader; made writable for the one write.
@@ -238,7 +243,14 @@ mod xinput {
                         // a second look at the same module (the load notification, then after the load) must not
                         // keep ours as the real one: it would call itself
                         if slot.read() != ours {
-                            real.store(slot.read(), Ordering::Relaxed);
+                            let original = slot.read();
+                            match (recorder, prompt) {
+                                (Some(_), Some((icons, icons_real))) => {
+                                    icons_real.store(original, Ordering::Relaxed);
+                                    real.store(icons, Ordering::Relaxed);
+                                }
+                                _ => real.store(original, Ordering::Relaxed),
+                            }
                         }
                         slot.write(ours);
                         VirtualProtect(slot.cast(), 8, old, &mut old);
