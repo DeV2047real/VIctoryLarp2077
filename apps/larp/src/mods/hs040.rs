@@ -1,15 +1,17 @@
 //! [nvfix] Homestead 0.4.0's page state, recorded beside its pictures (`record`): its painter
 //! (`look`, RVA 0x189DE0 of the 0.4.0 release, sha256 95d7ec30…) is given the page's state as its
-//! third argument. While drawing is recorded, each time a call of the painter ends with a new
-//! picture written, the state is written beside it as `NNNN.state.txt`: its bytes, with every Rust
-//! `String` and `Vec` in it (capacity, pointer, length) decoded one level down. The map from 0.4.0's
-//! menu to rc25's page.
+//! third argument. While drawing is recorded, each time the text in the state changes (a new page,
+//! entry or option), the state is written as `state-NNNN.txt`, at most `MOST` times a run: its bytes,
+//! with every Rust `String` and `Vec` in it (capacity, pointer, length) decoded two levels down. The
+//! map from 0.4.0's menu to rc25's page.
 
 /// The painter's offset in the 0.4.0 release and its first instructions (`push rbp; push r15; push r14`).
 const PAINTER: usize = 0x18_9DE0;
 const PROLOGUE: [u8; 5] = [0x55, 0x41, 0x57, 0x41, 0x56];
 /// How much of the state is written.
-const STATE_LEN: usize = 0x400;
+const STATE_LEN: usize = 0x600;
+/// How many states a run writes at most.
+const MOST: usize = 2000;
 /// How much behind each pointer found in it.
 const BEHIND: usize = 0x200;
 
@@ -53,6 +55,16 @@ pub fn describe(bytes: &[u8], read: &dyn Fn(usize, usize) -> Option<Vec<u8>>, de
     out
 }
 
+/// A hash of the text found in a state's description: changes with the page, not with pointers.
+pub fn fingerprint(description: &str) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for found in description.split("String(").skip(1) {
+        found.split(['\n', '|']).next().unwrap_or("").hash(&mut h);
+    }
+    h.finish() as usize
+}
+
 /// Whether `v` looks like a heap or image address of a 64-bit process.
 fn plausible(v: usize) -> bool {
     (0x1_0000..0x7FFF_FFFF_FFFF).contains(&v) && v % 4 == 0
@@ -67,6 +79,9 @@ mod hooks {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+    /// The last state's text, as a hash, and how many states were written.
+    static LAST: AtomicUsize = AtomicUsize::new(0);
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
     type Painter = unsafe extern "system" fn(usize, usize, usize, usize, usize, usize) -> usize;
 
     /// `len` bytes at `at`, read through the kernel: `None` where not all are readable.
@@ -100,20 +115,22 @@ mod hooks {
     }
 
     unsafe extern "system" fn painter(a: usize, b: usize, state: usize, d: usize, e: usize, f: usize) -> usize {
-        let before = super::super::record::written();
-        let snapshot = read(state, STATE_LEN);
+        if COUNT.load(Ordering::Relaxed) < MOST
+            && let (Some(bytes), Some(dir)) = (read(state, STATE_LEN), super::super::record::dir())
+        {
+            let full = describe(&bytes, &read, 3);
+            let h = fingerprint(&full);
+            if LAST.swap(h, Ordering::Relaxed) != h {
+                let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+                let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_millis());
+                let pictures = super::super::record::written();
+                let text = format!("# state @ {state:#x}, size {d} x {e}, {ms} ms, after picture {pictures:04}\n{full}");
+                let _ = std::fs::write(dir.join(format!("state-{n:04}.txt")), text);
+            }
+        }
         // SAFETY: the painter as it was, with its own arguments.
         let original: Painter = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Relaxed)) };
-        let r = unsafe { original(a, b, state, d, e, f) };
-        let after = super::super::record::written();
-        if after > before
-            && let (Some(bytes), Some(dir)) = (snapshot, super::super::record::dir())
-        {
-            let mut text = format!("# state @ {state:#x}, size {d} x {e}\n");
-            text.push_str(&describe(&bytes, &read, 2));
-            let _ = std::fs::write(dir.join(format!("{after:04}.state.txt")), text);
-        }
-        r
+        unsafe { original(a, b, state, d, e, f) }
     }
 }
 
@@ -132,5 +149,14 @@ mod tests {
         let read = |at: usize, len: usize| (at == ptr).then(|| text[..len.min(text.len())].to_vec());
         let out = describe(&bytes, &read, 1);
         assert!(out.lines().next().unwrap().contains("String(10) \"Properties\""), "{out}");
+    }
+
+    #[test]
+    fn the_fingerprint_follows_the_text_not_the_pointers() {
+        let a = "+018 000000000000000a String(10) \"Properties\"\n+020 0000015400000000 -> \n";
+        let b = "+018 000000000000000a String(10) \"Properties\"\n+020 0000099900000000 -> \n";
+        let c = "+018 0000000000000008 String(8) \"Settings\"\n+020 0000015400000000 -> \n";
+        assert_eq!(fingerprint(a), fingerprint(b));
+        assert_ne!(fingerprint(a), fingerprint(c));
     }
 }
