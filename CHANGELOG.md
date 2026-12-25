@@ -6,6 +6,10 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Homestead's drawing recorded on request.** With an empty file `larp-record-draws` in the mods folder, every
+  GDI+ call Homestead makes into its pictures is written to `mods\larp-draws\<run>\NNNN.txt`, with the finished
+  picture as `NNNN.png`, each different picture once (at most 600 a run). For rebuilding one version's page in
+  another's look.
 * **Pause rows: the title's dark grey, its sound and rumble.** The icons of the added rows are the title's dark text
   colour on the picked row (COLOR_TEXT_DARK_EMPHASIS_HIGH, as its own rows' #20202C), not black. A press on Options,
   Exit Game or Achievements now also reaches the game, which plays its select sound and the pad's rumble as for its
