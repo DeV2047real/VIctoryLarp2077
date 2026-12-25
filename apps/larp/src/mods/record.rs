@@ -66,7 +66,12 @@ fn n(v: f32) -> String {
 }
 
 #[cfg(windows)]
-pub use hooks::hook_for;
+pub use hooks::{hook_for, written};
+
+/// The run's folder, while recording.
+pub fn dir() -> Option<&'static std::path::Path> {
+    DIR.get().map(|d| d.as_path())
+}
 
 #[cfg(windows)]
 mod hooks {
@@ -122,6 +127,11 @@ mod hooks {
     }
 
     static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+    /// How many pictures were written so far.
+    pub fn written() -> usize {
+        with(|s| s.written)
+    }
 
     fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
         let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());

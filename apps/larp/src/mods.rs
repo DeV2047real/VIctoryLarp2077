@@ -22,6 +22,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod hs040;
 mod prompts;
 mod record;
 
@@ -156,6 +157,10 @@ fn load_mod(path: &Path) -> Result<(), u32> {
         // SAFETY: a module just loaded and kept loaded.
         if unsafe { xinput::bridge(module as usize) } || waited.hooked.load(Ordering::Relaxed) {
             tracing::info!(path = %path.display(), "mod: its XInput sees the host's pad (a DualSense too; PS held is Guide)");
+        }
+        if path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("homestead")) {
+            // SAFETY: Homestead just loaded; it draws only once its menu opens.
+            unsafe { hs040::install(module as usize) };
         }
     }
     result.map(|_| ())

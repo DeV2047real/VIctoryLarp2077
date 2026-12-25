@@ -1,0 +1,136 @@
+//! [nvfix] Homestead 0.4.0's page state, recorded beside its pictures (`record`): its painter
+//! (`look`, RVA 0x189DE0 of the 0.4.0 release, sha256 95d7ec30…) is given the page's state as its
+//! third argument. While drawing is recorded, each time a call of the painter ends with a new
+//! picture written, the state is written beside it as `NNNN.state.txt`: its bytes, with every Rust
+//! `String` and `Vec` in it (capacity, pointer, length) decoded one level down. The map from 0.4.0's
+//! menu to rc25's page.
+
+/// The painter's offset in the 0.4.0 release and its first instructions (`push rbp; push r15; push r14`).
+const PAINTER: usize = 0x18_9DE0;
+const PROLOGUE: [u8; 5] = [0x55, 0x41, 0x57, 0x41, 0x56];
+/// How much of the state is written.
+const STATE_LEN: usize = 0x400;
+/// How much behind each pointer found in it.
+const BEHIND: usize = 0x200;
+
+/// One line per 8 bytes of `bytes` (at `base` in the title's memory), with what they hold.
+pub fn describe(bytes: &[u8], read: &dyn Fn(usize, usize) -> Option<Vec<u8>>, depth: u32) -> String {
+    let q = |i: usize| bytes.get(i..i + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()) as usize);
+    let mut out = String::new();
+    let mut i = 0;
+    while i + 8 <= bytes.len() {
+        let v = q(i).unwrap_or(0);
+        let mut note = String::new();
+        // A String or Vec: (capacity, pointer, length), length at most the capacity.
+        if let (Some(cap), Some(ptr), Some(len)) = (q(i), q(i + 8), q(i + 16))
+            && plausible(ptr)
+            && len <= cap
+            && cap < 1 << 24
+            && len > 0
+        {
+            if let Some(data) = read(ptr, len.min(BEHIND))
+                && let Ok(text) = std::str::from_utf8(&data)
+                && text.chars().all(|c| !c.is_control() || c == '\n')
+            {
+                note = format!("String({len}) {text:?}");
+            } else if let Some(data) = read(ptr, BEHIND.min(len.saturating_mul(8)).max(64)) {
+                note = format!("Vec? cap {cap} len {len} @ {ptr:#x}");
+                if depth > 0 {
+                    let inner = describe(&data, read, depth - 1);
+                    note.push_str(&format!("\n    [{}]", inner.trim_end().replace('\n', "\n     ")));
+                }
+            }
+        }
+        if note.is_empty() && plausible(v) && depth > 0 && let Some(data) = read(v, 0x80) {
+            note = format!("-> {}", describe(&data, read, 0).lines().filter(|l| l.contains('"')).collect::<Vec<_>>().join(" | "));
+        }
+        let f = f32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+        let g = f32::from_le_bytes(bytes[i + 4..i + 8].try_into().unwrap());
+        let floats = if (f.abs() > 0.01 && f.abs() < 10000.0) || (g.abs() > 0.01 && g.abs() < 10000.0) { format!(" f{f:.2},{g:.2}") } else { String::new() };
+        out.push_str(&format!("+{i:03x} {v:016x}{floats} {note}\n"));
+        i += 8;
+    }
+    out
+}
+
+/// Whether `v` looks like a heap or image address of a 64-bit process.
+fn plausible(v: usize) -> bool {
+    (0x1_0000..0x7FFF_FFFF_FFFF).contains(&v) && v % 4 == 0
+}
+
+#[cfg(windows)]
+pub use hooks::install;
+
+#[cfg(windows)]
+mod hooks {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+    type Painter = unsafe extern "system" fn(usize, usize, usize, usize, usize, usize) -> usize;
+
+    /// `len` bytes at `at`, read through the kernel: `None` where not all are readable.
+    fn read(at: usize, len: usize) -> Option<Vec<u8>> {
+        use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut out = vec![0u8; len];
+        let mut done = 0usize;
+        // SAFETY: into our vector of that length; the kernel checks the source.
+        let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const _, out.as_mut_ptr().cast(), len, &mut done) };
+        (ok != 0 && done == len).then_some(out)
+    }
+
+    /// The painter of the 0.4.0 Homestead at `base` hooked, while drawing is recorded.
+    ///
+    /// # Safety
+    /// `base` is the loaded Homestead's base, before its threads draw.
+    pub unsafe fn install(base: usize) {
+        if !super::super::record::on() {
+            return;
+        }
+        let target = base + PAINTER;
+        if read(target, PROLOGUE.len()).as_deref() != Some(&PROLOGUE[..]) {
+            return;
+        }
+        // SAFETY: the 0.4.0 painter's first instructions, five bytes of pushes, which no branch targets.
+        match unsafe { larp_loader::detour(target, &PROLOGUE, &[], painter as *const () as usize, &ORIGINAL) } {
+            Ok(()) => tracing::info!("homestead 0.4.0: its page state is recorded beside its pictures"),
+            Err(e) => tracing::warn!(%e, "homestead 0.4.0: its painter could not be hooked"),
+        }
+    }
+
+    unsafe extern "system" fn painter(a: usize, b: usize, state: usize, d: usize, e: usize, f: usize) -> usize {
+        let before = super::super::record::written();
+        let snapshot = read(state, STATE_LEN);
+        // SAFETY: the painter as it was, with its own arguments.
+        let original: Painter = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Relaxed)) };
+        let r = unsafe { original(a, b, state, d, e, f) };
+        let after = super::super::record::written();
+        if after > before
+            && let (Some(bytes), Some(dir)) = (snapshot, super::super::record::dir())
+        {
+            let mut text = format!("# state @ {state:#x}, size {d} x {e}\n");
+            text.push_str(&describe(&bytes, &read, 2));
+            let _ = std::fs::write(dir.join(format!("{after:04}.state.txt")), text);
+        }
+        r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_string_in_the_state_is_read_out() {
+        let text = b"Properties".to_vec();
+        let ptr = 0x10_0000usize;
+        let mut bytes = Vec::new();
+        for v in [10usize, ptr, 10, 0] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        let read = |at: usize, len: usize| (at == ptr).then(|| text[..len.min(text.len())].to_vec());
+        let out = describe(&bytes, &read, 1);
+        assert!(out.lines().next().unwrap().contains("String(10) \"Properties\""), "{out}");
+    }
+}
