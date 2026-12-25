@@ -6,6 +6,13 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Pause rows: the title's dark grey, its sound and rumble.** The icons of the added rows are the title's dark text
+  colour on the picked row (COLOR_TEXT_DARK_EMPHASIS_HIGH, as its own rows' #20202C), not black. A press on Options,
+  Exit Game or Achievements now also reaches the game, which plays its select sound and the pad's rumble as for its
+  own rows (the rows have no link, so it goes nowhere else).
+* **Homestead's tabs on L1 and R1.** On Homestead's page R1 is the next tab and L1 the previous; R2 no longer
+  switches tabs, and L1 / R1 no longer page lists or Settings' sections. Opened from the pad, the page shows the pad's
+  prompts at once (the runner gives it a page on and back, which changes nothing, as its first pad input).
 * **Homestead's row is always in the pause menu.** Homestead puts it there only if it hooks the pause menu before
   the runner does; on a slow start the runner was first and the row was missing. The runner now waits for Homestead
   (at most 8 s), then hooks in front of it.

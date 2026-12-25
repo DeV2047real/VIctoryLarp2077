@@ -294,7 +294,10 @@ pub unsafe fn message(widget: usize, message: usize) {
     }
 }
 
-/// An input event routed: A on one of our rows opens the settings menu, and is ours (true).
+/// An input event routed: A on one of our rows opens what it stands for. The press still goes on to the title
+/// (false), as a press on Homestead's row does: the row keeps the Settings row's selectable behaviour without its
+/// link, so the title plays its select sound and the pad's rumble and goes nowhere. Always false: whether the title
+/// sees the event is never ours to take.
 ///
 /// # Safety
 /// `event` is the title's event object (its first field its vtable).
@@ -327,7 +330,7 @@ pub unsafe fn routing(event: usize) -> bool {
         tracing::info!("pause menu: Runner Options pressed");
         crate::settings::open_from_pause(false);
     }
-    true
+    false
 }
 
 #[cfg(test)]

@@ -409,6 +409,16 @@ fn trigger_byte(v: f32) -> u32 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u32
 }
 
+/// [nvfix] When (ms since [`EPOCH`], +1; 0 for never) a button of a host pad was last down.
+static PAD_PRESSED_AT: AtomicU64 = AtomicU64::new(0);
+
+/// [nvfix] A button of a host pad was down in the last `within`: the pad, not the keyboard or mouse, is
+/// what the player is using (a mod's page opened from the pause menu then shows the pad's prompts).
+pub fn pad_used_within(within: Duration) -> bool {
+    let at = PAD_PRESSED_AT.load(Ordering::Relaxed);
+    at != 0 && (EPOCH.elapsed().as_millis() as u64 + 1).saturating_sub(at) <= within.as_millis() as u64
+}
+
 /// [nvfix] The first host pad, as an XInput pad's buttons (`XINPUT_GAMEPAD`'s `wButtons`), for the
 /// mods that read XInput while the pad is one XInput does not see (a DualSense). No Guide bit: a
 /// mod that wants the PS button reads the pad itself (Meritline does), and the same press given
@@ -564,6 +574,9 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
         }
     }
     XINPUT_BUTTONS.store(first.map_or(0, |b| 1 << 16 | u32::from(as_xinput(b))), Ordering::Relaxed);
+    if first.is_some_and(|b| b != 0) {
+        PAD_PRESSED_AT.store(EPOCH.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
+    }
     XINPUT_TRIGGERS.store(
         pads.iter().flatten().next().map_or(0, |p| trigger_byte(p.left_trigger) | trigger_byte(p.right_trigger) << 8),
         Ordering::Relaxed,
