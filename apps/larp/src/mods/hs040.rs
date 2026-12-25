@@ -176,6 +176,7 @@ mod hooks {
     }
 
     unsafe extern "system" fn painter(a: usize, b: usize, state: usize, d: usize, e: usize, f: usize) -> usize {
+        let mut wrote = None;
         if COUNT.load(Ordering::Relaxed) < MOST
             && let (Some(bytes), Some(dir)) = (read(state, STATE_LEN), super::super::record::dir())
         {
@@ -188,11 +189,36 @@ mod hooks {
                 let text = format!("# state @ {state:#x}, size {d} x {e}, {ms} ms, after picture {pictures:04}\n{full}");
                 let _ = std::fs::write(dir.join(format!("state-{n:04}.txt")), text);
                 let _ = std::fs::write(dir.join(format!("state-{n:04}.bin")), snapshot_bytes(&snapshot(state, STATE_LEN, &read, 3)));
+                wrote = Some((n, dir));
             }
         }
         // SAFETY: the painter as it was, with its own arguments.
         let original: Painter = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Relaxed)) };
-        unsafe { original(a, b, state, d, e, f) }
+        let r = unsafe { original(a, b, state, d, e, f) };
+        // What it gave back (first argument) and the bitmap it was given (second), with which of
+        // their pointers lead to a whole picture of the window's size.
+        if let Some((n, dir)) = wrote {
+            let heights = [e, 1440, 1080, 2160];
+            let mut text = format!("# painter returned {r:#x}; out @ {a:#x}, given @ {b:#x}, sixth @ {f:#x}\n");
+            for (name, at) in [("out", a), ("given", b), ("sixth", f)] {
+                let Some(bytes) = read(at, 0x100) else { continue };
+                text.push_str(&format!("## {name}\n{}", describe(&bytes, &read, 1)));
+                for i in (0..bytes.len()).step_by(8) {
+                    let v = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap()) as usize;
+                    if !plausible(v) {
+                        continue;
+                    }
+                    for h in heights.iter().copied().filter(|h| (1..10000).contains(h)) {
+                        if read(v + d * h * 4 - 4, 4).is_some() && read(v, 4).is_some() {
+                            text.push_str(&format!("{name} +{i:03x} -> {v:#x}: {d} x {h} x 4 bytes readable\n"));
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = std::fs::write(dir.join(format!("state-{n:04}.out.txt")), text);
+        }
+        r
     }
 }
 
