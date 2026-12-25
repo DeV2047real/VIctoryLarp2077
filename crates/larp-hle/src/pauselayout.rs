@@ -81,6 +81,8 @@ const HOME_ICON: &str = "M82 112H98C101 112 103 110 103 107V64C103 64 64 36 64 3
      ZM117 53C117 53 106 46 106 46V29C106 27 105 25 103 25H93C91 25 89 27 89 29V33C89 33 67 17 67 17C\
      65 16 62 16 60 17C60 17 11 53 11 53C9 55 8 58 9 60C11 64 15 65 18 63C18 63 64 30 64 30C64 30 11\
      0 63 110 63C111 64 112 64 113 64C115 64 117 63 118 61C120 58 119 55 117 53Z";
+/// The colour of an icon on the picked row.
+const FOCUSED_COLOUR: &str = "COLOR_TEXT_DARK_EMPHASIS_HIGH";
 /// Homestead's row.
 const HOMESTEAD_ROW: &[u8] = b"Homestead_Properties";
 /// An icon's side in the row (the title's own are in a panel of this size).
@@ -115,7 +117,9 @@ fn vector_icon(e: &mut Element, data: &str) -> bool {
         (None, Some(b"IMG_Icon_Focused")) => true,
         _ => return false,
     };
-    let colour = if focused { "COLOR_TEXT_DARK_EMPHASIS_XHIGH" } else { "COLOR_TEXT_LIGHT_EMPHASIS_XHIGH" };
+    // On the picked row the title's own icons and labels are #20202C, not black: the palette's dark text of high
+    // emphasis (the one its styles use most), not of extra high (black).
+    let colour = if focused { FOCUSED_COLOUR } else { "COLOR_TEXT_LIGHT_EMPHASIS_XHIGH" };
     let Some(class) = e.attrs.iter_mut().find(|a| a.name == b"type") else { return false };
     let nul = match class.value.as_slice() {
         b"UIImage" | b"rage__fwuiPanel" => &b""[..],
@@ -565,7 +569,7 @@ mod tests {
                 })
                 .collect();
             assert_eq!(icons.len(), 2);
-            for (icon, colour) in icons.iter().zip(["COLOR_TEXT_LIGHT_EMPHASIS_XHIGH", "COLOR_TEXT_DARK_EMPHASIS_XHIGH"]) {
+            for (icon, colour) in icons.iter().zip(["COLOR_TEXT_LIGHT_EMPHASIS_XHIGH", FOCUSED_COLOUR]) {
                 assert_eq!(icon.attrs[0].value, b"UIPath");
                 assert_eq!(icon.child(b"Data").unwrap().text(), Some(data.as_bytes()));
                 assert_eq!(icon.child(b"Color").unwrap().text(), Some(colour.as_bytes()));

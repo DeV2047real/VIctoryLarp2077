@@ -47,6 +47,75 @@ pub fn wait_for_menu(limit: Duration) -> bool {
     true
 }
 
+// ---- the pad on Homestead's page
+
+/// XInput's `wButtons` bits Homestead's page reads.
+const LB: u16 = 0x0100;
+const RB: u16 = 0x0200;
+const X: u16 = 0x4000;
+/// How long each made-up button state lasts: a few of the page's frames, so it sees each one.
+const STEP: Duration = Duration::from_millis(50);
+/// L1: Homestead has no previous-tab action, only X's next tab; with its four tabs, three of them.
+const PREVIOUS_TAB: &[u16] = &[X, 0, X, 0, X, 0];
+/// The page just opened from the pad: R1 then L1, a page on and a page back (no change whether its lists stop at their
+/// ends or go round), and the page shows the pad's prompts, which it does from its first pad action.
+const PAD_PROMPTS: &[u16] = &[RB, 0, LB, 0];
+/// How recent a pad press makes the pad the device in use when the page opens.
+const PAD_RECENT: Duration = Duration::from_secs(5);
+
+/// The page's own handling of the pad, remapped as the pause menu's pages have it.
+#[derive(Default)]
+pub struct Remap {
+    was_open: bool,
+    held: u16,
+    script: Option<(&'static [u16], std::time::Instant)>,
+}
+
+impl Remap {
+    /// The buttons Homestead's page gets for `real` at `now`, with the page `open` and the pad in use lately
+    /// (`pad_recent`): L1 and R1 are the previous and next tab (R2 nothing of its own), and an opening from the pad
+    /// shows the pad's prompts at once. Closed, the buttons as they are.
+    pub fn buttons(&mut self, real: u16, open: bool, pad_recent: bool, now: std::time::Instant) -> u16 {
+        if !open {
+            self.was_open = false;
+            self.script = None;
+            self.held = real;
+            return real;
+        }
+        let pressed = real & !self.held;
+        self.held = real;
+        if !self.was_open {
+            self.was_open = true;
+            // The press that opened the page is not one of the page's.
+            if pad_recent {
+                self.script = Some((PAD_PROMPTS, now));
+            }
+        } else if pressed & LB != 0 {
+            self.script = Some((PREVIOUS_TAB, now));
+        }
+        let mut out = real & !(LB | RB);
+        if real & RB != 0 {
+            out |= X;
+        }
+        if let Some((steps, from)) = self.script {
+            let step = (now.saturating_duration_since(from).as_millis() / STEP.as_millis()) as usize;
+            match steps.get(step) {
+                Some(&b) => out = (out & !X) | b,
+                None => self.script = None,
+            }
+        }
+        out
+    }
+}
+
+/// [`Remap::buttons`] for the one page there is.
+pub fn page_buttons(real: u16) -> u16 {
+    static REMAP: std::sync::Mutex<Option<Remap>> = std::sync::Mutex::new(None);
+    let mut g = REMAP.lock().unwrap_or_else(|e| e.into_inner());
+    let pad = super::pad_used_within(PAD_RECENT);
+    g.get_or_insert_with(Remap::default).buttons(real, page_open(), pad, std::time::Instant::now())
+}
+
 /// A line of Homestead's log says its pause-menu hook is settled (in, or none to be had).
 fn menu_settled(line: &str) -> bool {
     line.split_once("directory: ")
@@ -119,6 +188,42 @@ fn watch(path: PathBuf, from: u64) {
 
 #[cfg(test)]
 mod tests {
+    use super::{LB, RB, Remap, STEP, X};
+
+    #[test]
+    fn l1_and_r1_are_the_tabs_on_the_page() {
+        let t = std::time::Instant::now();
+        let mut r = Remap::default();
+        assert_eq!(r.buttons(0, true, false, t), 0);
+        // R1 is X while held; R2 nothing of its own (the triggers are not buttons here).
+        assert_eq!(r.buttons(RB, true, false, t), X);
+        assert_eq!(r.buttons(0, true, false, t), 0);
+        // L1: three taps of X, a step each, then nothing.
+        let seen: Vec<u16> = (0..7).map(|i| r.buttons(if i == 0 { LB } else { 0 }, true, false, t + STEP * i)).collect();
+        assert_eq!(seen, [X, 0, X, 0, X, 0, 0]);
+        // Closed: as they are.
+        assert_eq!(r.buttons(LB | RB, false, false, t), LB | RB);
+    }
+
+    #[test]
+    fn opening_from_the_pad_nudges_a_page_on_and_back() {
+        let t = std::time::Instant::now();
+        let mut r = Remap::default();
+        let seen: Vec<u16> = (0..5).map(|i| r.buttons(0, true, true, t + STEP * i)).collect();
+        assert_eq!(seen, [RB, 0, LB, 0, 0]);
+        let mut k = Remap::default();
+        assert_eq!(k.buttons(0, true, false, t), 0);
+    }
+
+    #[test]
+    fn the_press_held_at_opening_is_no_previous_tab() {
+        let t = std::time::Instant::now();
+        let mut r = Remap::default();
+        assert_eq!(r.buttons(LB, false, false, t), LB);
+        assert_eq!(r.buttons(LB, true, false, t), 0);
+        assert_eq!(r.buttons(LB, true, false, t + STEP), 0);
+    }
+
     use super::{menu_settled, said};
 
     #[test]

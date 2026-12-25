@@ -447,20 +447,23 @@ mod xinput {
         unsafe { answer(&REAL_STATE, user, out, false) }
     }
 
-    /// A mod that imports XInput itself (Homestead): as [`state`], and while Homestead's page is up
-    /// R2 is its tab button (X, Square) too.
+    /// A mod that imports XInput itself (Homestead): as [`state`], with the buttons of Homestead's
+    /// page remapped (`homestead::page_buttons`: L1 and R1 its tabs, its pad prompts on opening).
     unsafe extern "system" fn state_static(user: u32, out: *mut u8) -> u32 {
+        static CHANGES: AtomicU32 = AtomicU32::new(0);
         let code = unsafe { answer(&REAL_STATE, user, out, false) };
-        if code == 0 && user == 0 && !out.is_null() && larp_hle::modules::gameinput::homestead::page_open() {
+        if code == 0 && user == 0 && !out.is_null() {
             // SAFETY: the caller's XINPUT_STATE, 16 bytes, just filled.
             unsafe {
                 let w = out.add(4).cast::<u16>();
                 let was = w.read_unaligned();
-                let b = if *out.add(7) >= 64 { was | 0x4000 } else { was };
+                let b = larp_hle::modules::gameinput::homestead::page_buttons(was);
                 if b != was {
                     w.write_unaligned(b);
+                    // Another packet number for each state of ours.
+                    let n = CHANGES.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
                     let p = out.cast::<u32>();
-                    p.write_unaligned(p.read_unaligned() ^ 0x4000_0000);
+                    p.write_unaligned(p.read_unaligned() ^ (n << 20));
                 }
             }
         }
