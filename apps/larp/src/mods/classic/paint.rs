@@ -353,6 +353,7 @@ pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures:
         }
         GdipGraphicsClear(g, 0);
         let mut c = Canvas::new(g, width as f32, height as f32);
+        set_buttons(Vec::new());
         page(&mut c, p, pictures, order);
         drop(c);
         GdipDeleteGraphics(g);
@@ -422,6 +423,21 @@ fn home_backdrop(c: &mut Canvas, image: *mut GpImage) {
 }
 
 /// The logo rc25's builds showed (`homestead-dark.png`), where it was put beside the mod.
+/// Where the last page drawn put its choices as rc25's buttons (a home's page): each one's line
+/// (0 the top) and the middle of it across, in the order of the choices. Empty: not as buttons.
+static BUTTONS: std::sync::Mutex<Vec<(usize, f32)>> = std::sync::Mutex::new(Vec::new());
+
+/// The buttons of the last page drawn (`BUTTONS`).
+pub fn buttons() -> Vec<(usize, f32)> {
+    BUTTONS.lock().map(|b| b.clone()).unwrap_or_default()
+}
+
+fn set_buttons(b: Vec<(usize, f32)>) {
+    if let std::result::Result::Ok(mut g) = BUTTONS.lock() {
+        *g = b;
+    }
+}
+
 static LOGO: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// The logo is at `path` (read when it is first drawn; without it the name is set in Impact).
@@ -619,12 +635,15 @@ fn home_page(c: &mut Canvas, p: &Page) {
         let _ = w;
     }
     let lines_used = placed.last().map(|p| p.2 as usize + 1).unwrap_or(0);
+    let mut laid = Vec::new();
     for (i, x, l) in placed {
         let label = button_label(&rows[i]);
         let w = (c.measure(&label, SEMI, 36.0) + 90.0).max(240.0);
+        laid.push((l as usize, x + w / 2.0));
         let y = 1078.7 - (lines_used as f32 - 1.0 - l) * 118.0;
         button(c, &label, x, y, w, 94.7, 36.0, *chosen == Some(i));
     }
+    set_buttons(laid);
 }
 
 fn button_label(r: &Row) -> String {

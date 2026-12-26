@@ -6,11 +6,12 @@
 //! - On the listing cards the D-pad goes along the row (left and right, which 0.4.0 has as up and
 //!   down); up leaves the cards for the order button, where A sorts (0.4.0's Y), and down comes back.
 //! - Elsewhere L2 and R2 change the section (0.4.0's LB and RB): Settings' tabs, a pet's Indoors/Yard.
+//! - On a home's page, whose choices are rows of rc25's buttons, left and right go along them (0.4.0's
+//!   up and down) and up and down go to the nearest button of the row above or below, a press of
+//!   0.4.0's at a time.
 //! - The left stick acts as the D-pad, so it cannot take 0.4.0 elsewhere.
 
-use super::{is_grid, top_tab, Page, TABS};
-#[cfg(test)]
-use super::Body;
+use super::{is_grid, top_tab, Body, Page, TABS};
 use std::time::{Duration, Instant};
 
 pub const UP: u16 = 0x0001;
@@ -25,8 +26,8 @@ const DPAD: u16 = UP | DOWN | LEFT | RIGHT;
 
 /// How long a press made for the page is held, and the gap after it: 0.4.0's menu reads the pad
 /// once a frame of its own and takes a press only as the one new button of a read.
-const PRESS: Duration = Duration::from_millis(120);
-const GAP: Duration = Duration::from_millis(120);
+const PRESS: Duration = Duration::from_millis(70);
+const GAP: Duration = Duration::from_millis(50);
 /// How long a step waits for the page to change before the next is tried.
 const SETTLE: Duration = Duration::from_millis(600);
 /// The most presses one L1 or R1 makes.
@@ -67,6 +68,11 @@ pub struct Pad {
     target: Option<(usize, u32)>,
     step: Option<Step>,
     sections: Vec<(Instant, u16)>,
+    /// Where the page put its choices as buttons (`paint::buttons`): line and middle across, each.
+    pub layout: Vec<(usize, f32)>,
+    /// The button up or down is taking the choice to, how many presses it has made, and the last.
+    aim: Option<(usize, u32)>,
+    aim_step: Option<Step>,
 }
 
 /// 0.4.0's tab of Properties for each of rc25's first three: For sale is its second, Owned its first.
@@ -92,9 +98,9 @@ impl Pad {
     /// What 0.4.0 reads for `real`, with `page` the page it shows (`None`: its menu is not up).
     pub fn state(&mut self, real: State, page: Option<&Page>, now: Instant) -> State {
         // The quick wheel is pointed at with the stick: 0.4.0's own.
-        let page = page.filter(|p| !matches!(p.body, super::Body::Wheel(_)));
+        let page = page.filter(|p| !matches!(p.body, Body::Wheel(_)));
         let Some(page) = page else {
-            *self = Pad { held: real.buttons, triggers: (real.lt >= TRIGGER, real.rt >= TRIGGER), ..Pad::default() };
+            *self = Pad { held: real.buttons, triggers: (real.lt >= TRIGGER, real.rt >= TRIGGER), layout: std::mem::take(&mut self.layout), ..Pad::default() };
             return real;
         };
         // The stick as the D-pad.
@@ -151,6 +157,22 @@ impl Pad {
             }
         } else {
             self.order = false;
+            if let Some((at, rows)) = self.as_buttons(page) {
+                out.buttons &= !DPAD;
+                if buttons & LEFT != 0 {
+                    out.buttons |= UP;
+                }
+                if buttons & RIGHT != 0 {
+                    out.buttons |= DOWN;
+                }
+                let (line, x) = self.layout[at];
+                let to = if pressed & UP != 0 { line.checked_sub(1) } else if pressed & DOWN != 0 { Some(line + 1) } else { None };
+                if let Some(i) = to.and_then(|l| nearest(&self.layout[..rows], l, x)) {
+                    self.aim = Some((i, 0));
+                }
+            } else {
+                self.aim = None;
+            }
             if pulled.0 {
                 self.sections.push((now, LB));
             }
@@ -171,19 +193,28 @@ impl Pad {
                 self.target = None;
                 self.step = None;
             } else {
-                let due = match self.step {
-                    None => true,
-                    Some(s) => {
-                        let age = now.saturating_duration_since(s.from);
-                        age >= PRESS + GAP && (tab != s.was || age >= SETTLE)
-                    }
-                };
-                if due {
+                if due(self.step, tab, now) {
                     let (buttons, lt, rt) = toward(tab, to);
                     self.step = Some(Step { buttons, lt, rt, from: now, was: tab });
                     self.target = Some((to, made + 1));
                 }
             }
+        }
+        // Up and down on the buttons: one press for 0.4.0 at a time towards the button.
+        let chosen = self.as_buttons(page).map(|b| b.0);
+        if let Some((to, made)) = self.aim {
+            if chosen.is_none() || chosen == Some(to) || made >= MOST_STEPS || self.target.is_some() {
+                self.aim = None;
+            } else if due(self.aim_step, chosen, now) {
+                let b = if Some(to) > chosen { DOWN } else { UP };
+                self.aim_step = Some(Step { buttons: b, lt: false, rt: false, from: now, was: chosen });
+                self.aim = Some((to, made + 1));
+            }
+        }
+        if let Some(s) = self.aim_step
+            && now.saturating_duration_since(s.from) < PRESS
+        {
+            out.buttons |= s.buttons;
         }
         if let Some(s) = self.step
             && now.saturating_duration_since(s.from) < PRESS
@@ -198,6 +229,34 @@ impl Pad {
         }
         out
     }
+
+    /// The chosen button and how many there are, where the page shows its choices as buttons.
+    fn as_buttons(&self, page: &Page) -> Option<(usize, usize)> {
+        let Body::List { rows, chosen: Some(at), .. } = &page.body else { return None };
+        (!rows.is_empty() && self.layout.len() == rows.len() && *at < rows.len()).then_some((*at, rows.len()))
+    }
+}
+
+/// Whether the next press is due after `last`: the last let go, and the page has shown it (`now`
+/// where `was` differs) or had long enough to.
+fn due(last: Option<Step>, now_at: Option<usize>, now: Instant) -> bool {
+    match last {
+        None => true,
+        Some(s) => {
+            let age = now.saturating_duration_since(s.from);
+            age >= PRESS + GAP && (now_at != s.was || age >= SETTLE)
+        }
+    }
+}
+
+/// The button of line `line` nearest across to `x`.
+fn nearest(layout: &[(usize, f32)], line: usize, x: f32) -> Option<usize> {
+    layout
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.0 == line)
+        .min_by(|a, b| (a.1.1 - x).abs().total_cmp(&(b.1.1 - x).abs()))
+        .map(|(i, _)| i)
 }
 
 /// The press that takes 0.4.0 from tab `from` towards `to`: LB/RB within Properties, LT/RT between
@@ -277,9 +336,9 @@ mod tests {
         assert_eq!(out.lt, 255);
         // Properties came up on For sale: RB on to Garages, only after the gap.
         let for_sale = properties(1);
-        let out = pad.state(press(0), Some(&for_sale), t + Duration::from_millis(130));
+        let out = pad.state(press(0), Some(&for_sale), t + Duration::from_millis(80));
         assert_eq!(out.buttons & RB, 0);
-        let out = pad.state(press(0), Some(&for_sale), t + Duration::from_millis(250));
+        let out = pad.state(press(0), Some(&for_sale), t + Duration::from_millis(130));
         assert_eq!(out.buttons & (LB | RB), RB);
         let out = pad.state(press(0), Some(&properties(2)), t + Duration::from_millis(600));
         assert_eq!(out.buttons & (LB | RB), 0);
@@ -316,8 +375,38 @@ mod tests {
         let out = pad.state(State { rt: 255, ..State::default() }, Some(&s), t);
         assert_eq!(out.buttons & (LB | RB), RB);
         assert_eq!(out.rt, 0);
-        let out = pad.state(State { rt: 255, ..State::default() }, Some(&s), t + Duration::from_millis(130));
+        let out = pad.state(State { rt: 255, ..State::default() }, Some(&s), t + Duration::from_millis(80));
         assert_eq!(out.buttons & (LB | RB), 0);
+    }
+
+    fn home(chosen: usize) -> Page {
+        let row = |l: &str| super::super::Row { label: l.into(), ..Default::default() };
+        Page {
+            title: "Hamlet Cottage".into(),
+            body: Body::List { notes: vec![], rows: vec![row("Set as waypoint"), row("Parking"), row("Pets"), row("Decorate")], chosen: Some(chosen) },
+            ..Page::default()
+        }
+    }
+
+    #[test]
+    fn the_buttons_of_a_home_go_by_the_rows_drawn() {
+        let mut pad = Pad::default();
+        // Three on the top line, the fourth under the first.
+        pad.layout = vec![(0, 400.0), (0, 880.0), (0, 1200.0), (1, 270.0)];
+        let t = Instant::now();
+        assert_eq!(pad.state(press(RIGHT), Some(&home(0)), t).buttons & DPAD, DOWN);
+        pad.state(press(0), Some(&home(1)), t + Duration::from_millis(10));
+        // Down from Parking: to Decorate, three of 0.4.0's downs, each once the page has moved.
+        let ms = |m| t + Duration::from_millis(m);
+        assert_eq!(pad.state(press(DOWN), Some(&home(1)), ms(20)).buttons & DPAD, DOWN);
+        assert_eq!(pad.state(press(0), Some(&home(1)), ms(60)).buttons & DPAD, DOWN);
+        assert_eq!(pad.state(press(0), Some(&home(2)), ms(100)).buttons & DPAD, 0);
+        assert_eq!(pad.state(press(0), Some(&home(2)), ms(150)).buttons & DPAD, DOWN);
+        assert_eq!(pad.state(press(0), Some(&home(3)), ms(300)).buttons & DPAD, 0);
+        assert!(pad.aim.is_none());
+        // Up from Decorate: Set as waypoint, the nearest across.
+        pad.state(press(UP), Some(&home(3)), ms(400));
+        assert_eq!(pad.aim.map(|a| a.0), Some(0));
     }
 
     #[test]

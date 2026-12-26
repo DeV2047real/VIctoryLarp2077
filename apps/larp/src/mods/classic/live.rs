@@ -117,6 +117,7 @@ pub unsafe fn pad(out: *mut u8) -> bool {
     let (state, refocused) = shown(|s| {
         let page = window.and(s.page.clone());
         let before = s.pad.order_focused();
+        s.pad.layout = super::paint::buttons();
         let state = s.pad.state(real, page.as_ref(), Instant::now());
         (state, before != s.pad.order_focused())
     });
