@@ -10,11 +10,40 @@
 //! - +0x1b0 the body: `0x8000000000000000` vehicles (groups at +0x1b8, 0x50 each: name, count, cars at
 //!   +0x30, 0x?? each: name, status); `0x8000000000000001` a quick wheel (choices at +0x1b8, laid out
 //!   as rows); else a list: notes at +0x1b0, rows at +0x1c8 (0xd0 each: label, line at +0x18, picture
-//!   at +0x38, value at +0x68 or, behind a tag there, at +0x70), +0x1e8 the chosen row where no row's
-//!   label is the chosen one, +0x248 the chosen tab.
+//!   at +0x38, value at +0x68 or, behind a tag there, at +0x70) in the order shown; the chosen row is
+//!   the one labelled as +0x68 or as the card, else +0x1e8 (Settings); +0x248 the chosen tab.
 
 #[cfg(windows)]
 pub mod paint;
+#[cfg(windows)]
+pub mod pad;
+#[cfg(windows)]
+pub mod live;
+
+/// The rc25 tabs across the top, and which 0.4.0 page each stands for.
+pub const TABS: [&str; 5] = ["Listings", "My homes", "Garages", "Vehicles", "Settings"];
+
+/// Where a page belongs among rc25's tabs.
+pub fn top_tab(p: &Page) -> Option<usize> {
+    match p.title.as_str() {
+        "Properties" | "Nearby" => match p.tab.and_then(|t| p.tabs.get(t)).map(String::as_str) {
+            Some("Owned") => Some(1),
+            Some("Garages") => Some(2),
+            _ => Some(0),
+        },
+        "Vehicles" => Some(3),
+        "Settings" => Some(4),
+        _ if p.status == "For sale" => Some(0),
+        _ if p.card.is_some() => Some(1),
+        _ => None,
+    }
+}
+
+/// Properties and Nearby: rc25's listing cards.
+pub fn is_grid(p: &Page) -> bool {
+    matches!(p.title.as_str(), "Properties" | "Nearby")
+}
+
 
 /// Reads `len` bytes at an address of the title's memory, `None` where not all are readable.
 pub type Read<'a> = &'a dyn Fn(usize, usize) -> Option<Vec<u8>>;
@@ -183,6 +212,11 @@ pub fn page(read: Read, at: usize) -> Page {
             let chosen = rows
                 .iter()
                 .position(|r| !r.label.is_empty() && r.label == p.chosen)
+                // Lists of homes: rows in the order shown, the highlighted one on the card.
+                .or_else(|| {
+                    let name = p.card.as_ref().map(|k| k.name.as_str()).unwrap_or("");
+                    rows.iter().position(|r| !name.is_empty() && r.label == name)
+                })
                 .or_else(|| q(read, at + 0x1e8).map(|i| i as usize).filter(|i| *i < rows.len()));
             p.body = Body::List { notes: texts(read, at + 0x1b0), rows, chosen };
             if !p.tabs.is_empty() {

@@ -2,7 +2,7 @@
 //! own drawing, recorded at 2560 x 1440 (`record`), and scaled to the picture asked for. The page is
 //! drawn with GDI+ straight into the picture's pixels (premultiplied BGRA, as 0.4.0's window takes).
 
-use super::{Body, Page, Row};
+use super::{is_grid, top_tab, Body, Page, Row, TABS};
 use std::collections::HashMap;
 use windows_sys::Win32::Graphics::GdiPlus::*;
 
@@ -37,25 +37,6 @@ enum Align {
     Left = 0,
     Centre = 1,
     Right = 2,
-}
-
-/// The rc25 tabs across the top, and which 0.4.0 page each stands for.
-const TABS: [&str; 5] = ["Listings", "My homes", "Garages", "Vehicles", "Settings"];
-
-/// Where a page belongs among rc25's tabs.
-fn top_tab(p: &Page) -> Option<usize> {
-    match p.title.as_str() {
-        "Properties" | "Nearby" => match p.tab.and_then(|t| p.tabs.get(t)).map(String::as_str) {
-            Some("Owned") => Some(1),
-            Some("Garages") => Some(2),
-            _ => Some(0),
-        },
-        "Vehicles" => Some(3),
-        "Settings" => Some(4),
-        _ if p.status == "For sale" => Some(0),
-        _ if p.card.is_some() => Some(1),
-        _ => None,
-    }
 }
 
 /// GDI+ drawing of one picture, in rc25's coordinates.
@@ -252,6 +233,23 @@ impl Canvas {
         }
     }
 
+    /// A whole picture fitted in a box, keeping its proportions, centred.
+    fn picture(&mut self, image: *mut GpImage, x: f32, y: f32, w: f32, h: f32) {
+        let (mut iw, mut ih) = (0u32, 0u32);
+        // SAFETY: a live image; out-pointers ours.
+        unsafe {
+            GdipGetImageWidth(image, &mut iw);
+            GdipGetImageHeight(image, &mut ih);
+        }
+        if iw == 0 || ih == 0 {
+            return;
+        }
+        let k = (w / iw as f32).min(h / ih as f32);
+        let (dw, dh) = (iw as f32 * k, ih as f32 * k);
+        // SAFETY: the caller's image.
+        unsafe { GdipDrawImageRect(self.g, image, x + (w - dw) / 2.0, y + (h - dh) / 2.0, dw, dh) };
+    }
+
     /// A left-to-right gradient over a box.
     fn gradient(&mut self, x: f32, y: f32, w: f32, h: f32, from: u32, to: u32, vertical: bool) {
         let rect = RectF { X: x, Y: y, Width: w, Height: h };
@@ -337,7 +335,7 @@ impl Pictures {
 
 /// `p` drawn with rc25's look into `pixels` (`width` x `height`, premultiplied BGRA, rows of
 /// `width`). `pictures` keeps loaded pictures between calls. False where GDI+ refused the picture.
-pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures: &mut Pictures) -> bool {
+pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures: &mut Pictures, order: bool) -> bool {
     if pixels.len() < width * height || width == 0 || height == 0 {
         return false;
     }
@@ -355,7 +353,7 @@ pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures:
         }
         GdipGraphicsClear(g, 0);
         let mut c = Canvas::new(g, width as f32, height as f32);
-        page(&mut c, p, pictures);
+        page(&mut c, p, pictures, order);
         drop(c);
         GdipDeleteGraphics(g);
         GdipDisposeImage(bitmap as *mut GpImage);
@@ -363,7 +361,7 @@ pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures:
     true
 }
 
-fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures) {
+fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures, order: bool) {
     let picture = p.card.as_ref().map(|k| k.picture.clone()).filter(|s| !s.is_empty()).or_else(|| match &p.body {
         Body::List { rows, chosen: Some(i), .. } => rows.get(*i).map(|r| r.picture.clone()).filter(|s| !s.is_empty()),
         _ => None,
@@ -374,9 +372,9 @@ fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures) {
     } else {
         backdrop(c, picture.as_deref().map(|s| pictures.blurred(s)).unwrap_or(std::ptr::null_mut()));
     }
-    header(c, p);
+    header(c, p, pictures);
     match &p.body {
-        Body::List { rows, chosen, .. } if is_grid(p) => grid(c, p, rows, *chosen, pictures),
+        Body::List { rows, chosen, .. } if is_grid(p) => grid(c, p, rows, *chosen, pictures, order),
         Body::List { .. } if home => home_page(c, p),
         Body::List { notes, rows, chosen } => list(c, p, rows, *chosen, notes, pictures),
         Body::Vehicles(groups) => {
@@ -400,10 +398,6 @@ fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures) {
     footer(c, p);
 }
 
-/// Properties and Nearby: rc25's listing cards.
-fn is_grid(p: &Page) -> bool {
-    matches!(p.title.as_str(), "Properties" | "Nearby")
-}
 
 /// A home's own page: its name for a title and its card.
 fn is_home(p: &Page) -> bool {
@@ -427,12 +421,28 @@ fn home_backdrop(c: &mut Canvas, image: *mut GpImage) {
     c.gradient(0.0, 1180.0, W, 260.0, 0x0021_1629, 0xD021_1629, true);
 }
 
-fn header(c: &mut Canvas, p: &Page) {
-    c.text("HOMESTEAD", 126.7, 80.0, 400.0, 114.7, IMPACT, 66.7, CREAM, Align::Left);
+/// The logo rc25's builds showed (`homestead-dark.png`), where it was put beside the mod.
+static LOGO: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// The logo is at `path` (read when it is first drawn; without it the name is set in Impact).
+pub fn logo_at(path: std::path::PathBuf) {
+    let _ = LOGO.set(path);
+}
+
+fn header(c: &mut Canvas, p: &Page, pictures: &mut Pictures) {
+    let logo = LOGO.get().map(|l| pictures.get(&l.to_string_lossy())).unwrap_or(std::ptr::null_mut());
+    if logo.is_null() {
+        c.text("HOMESTEAD", 126.7, 80.0, 400.0, 114.7, IMPACT, 66.7, CREAM, Align::Left);
+    } else {
+        c.picture(logo, 130.0, 78.0, 360.0, 120.0);
+    }
     let on = top_tab(p);
-    // Five tabs where rc25 had four: the same width, the row centred where rc25's was.
+    // Five tabs where rc25 had four: the same width, the row centred where rc25's was, with the
+    // pad's L1 and R1 at its ends (the prompts draw them as icons).
     let step = 250.67;
     let first = 1274.7 - (step * (TABS.len() - 1) as f32 + 240.0) / 2.0;
+    c.text("LB", first - 100.0, 100.0, 90.0, 66.7, SEMI, 33.3, CREAM, Align::Centre);
+    c.text("RB", first + step * (TABS.len() - 1) as f32 + 250.0, 100.0, 90.0, 66.7, SEMI, 33.3, CREAM, Align::Centre);
     for (i, name) in TABS.iter().enumerate() {
         let x = first + step * i as f32;
         let colour = if on == Some(i) { CREAM } else { MUTED };
@@ -441,7 +451,7 @@ fn header(c: &mut Canvas, p: &Page) {
             c.fill(x + 18.6, 176.0, 202.7, 5.3, 2.7, ACCENT);
         }
     }
-    c.text(&p.money, 1880.0, 98.7, 298.7, 72.0, SEMI, 34.7, CREAM, Align::Right);
+    c.text(&p.money, 2133.3, 98.7, 298.7, 72.0, SEMI, 34.7, CREAM, Align::Right);
 }
 
 /// The footer: Back, a note, and the page's actions as rc25's key hints.
@@ -458,6 +468,10 @@ fn footer(c: &mut Canvas, p: &Page) {
         .filter(|a| !a.label.is_empty() && !matches!(a.label.as_str(), "Close" | "Back"))
         .map(|a| if a.key.is_empty() { a.label.clone() } else { format!("{}   {}", key_word(&a.key), a.label) })
         .collect();
+    let mut hints = hints;
+    if !is_grid(p) && !p.tabs.is_empty() {
+        hints.insert(0, "LT / RT   Section".into());
+    }
     let hints = hints.join("      ");
     if is_grid(p) {
         let count = match &p.body {
@@ -514,11 +528,11 @@ fn button(c: &mut Canvas, label: &str, x: f32, y: f32, w: f32, h: f32, size: f32
 }
 
 /// rc25's listing page: three cards a page, the chosen one outlined.
-fn grid(c: &mut Canvas, p: &Page, rows: &[Row], chosen: Option<usize>, pictures: &mut Pictures) {
+fn grid(c: &mut Canvas, p: &Page, rows: &[Row], chosen: Option<usize>, pictures: &mut Pictures, order: bool) {
     let tab = p.tab.and_then(|t| p.tabs.get(t)).cloned().unwrap_or_else(|| p.title.clone());
     heading(c, if p.title == "Nearby" { "Nearby" } else if tab == "For sale" { "For sale" } else if tab == "Owned" { "My homes" } else { &tab });
     if let Some(sort) = p.actions.iter().find(|a| a.label.starts_with("Sort")) {
-        button(c, &sort.label, 2018.7, 298.7, 413.3, 72.0, 29.3, false);
+        button(c, &sort.label, 2018.7, 298.7, 413.3, 72.0, 29.3, order);
     }
     if rows.is_empty() {
         c.lines(&[(1221.3, 613.3), (1280.0, 565.3), (1338.7, 613.3)], 9.8, GREEN);
@@ -743,6 +757,9 @@ mod tests {
         unsafe { GdiplusStartup(&mut token, &input, std::ptr::null_mut()) };
         let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "bin")).collect();
         names.sort();
+        if let std::result::Result::Ok(logo) = std::env::var("HS040_LOGO") {
+            logo_at(logo.into());
+        }
         let mut pictures = Pictures::default();
         let (w, h) = (2560usize, 1440usize);
         let mut pixels = vec![0u32; w * h];
@@ -758,7 +775,7 @@ mod tests {
             if p.title.is_empty() {
                 continue;
             }
-            assert!(draw(&p, &mut pixels, w, h, &mut pictures));
+            assert!(draw(&p, &mut pixels, w, h, &mut pictures, false));
             let out = dir.join(format!("classic-{}.png", bin.file_stem().unwrap().to_string_lossy().trim_start_matches("state-")));
             save(&mut pixels, w, h, &out);
         }

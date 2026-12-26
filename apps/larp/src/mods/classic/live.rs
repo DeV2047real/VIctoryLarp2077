@@ -1,0 +1,170 @@
+//! The classic page in the game: what the painter hook (`hs040`) and the pad (`mods::xinput`) share.
+//! The page 0.4.0 last drew, its picture with rc25's look, and 0.4.0's window, found as the
+//! painter's thread's visible window the size of its canvas; while that window is up, the pad is
+//! rc25's (`pad`). A change of ours alone (the order button's focus) is drawn and shown in the window
+//! at once, as 0.4.0 has nothing new to draw.
+
+use super::pad::{Pad, State};
+use super::paint::{draw, Pictures};
+use super::Page;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::time::Instant;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT, SIZE};
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+#[derive(Default)]
+struct Shown {
+    pictures: Pictures,
+    page: Option<Page>,
+    order: bool,
+    picture: Vec<u32>,
+    size: (usize, usize),
+    pad: Pad,
+}
+
+// SAFETY: GDI+ images kept by address, used only under the lock.
+unsafe impl Send for Shown {}
+
+static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
+/// The thread 0.4.0 draws its menu on.
+static PAINTER_THREAD: AtomicU32 = AtomicU32::new(0);
+
+fn shown<R>(f: impl FnOnce(&mut Shown) -> R) -> R {
+    let mut g = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(Shown::default))
+}
+
+/// `page` drawn with rc25's look over the canvas 0.4.0 just drew (`len` pixels at `pixels`,
+/// `width` x `height`). `None`: 0.4.0 is between pages; the last stands in.
+///
+/// # Safety
+/// `pixels` is 0.4.0's canvas, `len` writable pixels, on the thread that drew it.
+pub unsafe fn over_canvas(page: Option<Page>, pixels: *mut u32, len: usize, width: usize, height: usize) {
+    // SAFETY: a plain call.
+    PAINTER_THREAD.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, Ordering::Relaxed);
+    shown(|s| {
+        let page = page.or_else(|| s.page.clone());
+        let Some(page) = page else { return };
+        let order = s.pad.order_focused();
+        if s.page.as_ref() != Some(&page) || s.order != order || s.size != (width, height) || s.picture.len() != len {
+            s.picture.resize(len, 0);
+            if !draw(&page, &mut s.picture, width, height, &mut s.pictures, order) {
+                return;
+            }
+            s.size = (width, height);
+            s.page = Some(page);
+            s.order = order;
+        }
+        // SAFETY: the caller's canvas, `len` pixels.
+        unsafe { std::ptr::copy_nonoverlapping(s.picture.as_ptr(), pixels, len) };
+    });
+}
+
+/// 0.4.0's menu window, if it is up: the painter's thread's visible window as wide as half the screen or more.
+fn menu_window() -> Option<HWND> {
+    let thread = PAINTER_THREAD.load(Ordering::Relaxed);
+    if thread == 0 {
+        return None;
+    }
+    unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> i32 {
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: a window the system enumerates; `found` is ours.
+        unsafe {
+            if IsWindowVisible(hwnd) != 0 && GetWindowRect(hwnd, &mut r) != 0 && r.right - r.left >= GetSystemMetrics(SM_CXSCREEN) / 2 {
+                *(found as *mut HWND) = hwnd;
+                return 0;
+            }
+        }
+        1
+    }
+    let mut found: HWND = std::ptr::null_mut();
+    // SAFETY: `found` outlives the enumeration.
+    unsafe { EnumThreadWindows(thread, Some(each), &mut found as *mut HWND as LPARAM) };
+    (!found.is_null()).then_some(found)
+}
+
+/// The XInput state at `out` (16 bytes, as XInput filled it for 0.4.0), made rc25's pad's while
+/// 0.4.0's menu is up. False: it is not up and the state was left alone.
+///
+/// # Safety
+/// `out` is an `XINPUT_STATE` just filled.
+pub unsafe fn pad(out: *mut u8) -> bool {
+    let window = menu_window();
+    // SAFETY: the caller's XINPUT_STATE.
+    let real = unsafe {
+        State {
+            buttons: out.add(4).cast::<u16>().read_unaligned(),
+            lt: out.add(6).read(),
+            rt: out.add(7).read(),
+            lx: out.add(8).cast::<i16>().read_unaligned(),
+            ly: out.add(10).cast::<i16>().read_unaligned(),
+        }
+    };
+    let (state, refocused) = shown(|s| {
+        let page = window.and(s.page.clone());
+        let before = s.pad.order_focused();
+        let state = s.pad.state(real, page.as_ref(), Instant::now());
+        (state, before != s.pad.order_focused())
+    });
+    if window.is_none() {
+        return false;
+    }
+    // SAFETY: the caller's XINPUT_STATE.
+    unsafe {
+        out.add(4).cast::<u16>().write_unaligned(state.buttons);
+        out.add(6).write(state.lt);
+        out.add(7).write(state.rt);
+        out.add(8).cast::<i16>().write_unaligned(state.lx);
+        out.add(10).cast::<i16>().write_unaligned(state.ly);
+        out.add(12).cast::<i16>().write_unaligned(0);
+        out.add(14).cast::<i16>().write_unaligned(0);
+    }
+    if refocused && let Some(w) = window {
+        redraw(w);
+    }
+    true
+}
+
+/// The page drawn again with our focus and put in 0.4.0's window as it stands.
+fn redraw(window: HWND) {
+    shown(|s| {
+        let (w, h) = s.size;
+        let Some(page) = s.page.clone() else { return };
+        if w == 0 || h == 0 {
+            return;
+        }
+        let order = s.pad.order_focused();
+        s.picture.resize(w * h, 0);
+        if !draw(&page, &mut s.picture, w, h, &mut s.pictures, order) {
+            return;
+        }
+        s.order = order;
+        // SAFETY: GDI objects made and freed here; a top-down 32-bit DIB of the picture's size.
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            let dc = CreateCompatibleDC(screen);
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = w as i32;
+            info.bmiHeader.biHeight = -(h as i32);
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            let mut bits = std::ptr::null_mut();
+            let dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            if !dib.is_null() && !bits.is_null() {
+                std::ptr::copy_nonoverlapping(s.picture.as_ptr(), bits.cast::<u32>(), w * h);
+                let old = SelectObject(dc, dib as HGDIOBJ);
+                let size = SIZE { cx: w as i32, cy: h as i32 };
+                let from = POINT { x: 0, y: 0 };
+                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                UpdateLayeredWindow(window, screen, std::ptr::null(), &size, dc, &from, 0, &blend, ULW_ALPHA);
+                SelectObject(dc, old);
+                DeleteObject(dib as HGDIOBJ);
+            }
+            DeleteDC(dc);
+            ReleaseDC(std::ptr::null_mut(), screen);
+        }
+    });
+}

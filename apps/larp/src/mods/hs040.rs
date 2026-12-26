@@ -70,8 +70,9 @@ pub fn snapshot(at: usize, len: usize, read: &dyn Fn(usize, usize) -> Option<Vec
     let mut out: Vec<(usize, Vec<u8>)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut total = 0usize;
-    let mut todo = vec![(at, len, depth)];
-    while let Some((at, len, depth)) = todo.pop() {
+    // Nearest first, so that a full snapshot keeps the state's own texts.
+    let mut todo = std::collections::VecDeque::from([(at, len, depth)]);
+    while let Some((at, len, depth)) = todo.pop_front() {
         if !seen.insert(at) || total >= SNAP_MOST {
             continue;
         }
@@ -100,7 +101,7 @@ pub fn snapshot(at: usize, len: usize, read: &dyn Fn(usize, usize) -> Option<Vec
                         _ => 0,
                     };
                     let want = if n > 0 { (n * 0x100).clamp(0x40, 0x8000) } else { 0x100 };
-                    todo.push((v, want, depth - 1));
+                    todo.push_back((v, want, depth - 1));
                 }
                 i += 8;
             }
@@ -171,6 +172,9 @@ mod hooks {
     /// `base` is the loaded Homestead's base, before its threads draw.
     pub unsafe fn install(base: usize, mods: Option<&std::path::Path>) {
         let classic = !mods.is_some_and(|m| m.join("larp-homestead-040-look").exists());
+        if let Some(m) = mods {
+            crate::mods::classic::paint::logo_at(m.join("larp-homestead-logo.png"));
+        }
         CLASSIC.store(classic, Ordering::Relaxed);
         if !classic && !super::super::record::on() {
             return;
@@ -235,12 +239,6 @@ mod hooks {
         r
     }
 
-    thread_local! {
-        /// Pictures loaded, the last good page and the picture drawn of it (with its size).
-        static DRAWN: std::cell::RefCell<(crate::mods::classic::paint::Pictures, Option<crate::mods::classic::Page>, Vec<u32>, usize, usize)> =
-            std::cell::RefCell::new(Default::default());
-    }
-
     /// The canvas at `canvas` drawn over with rc25's look of the page at `state`.
     fn classic(canvas: usize, state: usize) {
         let q = |at: usize| read(at, 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()) as usize);
@@ -251,23 +249,10 @@ mod hooks {
         }
         let height = len / width;
         let page = crate::mods::classic::page(&read, state);
-        DRAWN.with(|d| {
-            let mut d = d.borrow_mut();
-            let (pictures, last, picture, w, h) = &mut *d;
-            let page = if page.title.is_empty() && page.chosen.is_empty() { last.clone() } else { Some(page) };
-            let Some(page) = page else { return };
-            if last.as_ref() != Some(&page) || *w != width || *h != height || picture.len() != len {
-                picture.resize(len, 0);
-                if !crate::mods::classic::paint::draw(&page, picture, width, height, pictures) {
-                    return;
-                }
-                (*w, *h) = (width, height);
-                *last = Some(page);
-            }
-            // SAFETY: the canvas's own pixels, `len` of them, checked readable above; 0.4.0's window
-            // thread, which drew them and shows them next.
-            unsafe { std::ptr::copy_nonoverlapping(picture.as_ptr(), ptr as *mut u32, len) };
-        });
+        let page = (!(page.title.is_empty() && page.chosen.is_empty())).then_some(page);
+        // SAFETY: the canvas's own pixels, `len` of them, checked readable above; 0.4.0's window
+        // thread, which drew them and shows them next.
+        unsafe { crate::mods::classic::live::over_canvas(page, ptr as *mut u32, len, width, height) };
     }
 }
 
