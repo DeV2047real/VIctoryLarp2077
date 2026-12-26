@@ -215,16 +215,30 @@ mod hooks {
     /// length in 8-byte words): its result is -1 when it answered.
     const INVOKE: usize = 0x30_9540;
     const INVOKE_PROLOGUE: [u8; 6] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55];
-    /// The native 0.4.0 asks whether the game is paused (with two others, its "cutscene, load or
-    /// pause" check, `FUN_1801c09f0`).
-    const PAUSED: u64 = 0x720E_1FEE_B8C2_F549;
+    /// The natives of 0.4.0's "cutscene, load or pause" check (`FUN_1801c09f0`): while the pause
+    /// menu's row opens its menu, each answers no.
+    const NOT_NOW: [u64; 3] = [0x5729_0336_25ED_A6F2, 0x91C7_DC42_8878_E14F, 0x720E_1FEE_B8C2_F549];
+    /// The game-state natives its menu's opening asks (`FUN_1801c09f0`, `FUN_1801bfae0`,
+    /// `FUN_1801c04a0`): each answer is logged when it changes.
+    const WATCHED: [u64; 8] = [
+        0x5729_0336_25ED_A6F2,
+        0x91C7_DC42_8878_E14F,
+        0x720E_1FEE_B8C2_F549,
+        0xFDF9_2E7C_584E_ED5A,
+        0xAD68_86E2_12DF_34E0,
+        0x6F9A_64F3_8E2B_40A7,
+        0x0430_B50D_C806_5BD9,
+        0x9355_1A73_4004_CA67,
+    ];
+    /// The last answer logged for each of `WATCHED` (u64::MAX: none yet).
+    static ANSWERS: [AtomicUsize; 8] = [const { AtomicUsize::new(usize::MAX) }; 8];
     static INVOKE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
     type Invoke = unsafe extern "system" fn(*mut i64, u64, usize, usize, *mut u8, usize) -> *mut i64;
 
     /// 0.4.0's natives: while the pause menu's row has its menu open (`classic::live::from_pause`),
     /// the game is not paused to it, so it opens the menu and keeps it.
     unsafe extern "system" fn invoke(result: *mut i64, hash: u64, args: usize, count: usize, out: *mut u8, words: usize) -> *mut i64 {
-        if hash == PAUSED && !result.is_null() && !out.is_null() && (1..=32).contains(&words) && crate::mods::classic::live::from_pause() {
+        if NOT_NOW.contains(&hash) && !result.is_null() && !out.is_null() && (1..=32).contains(&words) && crate::mods::classic::live::from_pause() {
             // SAFETY: the caller's answer, `words` words, and its result.
             unsafe {
                 out.write_bytes(0, words * 8);
@@ -234,7 +248,20 @@ mod hooks {
         }
         // SAFETY: the invoker as it was, with its own arguments.
         let original: Invoke = unsafe { std::mem::transmute(INVOKE_ORIGINAL.load(Ordering::Relaxed)) };
-        unsafe { original(result, hash, args, count, out, words) }
+        let r = unsafe { original(result, hash, args, count, out, words) };
+        if let Some(i) = WATCHED.iter().position(|&h| h == hash)
+            && !result.is_null()
+            && !out.is_null()
+            && words >= 1
+        {
+            // SAFETY: the caller's result and answer, just written.
+            let (ok, answer) = unsafe { (result.read() == -1, (out as *const u64).read_unaligned() as usize) };
+            let answer = if ok { answer } else { usize::MAX - 1 };
+            if ANSWERS[i].swap(answer, Ordering::Relaxed) != answer {
+                tracing::info!(native = %format!("{hash:016X}"), answer, from_pause = crate::mods::classic::live::from_pause(), "homestead 0.4.0: a game state its menu's opening asks changed");
+            }
+        }
+        r
     }
 
     /// Where 0.4.0 keeps the address of the game's pads (`FUN_1803900e0` reads pad `n`'s 0x20 bytes
