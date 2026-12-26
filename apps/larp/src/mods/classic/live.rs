@@ -30,6 +30,32 @@ struct Shown {
 unsafe impl Send for Shown {}
 
 static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
+/// When the pause menu's Homestead row asked for 0.4.0's menu (`open`).
+static OPENING: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long 0.4.0 is shown both sticks pressed for its menu: its wheel, let go of unpointed, opens it.
+const OPEN_HOLD: std::time::Duration = std::time::Duration::from_millis(250);
+/// The sticks' buttons in XInput.
+const STICKS: u16 = 0x0040 | 0x0080;
+
+/// 0.4.0's menu asked for (the pause menu's Homestead row): it sees both sticks pressed a moment,
+/// as when they are held and let go. Whether it was asked (always).
+pub fn open() -> bool {
+    *OPENING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    true
+}
+
+/// Whether 0.4.0 is being shown both sticks for `open`.
+fn opening() -> bool {
+    let mut g = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+    match *g {
+        Some(at) if at.elapsed() < OPEN_HOLD => true,
+        Some(_) => {
+            *g = None;
+            false
+        }
+        None => false,
+    }
+}
 /// The thread 0.4.0 draws its menu on.
 static PAINTER_THREAD: AtomicU32 = AtomicU32::new(0);
 
@@ -122,7 +148,19 @@ pub unsafe fn pad(out: *mut u8) -> bool {
         (state, before != s.pad.order_focused())
     });
     if window.is_none() {
-        return false;
+        // The menu closed: both sticks only from the pause menu's row, so the game keeps L3+R3 (Focus).
+        let mut b = real.buttons;
+        if opening() {
+            b |= STICKS;
+        } else if b & STICKS == STICKS {
+            b &= !STICKS;
+        }
+        if b == real.buttons {
+            return false;
+        }
+        // SAFETY: the caller's XINPUT_STATE.
+        unsafe { out.add(4).cast::<u16>().write_unaligned(b) };
+        return true;
     }
     // SAFETY: the caller's XINPUT_STATE.
     unsafe {
