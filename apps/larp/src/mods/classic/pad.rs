@@ -26,10 +26,10 @@ const DPAD: u16 = UP | DOWN | LEFT | RIGHT;
 
 /// How long a press made for the page is held, and the gap after it: 0.4.0's menu reads the pad
 /// once a frame of its own and takes a press only as the one new button of a read.
-const PRESS: Duration = Duration::from_millis(70);
-const GAP: Duration = Duration::from_millis(50);
+const PRESS: Duration = Duration::from_millis(30);
+const GAP: Duration = Duration::from_millis(15);
 /// How long a step waits for the page to change before the next is tried.
-const SETTLE: Duration = Duration::from_millis(600);
+const SETTLE: Duration = Duration::from_millis(300);
 /// The most presses one L1 or R1 makes.
 const MOST_STEPS: u32 = 8;
 /// A stick pushed this far is a D-pad press.
@@ -336,9 +336,9 @@ mod tests {
         assert_eq!(out.lt, 255);
         // Properties came up on For sale: RB on to Garages, only after the gap.
         let for_sale = properties(1);
-        let out = pad.state(press(0), Some(&for_sale), t + Duration::from_millis(80));
+        let out = pad.state(press(0), Some(&for_sale), t + Duration::from_millis(20));
         assert_eq!(out.buttons & RB, 0);
-        let out = pad.state(press(0), Some(&for_sale), t + Duration::from_millis(130));
+        let out = pad.state(press(0), Some(&for_sale), t + Duration::from_millis(50));
         assert_eq!(out.buttons & (LB | RB), RB);
         let out = pad.state(press(0), Some(&properties(2)), t + Duration::from_millis(600));
         assert_eq!(out.buttons & (LB | RB), 0);
@@ -399,10 +399,10 @@ mod tests {
         // Down from Parking: to Decorate, three of 0.4.0's downs, each once the page has moved.
         let ms = |m| t + Duration::from_millis(m);
         assert_eq!(pad.state(press(DOWN), Some(&home(1)), ms(20)).buttons & DPAD, DOWN);
-        assert_eq!(pad.state(press(0), Some(&home(1)), ms(60)).buttons & DPAD, DOWN);
-        assert_eq!(pad.state(press(0), Some(&home(2)), ms(100)).buttons & DPAD, 0);
-        assert_eq!(pad.state(press(0), Some(&home(2)), ms(150)).buttons & DPAD, DOWN);
-        assert_eq!(pad.state(press(0), Some(&home(3)), ms(300)).buttons & DPAD, 0);
+        assert_eq!(pad.state(press(0), Some(&home(1)), ms(40)).buttons & DPAD, DOWN);
+        assert_eq!(pad.state(press(0), Some(&home(2)), ms(55)).buttons & DPAD, 0);
+        assert_eq!(pad.state(press(0), Some(&home(2)), ms(70)).buttons & DPAD, DOWN);
+        assert_eq!(pad.state(press(0), Some(&home(3)), ms(150)).buttons & DPAD, 0);
         assert!(pad.aim.is_none());
         // Up from Decorate: Set as waypoint, the nearest across.
         pad.state(press(UP), Some(&home(3)), ms(400));

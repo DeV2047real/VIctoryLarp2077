@@ -363,6 +363,15 @@ pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures:
 }
 
 fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures, order: bool) {
+    // A choice of a home's page (Parking) shows its own card in 0.4.0: the home's stays in rc25's.
+    let stood;
+    let p = match home_card(p) {
+        Some(card) => {
+            stood = Page { card: Some(card), ..p.clone() };
+            &stood
+        }
+        None => p,
+    };
     let picture = p.card.as_ref().map(|k| k.picture.clone()).filter(|s| !s.is_empty()).or_else(|| match &p.body {
         Body::List { rows, chosen: Some(i), .. } => rows.get(*i).map(|r| r.picture.clone()).filter(|s| !s.is_empty()),
         _ => None,
@@ -399,6 +408,23 @@ fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures, order: bool) {
     footer(c, p);
 }
 
+
+/// The last home's page drawn: its title, its choices' labels and its card.
+static LAST_HOME: std::sync::Mutex<Option<(String, Vec<String>, super::Card)>> = std::sync::Mutex::new(None);
+
+/// The home's card for `p` where `p` is that home's page with another card (a choice's): the same
+/// title and choices as the home's page drawn last. Kept from `p` where `p` is a home's page.
+fn home_card(p: &Page) -> Option<super::Card> {
+    let Body::List { rows, .. } = &p.body else { return None };
+    let labels: Vec<String> = rows.iter().map(|r| r.label.clone()).collect();
+    let std::result::Result::Ok(mut last) = LAST_HOME.lock() else { return None };
+    if is_home(p) {
+        *last = Some((p.title.clone(), labels, p.card.clone()?));
+        return None;
+    }
+    let (title, was, card) = last.as_ref()?;
+    (!p.title.is_empty() && *title == p.title && *was == labels).then(|| card.clone())
+}
 
 /// A home's own page: its name for a title and its card.
 fn is_home(p: &Page) -> bool {
@@ -764,6 +790,21 @@ fn value(c: &mut Canvas, v: &str, y: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parking_chosen_keeps_the_home_page() {
+        let row = |l: &str| Row { label: l.into(), ..Row::default() };
+        let rows = vec![row("Quick warp"), row("Set as waypoint"), row("Parking"), row("Pets")];
+        let card = |name: &str, picture: &str| Some(super::super::Card { name: name.into(), picture: picture.into(), ..Default::default() });
+        let page = |k, chosen| Page { title: "Test Cottage".into(), card: k, body: Body::List { notes: vec![], rows: rows.clone(), chosen: Some(chosen) }, ..Page::default() };
+        let home = page(card("Test Cottage", "cottage.jpg"), 1);
+        assert!(home_card(&home).is_none());
+        let parking = page(card("Parking", ""), 2);
+        assert_eq!(home_card(&parking).map(|k| k.name), Some("Test Cottage".into()));
+        // Another page of the same name, with other choices, is not the home's.
+        let other = Page { body: Body::List { notes: vec![], rows: vec![row("Space 1")], chosen: Some(0) }, ..parking };
+        assert!(home_card(&other).is_none());
+    }
 
     /// The pages of a recorded run drawn to PNGs beside it: `HS040_SNAPS=<run folder>`, written to
     /// `classic-NNNN.png` (every `HS040_EVERY`th state, default 10).
