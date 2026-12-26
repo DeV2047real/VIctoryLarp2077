@@ -169,6 +169,10 @@ pub unsafe fn pad(out: *mut u8) -> bool {
         // The menu closed: both sticks only from the pause menu's row, so the game keeps L3+R3 (Focus).
         let mut b = real.buttons;
         if opening() {
+            static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
+                tracing::info!("homestead 0.4.0: shown both sticks for the pause menu's row");
+            }
             b |= STICKS;
         } else if b & STICKS == STICKS {
             b &= !STICKS;
