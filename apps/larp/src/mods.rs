@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod classic;
 mod hs040;
 mod prompts;
 mod record;
@@ -129,7 +130,7 @@ fn load_mod(path: &Path) -> Result<(), u32> {
         }
         if path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("homestead")) {
             // SAFETY: Homestead just loaded; it draws only once its menu opens.
-            unsafe { hs040::install(module as usize) };
+            unsafe { hs040::install(module as usize, path.parent()) };
         }
     }
     result.map(|_| ())

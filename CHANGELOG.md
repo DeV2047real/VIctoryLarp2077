@@ -6,6 +6,10 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Homestead 0.4.0 with rc25's look.** With Homestead 0.4.0 installed, its menu is drawn the way rc25 drew its page:
+  the HOMESTEAD header with Listings, My homes, Garages, Vehicles and Settings, the listing cards, a home's page over
+  its picture, the settings sections and rows with their pills, arrows and key boxes, Back and the key hints. 0.4.0
+  still does everything behind it. An empty file `larp-homestead-040-look` in the mods folder keeps 0.4.0's own look.
 * **Homestead's drawing recorded on request.** With an empty file `larp-record-draws` in the mods folder, every
   GDI+ call Homestead makes into its pictures is written to `mods\larp-draws\<run>\NNNN.txt`, with the finished
   picture as `NNNN.png`, each different picture once (at most 600 a run). For rebuilding one version's page in
