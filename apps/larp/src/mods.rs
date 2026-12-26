@@ -475,7 +475,7 @@ mod xinput {
             unsafe {
                 let before = out.cast::<[u8; 16]>().read_unaligned();
                 // Homestead 0.4.0's menu up: rc25's pad over it (`classic::live::pad`).
-                if super::classic::live::pad(out) {
+                if std::panic::catch_unwind(|| super::classic::live::pad(out)).unwrap_or(false) {
                     if out.cast::<[u8; 16]>().read_unaligned() != before {
                         let n = CHANGES.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
                         let p = out.cast::<u32>();
