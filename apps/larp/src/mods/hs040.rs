@@ -194,13 +194,47 @@ mod hooks {
         }
         if classic {
             PADS_AT.store(base + GAME_PADS, Ordering::Relaxed);
-            // The pause menu's Homestead row opens its menu (`classic::live::open`).
-            larp_hle::pausemenu::set_homestead(crate::mods::classic::live::open);
+            // The pause menu's Homestead row opens its menu (`classic::live::open`), which 0.4.0
+            // does only where it takes the game as not paused (`invoke`).
+            let at = base + INVOKE;
+            if read(at, INVOKE_PROLOGUE.len()).as_deref() == Some(&INVOKE_PROLOGUE[..]) {
+                // SAFETY: the 0.4.0 native invoker's first instructions, six bytes of pushes, which no branch targets.
+                match unsafe { larp_loader::detour(at, &INVOKE_PROLOGUE, &[], invoke as *const () as usize, &INVOKE_ORIGINAL) } {
+                    Ok(()) => larp_hle::pausemenu::set_homestead(crate::mods::classic::live::open),
+                    Err(e) => tracing::warn!(%e, "homestead 0.4.0: its native invoker could not be hooked; no pause menu row"),
+                }
+            }
             // SAFETY: the loaded Homestead's own import table.
             if unsafe { import(base, b"kernel32.dll", b"ReadProcessMemory", read_memory as *const () as usize, &REAL_READ) } {
                 tracing::info!("homestead 0.4.0: its read of the game's pad is ours (none while its menu is up)");
             }
         }
+    }
+
+    /// 0.4.0's native invoker (`FUN_180309540`: result, hash, arguments, their count, answer, its
+    /// length in 8-byte words): its result is -1 when it answered.
+    const INVOKE: usize = 0x30_9540;
+    const INVOKE_PROLOGUE: [u8; 6] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55];
+    /// The native 0.4.0 asks whether the game is paused (with two others, its "cutscene, load or
+    /// pause" check, `FUN_1801c09f0`).
+    const PAUSED: u64 = 0x720E_1FEE_B8C2_F549;
+    static INVOKE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+    type Invoke = unsafe extern "system" fn(*mut i64, u64, usize, usize, *mut u8, usize) -> *mut i64;
+
+    /// 0.4.0's natives: while the pause menu's row has its menu open (`classic::live::from_pause`),
+    /// the game is not paused to it, so it opens the menu and keeps it.
+    unsafe extern "system" fn invoke(result: *mut i64, hash: u64, args: usize, count: usize, out: *mut u8, words: usize) -> *mut i64 {
+        if hash == PAUSED && !result.is_null() && !out.is_null() && (1..=32).contains(&words) && crate::mods::classic::live::from_pause() {
+            // SAFETY: the caller's answer, `words` words, and its result.
+            unsafe {
+                out.write_bytes(0, words * 8);
+                result.write(-1);
+            }
+            return result;
+        }
+        // SAFETY: the invoker as it was, with its own arguments.
+        let original: Invoke = unsafe { std::mem::transmute(INVOKE_ORIGINAL.load(Ordering::Relaxed)) };
+        unsafe { original(result, hash, args, count, out, words) }
     }
 
     /// Where 0.4.0 keeps the address of the game's pads (`FUN_1803900e0` reads pad `n`'s 0x20 bytes

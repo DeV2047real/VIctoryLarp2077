@@ -40,8 +40,26 @@ const STICKS: u16 = 0x0040 | 0x0080;
 /// 0.4.0's menu asked for (the pause menu's Homestead row): it sees both sticks pressed a moment,
 /// as when they are held and let go. Whether it was asked (always).
 pub fn open() -> bool {
-    *OPENING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    let now = Instant::now();
+    *OPENING.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+    *FROM_PAUSE.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, false));
     true
+}
+
+/// The pause menu's row asked for 0.4.0's menu (when), and whether it has come up since.
+static FROM_PAUSE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+/// How long the row's request waits for the menu to come up.
+const FROM_PAUSE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether 0.4.0 is to take the game as not paused: from the row's press until the menu it opened
+/// is closed again (or has not come up in time). 0.4.0 opens nothing while the game is paused.
+pub fn from_pause() -> bool {
+    let mut g = FROM_PAUSE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((at, seen)) = *g else { return false };
+    let up = menu_up();
+    let on = up || (!seen && at.elapsed() < FROM_PAUSE_WAIT);
+    *g = on.then_some((at, seen || up));
+    on
 }
 
 /// Whether 0.4.0 is being shown both sticks for `open`.
