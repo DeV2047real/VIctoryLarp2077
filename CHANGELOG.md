@@ -10,6 +10,11 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   the HOMESTEAD header with Listings, My homes, Garages, Vehicles and Settings, the listing cards, a home's page over
   its picture, the settings sections and rows with their pills, arrows and key boxes, Back and the key hints. 0.4.0
   still does everything behind it. An empty file `larp-homestead-040-look` in the mods folder keeps 0.4.0's own look.
+* **rc25's pad over Homestead 0.4.0.** The header shows Homestead's logo (`larp-homestead-logo.png` in the mods
+  folder) between the L1 and R1 icons. L1 and R1 go left and right along all five tabs, round from Settings to
+  Listings. On the listing cards the D-pad goes along the row in order, up moves to the sort button (A sorts) and down
+  comes back. L2 and R2 change the section in Settings. The quick wheel is 0.4.0's own: hold both sticks and push the
+  left one toward a choice.
 * **Homestead's drawing recorded on request.** With an empty file `larp-record-draws` in the mods folder, every
   GDI+ call Homestead makes into its pictures is written to `mods\larp-draws\<run>\NNNN.txt`, with the finished
   picture as `NNNN.png`, each different picture once (at most 600 a run). For rebuilding one version's page in

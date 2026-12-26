@@ -473,6 +473,16 @@ mod xinput {
         if code == 0 && user == 0 && !out.is_null() {
             // SAFETY: the caller's XINPUT_STATE, 16 bytes, just filled.
             unsafe {
+                let before = out.cast::<[u8; 16]>().read_unaligned();
+                // Homestead 0.4.0's menu up: rc25's pad over it (`classic::live::pad`).
+                if super::classic::live::pad(out) {
+                    if out.cast::<[u8; 16]>().read_unaligned() != before {
+                        let n = CHANGES.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+                        let p = out.cast::<u32>();
+                        p.write_unaligned(p.read_unaligned() ^ (n << 20));
+                    }
+                    return code;
+                }
                 let w = out.add(4).cast::<u16>();
                 let was = w.read_unaligned();
                 let b = larp_hle::modules::gameinput::homestead::page_buttons(was);
