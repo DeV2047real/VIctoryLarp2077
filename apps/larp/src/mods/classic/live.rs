@@ -17,7 +17,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 #[derive(Default)]
 struct Shown {
     pictures: Pictures,
+    /// The page 0.4.0 shows, and the one drawn (they differ on the way to a tab, `over_canvas`).
     page: Option<Page>,
+    drawn: Option<Page>,
     order: bool,
     picture: Vec<u32>,
     size: (usize, usize),
@@ -47,19 +49,29 @@ pub unsafe fn over_canvas(page: Option<Page>, pixels: *mut u32, len: usize, widt
     shown(|s| {
         let page = page.or_else(|| s.page.clone());
         let Some(page) = page else { return };
+        s.page = Some(page.clone());
+        // On the way to the tab L1 or R1 chose, the pages 0.4.0 passes are not shown: the last stands.
+        let passing = s.pad.heading().is_some_and(|to| super::top_tab(&page) != Some(to));
         let order = s.pad.order_focused();
-        if s.page.as_ref() != Some(&page) || s.order != order || s.size != (width, height) || s.picture.len() != len {
+        let stale = s.drawn.as_ref() != Some(&page) || s.order != order;
+        let fits = s.size == (width, height) && s.picture.len() == len;
+        if !fits || (stale && !(passing && s.drawn.is_some())) {
             s.picture.resize(len, 0);
             if !draw(&page, &mut s.picture, width, height, &mut s.pictures, order) {
                 return;
             }
             s.size = (width, height);
-            s.page = Some(page);
+            s.drawn = Some(page);
             s.order = order;
         }
         // SAFETY: the caller's canvas, `len` pixels.
         unsafe { std::ptr::copy_nonoverlapping(s.picture.as_ptr(), pixels, len) };
     });
+}
+
+/// Whether 0.4.0's menu is up.
+pub fn menu_up() -> bool {
+    menu_window().is_some()
 }
 
 /// 0.4.0's menu window, if it is up: the painter's thread's visible window as wide as half the screen or more.
@@ -131,7 +143,7 @@ pub unsafe fn pad(out: *mut u8) -> bool {
 fn redraw(window: HWND) {
     shown(|s| {
         let (w, h) = s.size;
-        let Some(page) = s.page.clone() else { return };
+        let Some(page) = s.drawn.clone().or_else(|| s.page.clone()) else { return };
         if w == 0 || h == 0 {
             return;
         }

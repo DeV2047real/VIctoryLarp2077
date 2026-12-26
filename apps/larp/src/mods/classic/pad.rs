@@ -84,6 +84,11 @@ impl Pad {
         self.order
     }
 
+    /// The tab L1 or R1 is taking the page to, while it is on the way.
+    pub fn heading(&self) -> Option<usize> {
+        self.target.map(|t| t.0)
+    }
+
     /// What 0.4.0 reads for `real`, with `page` the page it shows (`None`: its menu is not up).
     pub fn state(&mut self, real: State, page: Option<&Page>, now: Instant) -> State {
         // The quick wheel is pointed at with the stick: 0.4.0's own.

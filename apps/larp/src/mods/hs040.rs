@@ -192,6 +192,111 @@ mod hooks {
             Ok(()) => tracing::info!(classic, recorded = super::super::record::on(), "homestead 0.4.0: its painter hooked (rc25's look where classic)"),
             Err(e) => tracing::warn!(%e, "homestead 0.4.0: its painter could not be hooked"),
         }
+        if classic {
+            PADS_AT.store(base + GAME_PADS, Ordering::Relaxed);
+            // SAFETY: the loaded Homestead's own import table.
+            if unsafe { import(base, b"kernel32.dll", b"ReadProcessMemory", read_memory as *const () as usize, &REAL_READ) } {
+                tracing::info!("homestead 0.4.0: its read of the game's pad is ours (none while its menu is up)");
+            }
+        }
+    }
+
+    /// Where 0.4.0 keeps the address of the game's pads (`FUN_1803900e0` reads pad `n`'s 0x20 bytes
+    /// at that address + n * 0x4B0 + 0x30, beside XInput, and ORs them in).
+    const GAME_PADS: usize = 0x22B_7498;
+    static PADS_AT: AtomicUsize = AtomicUsize::new(0);
+    static REAL_READ: AtomicUsize = AtomicUsize::new(0);
+    type ReadMemory = unsafe extern "system" fn(usize, usize, usize, usize, *mut usize) -> i32;
+
+    /// 0.4.0's `ReadProcessMemory`: its read of the game's pads fails while its menu is up, so the
+    /// menu has only XInput, which is rc25's pad then (`classic::pad`); the game's own pad would
+    /// give it the D-pad and LB/RB as they are.
+    unsafe extern "system" fn read_memory(process: usize, at: usize, out: usize, len: usize, done: *mut usize) -> i32 {
+        if len == 0x20 && game_pad(at) && crate::mods::classic::live::menu_up() {
+            if !done.is_null() {
+                // SAFETY: the caller's count.
+                unsafe { done.write(0) };
+            }
+            return 0;
+        }
+        // SAFETY: kernel32's, with the caller's arguments.
+        let real: ReadMemory = unsafe { std::mem::transmute(REAL_READ.load(Ordering::Relaxed)) };
+        unsafe { real(process, at, out, len, done) }
+    }
+
+    /// Whether `at` is one of the game's pads as 0.4.0 reads them.
+    fn game_pad(at: usize) -> bool {
+        let pads = PADS_AT.load(Ordering::Relaxed);
+        if pads == 0 {
+            return false;
+        }
+        // SAFETY: a static of the loaded 0.4.0, eight bytes.
+        let table = unsafe { (pads as *const usize).read_volatile() };
+        let off = at.wrapping_sub(table).wrapping_sub(0x30);
+        table != 0 && off < 4 * 0x4B0 && off % 0x4B0 == 0
+    }
+
+    /// The import of `symbol` from `dll` by the module at `base` pointed at `ours`, the real one kept
+    /// in `real`. Whether there was one.
+    ///
+    /// # Safety
+    /// `base` is a loaded module's base.
+    unsafe fn import(base: usize, dll: &[u8], symbol: &[u8], ours: usize, real: &AtomicUsize) -> bool {
+        use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
+        let read32 = |at: usize| unsafe { (at as *const u32).read_unaligned() } as usize;
+        let optional = base + read32(base + 0x3C) + 4 + 20;
+        // SAFETY: the module's headers.
+        if unsafe { (optional as *const u16).read_unaligned() } != 0x20B {
+            return false;
+        }
+        let imports = read32(optional + 112 + 8);
+        if imports == 0 {
+            return false;
+        }
+        let mut found = false;
+        let mut desc = base + imports;
+        loop {
+            let (names, name, slots) = (read32(desc), read32(desc + 12), read32(desc + 16));
+            if name == 0 || slots == 0 {
+                break;
+            }
+            // SAFETY: the descriptor's name, a C string in the module.
+            let this = unsafe { std::ffi::CStr::from_ptr((base + name) as *const std::ffi::c_char) };
+            if this.to_bytes().eq_ignore_ascii_case(dll) {
+                let names = if names != 0 { names } else { slots };
+                for i in 0.. {
+                    // SAFETY: the module's import names, ended by zero.
+                    let entry = unsafe { ((base + names + i * 8) as *const u64).read_unaligned() };
+                    if entry == 0 {
+                        break;
+                    }
+                    if entry & 1 << 63 != 0 {
+                        continue;
+                    }
+                    // SAFETY: a hint/name entry of the module.
+                    let s = unsafe { std::ffi::CStr::from_ptr((base + entry as usize + 2) as *const std::ffi::c_char) };
+                    if s.to_bytes() != symbol {
+                        continue;
+                    }
+                    let slot = (base + slots + i * 8) as *mut usize;
+                    let mut old = 0;
+                    // SAFETY: the module's own import slot, made writable for the one write.
+                    unsafe {
+                        if VirtualProtect(slot.cast(), 8, PAGE_READWRITE, &mut old) == 0 {
+                            continue;
+                        }
+                        if slot.read() != ours {
+                            real.store(slot.read(), Ordering::Relaxed);
+                        }
+                        slot.write(ours);
+                        VirtualProtect(slot.cast(), 8, old, &mut old);
+                    }
+                    found = true;
+                }
+            }
+            desc += 20;
+        }
+        found
     }
 
     unsafe extern "system" fn painter(a: usize, b: usize, state: usize, d: usize, e: usize, f: usize) -> usize {
