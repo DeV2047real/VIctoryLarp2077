@@ -76,7 +76,7 @@ pub fn with_icons(text: &[u16], tabs_on_r2: bool) -> Option<(Vec<u16>, Vec<(usiz
 }
 
 #[cfg(windows)]
-pub use hooks::{hook_for, icons_in};
+pub use hooks::{draw_text, hook_for, icons_in};
 
 #[cfg(windows)]
 mod hooks {
@@ -95,6 +95,30 @@ mod hooks {
     /// The icons are in `dir`.
     pub fn icons_in(dir: PathBuf) {
         let _ = DIR.set(dir);
+    }
+
+    /// Text drawn as Homestead's is: the pad's words as icons where they stand for buttons. Before
+    /// Homestead's own text was hooked, plain.
+    ///
+    /// # Safety
+    /// As `GdipDrawString`: live GDI+ objects and `len` units at `s`.
+    pub unsafe fn draw_text(
+        g: *mut GpGraphics,
+        s: *const u16,
+        len: i32,
+        font: *const GpFont,
+        rect: *const RectF,
+        format: *const GpStringFormat,
+        brush: *const GpBrush,
+    ) -> Status {
+        // SAFETY: as the caller's.
+        unsafe {
+            if REAL_DRAW.load(Ordering::Relaxed) == 0 {
+                GdipDrawString(g, s, len, font, rect, format, brush)
+            } else {
+                draw_string(g, s, len, font, rect, format, brush)
+            }
+        }
     }
 
     /// Ours, for a GDI+ import of that name, and where the real one is kept.

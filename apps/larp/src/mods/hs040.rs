@@ -3,7 +3,12 @@
 //! third argument. While drawing is recorded, each time the text in the state changes (a new page,
 //! entry or option), the state is written as `state-NNNN.txt`, at most `MOST` times a run: its bytes,
 //! with every Rust `String` and `Vec` in it (capacity, pointer, length) decoded two levels down. The
-//! map from 0.4.0's menu to rc25's page. Beside it, `state-NNNN.bin` holds the state and every buffer
+//! map from 0.4.0's menu to rc25's page.
+//!
+//! The same hook shows the page with rc25's look (`classic`): once 0.4.0 has drawn its picture into
+//! the canvas it was given (its second argument: the pixels' `Vec<u32>`, the width at +0x28), the
+//! page is read from the state and drawn over it, unless `larp-homestead-040-look` is beside the
+//! mod. The last good page stands in while 0.4.0 rebuilds one, and an unchanged page is copied. Beside it, `state-NNNN.bin` holds the state and every buffer
 //! reachable from it, three pointers deep (`snapshot`), so a page can be replayed away from the game.
 
 /// The painter's offset in the 0.4.0 release and its first instructions (`push rbp; push r15; push r14`).
@@ -60,7 +65,7 @@ pub fn describe(bytes: &[u8], read: &dyn Fn(usize, usize) -> Option<Vec<u8>>, de
 
 /// The state at `at` and what it points to, `depth` pointers deep: each region once, as
 /// (address, bytes), at most `SNAP_MOST` bytes in all. A (capacity, pointer, length) triple brings
-/// up to 0x80 bytes per element behind the pointer, any other pointer 0x100 bytes.
+/// up to 0x100 bytes per element behind the pointer, any other pointer 0x100 bytes.
 pub fn snapshot(at: usize, len: usize, read: &dyn Fn(usize, usize) -> Option<Vec<u8>>, depth: u32) -> Vec<(usize, Vec<u8>)> {
     let mut out: Vec<(usize, Vec<u8>)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -94,7 +99,7 @@ pub fn snapshot(at: usize, len: usize, read: &dyn Fn(usize, usize) -> Option<Vec
                         (Some(cap), Some(n)) if n <= cap && cap < 1 << 24 && n > 0 => n,
                         _ => 0,
                     };
-                    let want = if n > 0 { (n * 0x80).clamp(0x40, 0x4000) } else { 0x100 };
+                    let want = if n > 0 { (n * 0x100).clamp(0x40, 0x8000) } else { 0x100 };
                     todo.push((v, want, depth - 1));
                 }
                 i += 8;
@@ -156,12 +161,18 @@ mod hooks {
         (ok != 0 && done == len).then_some(out)
     }
 
-    /// The painter of the 0.4.0 Homestead at `base` hooked, while drawing is recorded.
+    /// Whether the page is drawn with rc25's look.
+    static CLASSIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// The painter of the 0.4.0 Homestead at `base` hooked: its page shown with rc25's look, and
+    /// recorded while drawing is.
     ///
     /// # Safety
     /// `base` is the loaded Homestead's base, before its threads draw.
-    pub unsafe fn install(base: usize) {
-        if !super::super::record::on() {
+    pub unsafe fn install(base: usize, mods: Option<&std::path::Path>) {
+        let classic = !mods.is_some_and(|m| m.join("larp-homestead-040-look").exists());
+        CLASSIC.store(classic, Ordering::Relaxed);
+        if !classic && !super::super::record::on() {
             return;
         }
         let target = base + PAINTER;
@@ -170,14 +181,14 @@ mod hooks {
         }
         // SAFETY: the 0.4.0 painter's first instructions, five bytes of pushes, which no branch targets.
         match unsafe { larp_loader::detour(target, &PROLOGUE, &[], painter as *const () as usize, &ORIGINAL) } {
-            Ok(()) => tracing::info!("homestead 0.4.0: its page state is recorded beside its pictures"),
+            Ok(()) => tracing::info!(classic, recorded = super::super::record::on(), "homestead 0.4.0: its painter hooked (rc25's look where classic)"),
             Err(e) => tracing::warn!(%e, "homestead 0.4.0: its painter could not be hooked"),
         }
     }
 
     unsafe extern "system" fn painter(a: usize, b: usize, state: usize, d: usize, e: usize, f: usize) -> usize {
         let mut wrote = None;
-        if COUNT.load(Ordering::Relaxed) < MOST
+        if super::super::record::on() && COUNT.load(Ordering::Relaxed) < MOST
             && let (Some(bytes), Some(dir)) = (read(state, STATE_LEN), super::super::record::dir())
         {
             let full = describe(&bytes, &read, 3);
@@ -218,7 +229,45 @@ mod hooks {
             }
             let _ = std::fs::write(dir.join(format!("state-{n:04}.out.txt")), text);
         }
+        if CLASSIC.load(Ordering::Relaxed) {
+            classic(b, state);
+        }
         r
+    }
+
+    thread_local! {
+        /// Pictures loaded, the last good page and the picture drawn of it (with its size).
+        static DRAWN: std::cell::RefCell<(crate::mods::classic::paint::Pictures, Option<crate::mods::classic::Page>, Vec<u32>, usize, usize)> =
+            std::cell::RefCell::new(Default::default());
+    }
+
+    /// The canvas at `canvas` drawn over with rc25's look of the page at `state`.
+    fn classic(canvas: usize, state: usize) {
+        let q = |at: usize| read(at, 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()) as usize);
+        let (Some(cap), Some(ptr), Some(len), Some(width)) = (q(canvas), q(canvas + 8), q(canvas + 0x10), read(canvas + 0x28, 4)) else { return };
+        let width = u32::from_le_bytes(width.try_into().unwrap()) as usize;
+        if width == 0 || len > cap || len % width != 0 || len > 16384 * 16384 || read(ptr + len * 4 - 4, 4).is_none() {
+            return;
+        }
+        let height = len / width;
+        let page = crate::mods::classic::page(&read, state);
+        DRAWN.with(|d| {
+            let mut d = d.borrow_mut();
+            let (pictures, last, picture, w, h) = &mut *d;
+            let page = if page.title.is_empty() && page.chosen.is_empty() { last.clone() } else { Some(page) };
+            let Some(page) = page else { return };
+            if last.as_ref() != Some(&page) || *w != width || *h != height || picture.len() != len {
+                picture.resize(len, 0);
+                if !crate::mods::classic::paint::draw(&page, picture, width, height, pictures) {
+                    return;
+                }
+                (*w, *h) = (width, height);
+                *last = Some(page);
+            }
+            // SAFETY: the canvas's own pixels, `len` of them, checked readable above; 0.4.0's window
+            // thread, which drew them and shows them next.
+            unsafe { std::ptr::copy_nonoverlapping(picture.as_ptr(), ptr as *mut u32, len) };
+        });
     }
 }
 

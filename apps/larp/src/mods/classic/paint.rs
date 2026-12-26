@@ -1,0 +1,778 @@
+//! rc25's look, drawn for a page of 0.4.0's (`Page`): its sizes, colours and type taken from rc25's
+//! own drawing, recorded at 2560 x 1440 (`record`), and scaled to the picture asked for. The page is
+//! drawn with GDI+ straight into the picture's pixels (premultiplied BGRA, as 0.4.0's window takes).
+
+use super::{Body, Page, Row};
+use std::collections::HashMap;
+use windows_sys::Win32::Graphics::GdiPlus::*;
+
+/// GDI+'s 32-bit premultiplied ARGB pixels (`PixelFormat32bppPARGB`).
+const PARGB: i32 = 0xE200B;
+
+/// The size rc25's layout was recorded at.
+const W: f32 = 2560.0;
+const H: f32 = 1440.0;
+
+// rc25's colours.
+const CREAM: u32 = 0xFFFF_F2D8;
+const MUTED: u32 = 0xFFCB_BFD1;
+const ACCENT: u32 = 0xFFFF_7882;
+const GREEN: u32 = 0xFF84_E5C5;
+const CARD: u32 = 0xFF23_182C;
+const CARD_ON: u32 = 0xFF36_2337;
+const SECTION_ON: u32 = 0xFF48_283E;
+const BUTTON: u32 = 0x8721_1629;
+const HAIR: u32 = 0x32FF_F2D8;
+const SHADOW: u32 = 0x4413_051C;
+const INK: u32 = 0xFF21_1629;
+const TINT: u32 = 0xF221_1629;
+
+const IMPACT: &str = "Impact";
+const SEMI: &str = "Segoe UI Semibold";
+const UI: &str = "Segoe UI";
+
+/// Text alignment, as GDI+'s `StringAlignment`.
+#[derive(Clone, Copy)]
+enum Align {
+    Left = 0,
+    Centre = 1,
+    Right = 2,
+}
+
+/// The rc25 tabs across the top, and which 0.4.0 page each stands for.
+const TABS: [&str; 5] = ["Listings", "My homes", "Garages", "Vehicles", "Settings"];
+
+/// Where a page belongs among rc25's tabs.
+fn top_tab(p: &Page) -> Option<usize> {
+    match p.title.as_str() {
+        "Properties" | "Nearby" => match p.tab.and_then(|t| p.tabs.get(t)).map(String::as_str) {
+            Some("Owned") => Some(1),
+            Some("Garages") => Some(2),
+            _ => Some(0),
+        },
+        "Vehicles" => Some(3),
+        "Settings" => Some(4),
+        _ if p.status == "For sale" => Some(0),
+        _ if p.card.is_some() => Some(1),
+        _ => None,
+    }
+}
+
+/// GDI+ drawing of one picture, in rc25's coordinates.
+struct Canvas {
+    g: *mut GpGraphics,
+    fonts: HashMap<(&'static str, u32), *mut GpFont>,
+    families: HashMap<&'static str, *mut GpFontFamily>,
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+fn wide_z(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+impl Canvas {
+    /// # Safety
+    /// `g` is a live graphics, drawn on this thread only.
+    unsafe fn new(g: *mut GpGraphics, width: f32, height: f32) -> Self {
+        // SAFETY: the caller's graphics.
+        unsafe {
+            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+            GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
+            GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+            GdipScaleWorldTransform(g, width / W, height / H, MatrixOrderPrepend);
+        }
+        Self { g, fonts: HashMap::new(), families: HashMap::new() }
+    }
+
+    fn font(&mut self, family: &'static str, size: f32) -> *mut GpFont {
+        let key = (family, size.to_bits());
+        if let Some(f) = self.fonts.get(&key) {
+            return *f;
+        }
+        let fam = *self.families.entry(family).or_insert_with(|| {
+            let name = wide_z(family);
+            let mut f = std::ptr::null_mut();
+            // SAFETY: a terminated name; no collection (the system's fonts).
+            unsafe { GdipCreateFontFamilyFromName(name.as_ptr(), std::ptr::null_mut(), &mut f) };
+            f
+        });
+        let mut font = std::ptr::null_mut();
+        if !fam.is_null() {
+            // SAFETY: a live family; pixels, as rc25's (unit 2).
+            unsafe { GdipCreateFont(fam, size, FontStyleRegular, UnitPixel, &mut font) };
+        }
+        self.fonts.insert(key, font);
+        font
+    }
+
+    fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> *mut GpPath {
+        let mut path = std::ptr::null_mut();
+        let d = (2.0 * r).min(w).min(h);
+        // SAFETY: a new path, filled in here.
+        unsafe {
+            GdipCreatePath(FillModeAlternate, &mut path);
+            if d <= 0.0 {
+                GdipAddPathRectangle(path, x, y, w, h);
+            } else {
+                GdipAddPathArc(path, x, y, d, d, 180.0, 90.0);
+                GdipAddPathArc(path, x + w - d, y, d, d, 270.0, 90.0);
+                GdipAddPathArc(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+                GdipAddPathArc(path, x, y + h - d, d, d, 90.0, 90.0);
+            }
+            GdipClosePathFigure(path);
+        }
+        path
+    }
+
+    fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, argb: u32) {
+        let path = Self::rounded(x, y, w, h, r);
+        let mut brush = std::ptr::null_mut();
+        // SAFETY: GDI+ objects made and freed here.
+        unsafe {
+            GdipCreateSolidFill(argb, &mut brush);
+            GdipFillPath(self.g, brush as *mut GpBrush, path);
+            GdipDeleteBrush(brush as *mut GpBrush);
+            GdipDeletePath(path);
+        }
+    }
+
+    fn stroke(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, argb: u32) {
+        let path = Self::rounded(x, y, w, h, r);
+        let mut pen = std::ptr::null_mut();
+        // SAFETY: GDI+ objects made and freed here.
+        unsafe {
+            GdipCreatePen1(argb, width, UnitWorld, &mut pen);
+            GdipDrawPath(self.g, pen, path);
+            GdipDeletePen(pen);
+            GdipDeletePath(path);
+        }
+    }
+
+    /// Joined lines through `points`, as rc25 draws its little icons.
+    fn lines(&mut self, points: &[(f32, f32)], width: f32, argb: u32) {
+        let mut pen = std::ptr::null_mut();
+        // SAFETY: GDI+ objects made and freed here.
+        unsafe {
+            GdipCreatePen1(argb, width, UnitWorld, &mut pen);
+            GdipSetPenStartCap(pen, LineCapRound);
+            GdipSetPenEndCap(pen, LineCapRound);
+            GdipSetPenLineJoin(pen, LineJoinRound);
+            for w in points.windows(2) {
+                GdipDrawLine(self.g, pen, w[0].0, w[0].1, w[1].0, w[1].1);
+            }
+            GdipDeletePen(pen);
+        }
+    }
+
+    /// Text in a box, one line, trimmed with an ellipsis, as rc25's (`align`, centred up and down).
+    #[allow(clippy::too_many_arguments)]
+    fn text(&mut self, s: &str, x: f32, y: f32, w: f32, h: f32, family: &'static str, size: f32, argb: u32, align: Align) {
+        self.text_with(s, x, y, w, h, family, size, argb, align, true);
+    }
+
+    /// The same, wrapping onto more lines where `one_line` is false (then from the top).
+    #[allow(clippy::too_many_arguments)]
+    fn text_with(&mut self, s: &str, x: f32, y: f32, w: f32, h: f32, family: &'static str, size: f32, argb: u32, align: Align, one_line: bool) {
+        if s.is_empty() {
+            return;
+        }
+        let font = self.font(family, size);
+        if font.is_null() {
+            return;
+        }
+        let text = wide(s);
+        let rect = RectF { X: x, Y: y, Width: w, Height: h };
+        let mut format = std::ptr::null_mut();
+        let mut brush = std::ptr::null_mut();
+        // SAFETY: GDI+ objects made and freed here; the text's length given.
+        unsafe {
+            GdipCreateStringFormat(0, 0, &mut format);
+            GdipSetStringFormatAlign(format, align as i32);
+            GdipSetStringFormatLineAlign(format, if one_line { StringAlignmentCenter } else { StringAlignmentNear });
+            GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter);
+            if one_line {
+                GdipSetStringFormatFlags(format, StringFormatFlagsNoWrap as i32);
+            }
+            GdipCreateSolidFill(argb, &mut brush);
+            crate::mods::prompts::draw_text(self.g, text.as_ptr(), text.len() as i32, font, &rect, format, brush as *mut GpBrush);
+            GdipDeleteBrush(brush as *mut GpBrush);
+            GdipDeleteStringFormat(format);
+        }
+    }
+
+    /// How wide `s` is set in that font.
+    fn measure(&mut self, s: &str, family: &'static str, size: f32) -> f32 {
+        let font = self.font(family, size);
+        if font.is_null() || s.is_empty() {
+            return 0.0;
+        }
+        let text = wide(s);
+        let rect = RectF { X: 0.0, Y: 0.0, Width: 10_000.0, Height: 1_000.0 };
+        let mut out = RectF { X: 0.0, Y: 0.0, Width: 0.0, Height: 0.0 };
+        // SAFETY: the text's length given; out-pointers ours.
+        unsafe {
+            GdipMeasureString(self.g, text.as_ptr(), text.len() as i32, font, &rect, std::ptr::null(), &mut out, std::ptr::null_mut(), std::ptr::null_mut());
+        }
+        out.Width
+    }
+
+    /// A picture in a box, cropped to fill it, within a rounded clip (`r` 0: none).
+    fn image(&mut self, image: *mut GpImage, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        if image.is_null() {
+            return;
+        }
+        let (mut iw, mut ih) = (0u32, 0u32);
+        // SAFETY: a live image; out-pointers ours.
+        unsafe {
+            GdipGetImageWidth(image, &mut iw);
+            GdipGetImageHeight(image, &mut ih);
+        }
+        if iw == 0 || ih == 0 {
+            return;
+        }
+        let (iw, ih) = (iw as f32, ih as f32);
+        // Cover: the largest part of the picture with the box's proportions, from its centre.
+        let (sw, sh) = if iw / ih > w / h { (ih * w / h, ih) } else { (iw, iw * h / w) };
+        let (sx, sy) = ((iw - sw) / 2.0, (ih - sh) / 2.0);
+        // SAFETY: GDI+ objects made and freed here; the caller's image.
+        unsafe {
+            let path = if r > 0.0 { Self::rounded(x, y, w, h, r) } else { std::ptr::null_mut() };
+            if !path.is_null() {
+                GdipSetClipPath(self.g, path, CombineModeReplace);
+            }
+            GdipDrawImageRectRect(self.g, image, x, y, w, h, sx, sy, sw, sh, UnitPixel, std::ptr::null(), 0, std::ptr::null_mut());
+            if !path.is_null() {
+                GdipResetClip(self.g);
+                GdipDeletePath(path);
+            }
+        }
+    }
+
+    /// A left-to-right gradient over a box.
+    fn gradient(&mut self, x: f32, y: f32, w: f32, h: f32, from: u32, to: u32, vertical: bool) {
+        let rect = RectF { X: x, Y: y, Width: w, Height: h };
+        let mut brush = std::ptr::null_mut();
+        let mode = if vertical { LinearGradientModeVertical } else { LinearGradientModeHorizontal };
+        // SAFETY: GDI+ objects made and freed here.
+        unsafe {
+            GdipCreateLineBrushFromRect(&rect, from, to, mode, WrapModeTileFlipXY, &mut brush);
+            GdipFillRectangle(self.g, brush as *mut GpBrush, x, y, w, h);
+            GdipDeleteBrush(brush as *mut GpBrush);
+        }
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        // SAFETY: fonts and families made by this canvas.
+        unsafe {
+            for f in self.fonts.values() {
+                if !f.is_null() {
+                    GdipDeleteFont(*f);
+                }
+            }
+            for f in self.families.values() {
+                if !f.is_null() {
+                    GdipDeleteFontFamily(*f);
+                }
+            }
+        }
+    }
+}
+
+/// Pictures by path, loaded once, with a blurred copy for backdrops.
+#[derive(Default)]
+pub struct Pictures {
+    loaded: HashMap<String, usize>,
+    blurred: HashMap<String, usize>,
+}
+
+impl Pictures {
+    fn get(&mut self, path: &str) -> *mut GpImage {
+        if path.is_empty() {
+            return std::ptr::null_mut();
+        }
+        *self.loaded.entry(path.to_string()).or_insert_with(|| {
+            let name = wide_z(path);
+            let mut image = std::ptr::null_mut();
+            // SAFETY: a terminated path.
+            if unsafe { GdipLoadImageFromFile(name.as_ptr(), &mut image) } != 0 {
+                return 0;
+            }
+            image as usize
+        }) as *mut GpImage
+    }
+
+    /// The picture made small (48 x 27) so that drawn large it is a soft blur, as rc25's backdrop.
+    fn blurred(&mut self, path: &str) -> *mut GpImage {
+        if let Some(b) = self.blurred.get(path) {
+            return *b as *mut GpImage;
+        }
+        let image = self.get(path);
+        let mut small = std::ptr::null_mut();
+        if !image.is_null() {
+            // SAFETY: GDI+ objects made here; the bitmap is kept.
+            unsafe {
+                if GdipCreateBitmapFromScan0(48, 27, 0, PARGB, std::ptr::null(), &mut small) == 0 {
+                    let mut g = std::ptr::null_mut();
+                    GdipGetImageGraphicsContext(small as *mut GpImage, &mut g);
+                    if !g.is_null() {
+                        GdipSetInterpolationMode(g, InterpolationModeHighQualityBilinear);
+                        let mut c = Canvas { g, fonts: HashMap::new(), families: HashMap::new() };
+                        c.image(image, 0.0, 0.0, 48.0, 27.0, 0.0);
+                        drop(c);
+                        GdipDeleteGraphics(g);
+                    }
+                }
+            }
+        }
+        self.blurred.insert(path.to_string(), small as usize);
+        small as *mut GpImage
+    }
+}
+
+/// `p` drawn with rc25's look into `pixels` (`width` x `height`, premultiplied BGRA, rows of
+/// `width`). `pictures` keeps loaded pictures between calls. False where GDI+ refused the picture.
+pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures: &mut Pictures) -> bool {
+    if pixels.len() < width * height || width == 0 || height == 0 {
+        return false;
+    }
+    let mut bitmap = std::ptr::null_mut();
+    let mut g = std::ptr::null_mut();
+    // SAFETY: a bitmap over the caller's pixels, for as long as this call; freed before returning.
+    unsafe {
+        if GdipCreateBitmapFromScan0(width as i32, height as i32, (width * 4) as i32, PARGB, pixels.as_mut_ptr().cast(), &mut bitmap) != 0 {
+            return false;
+        }
+        GdipGetImageGraphicsContext(bitmap as *mut GpImage, &mut g);
+        if g.is_null() {
+            GdipDisposeImage(bitmap as *mut GpImage);
+            return false;
+        }
+        GdipGraphicsClear(g, 0);
+        let mut c = Canvas::new(g, width as f32, height as f32);
+        page(&mut c, p, pictures);
+        drop(c);
+        GdipDeleteGraphics(g);
+        GdipDisposeImage(bitmap as *mut GpImage);
+    }
+    true
+}
+
+fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures) {
+    let picture = p.card.as_ref().map(|k| k.picture.clone()).filter(|s| !s.is_empty()).or_else(|| match &p.body {
+        Body::List { rows, chosen: Some(i), .. } => rows.get(*i).map(|r| r.picture.clone()).filter(|s| !s.is_empty()),
+        _ => None,
+    });
+    let home = is_home(p);
+    if home {
+        home_backdrop(c, picture.as_deref().map(|s| pictures.get(s)).unwrap_or(std::ptr::null_mut()));
+    } else {
+        backdrop(c, picture.as_deref().map(|s| pictures.blurred(s)).unwrap_or(std::ptr::null_mut()));
+    }
+    header(c, p);
+    match &p.body {
+        Body::List { rows, chosen, .. } if is_grid(p) => grid(c, p, rows, *chosen, pictures),
+        Body::List { .. } if home => home_page(c, p),
+        Body::List { notes, rows, chosen } => list(c, p, rows, *chosen, notes, pictures),
+        Body::Vehicles(groups) => {
+            let chosen_group = groups.iter().position(|g| g.cars.iter().any(|(n, _)| !n.is_empty() && *n == p.chosen)).unwrap_or(0);
+            let sections: Vec<(String, String)> = groups.iter().map(|g| (g.name.clone(), g.count.clone())).collect();
+            let rows: Vec<Row> = groups
+                .get(chosen_group)
+                .map(|g| {
+                    g.cars
+                        .iter()
+                        .map(|(n, s)| Row { label: if n.is_empty() { "Empty space".into() } else { n.clone() }, line: s.clone(), ..Row::default() })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let chosen = rows.iter().position(|r| r.label == p.chosen);
+            settings_like(c, p, &sections, Some(chosen_group), &rows, chosen, &[]);
+        }
+        Body::Wheel(choices) => settings_like(c, p, &[], None, choices, None, &[]),
+        Body::Unknown => {}
+    }
+    footer(c, p);
+}
+
+/// Properties and Nearby: rc25's listing cards.
+fn is_grid(p: &Page) -> bool {
+    matches!(p.title.as_str(), "Properties" | "Nearby")
+}
+
+/// A home's own page: its name for a title and its card.
+fn is_home(p: &Page) -> bool {
+    p.card.as_ref().is_some_and(|k| !k.name.is_empty() && k.name == p.title && !k.picture.is_empty())
+}
+
+/// rc25's backdrop: the chosen home's picture blurred, under its plum tint.
+fn backdrop(c: &mut Canvas, blurred: *mut GpImage) {
+    c.fill(0.0, 0.0, W, H, 0.0, 0xFF2A_1E33);
+    c.image(blurred, -40.0, -40.0, W + 80.0, H + 80.0, 0.0);
+    c.fill(0.0, 0.0, W, H, 0.0, TINT);
+}
+
+/// rc25's backdrop on a home's page: the picture itself, darkened towards the text on the left.
+fn home_backdrop(c: &mut Canvas, image: *mut GpImage) {
+    c.fill(0.0, 0.0, W, H, 0.0, INK);
+    c.image(image, 0.0, 0.0, W, H, 0.0);
+    c.fill(0.0, 0.0, W, H, 0.0, 0x5521_1629);
+    c.gradient(0.0, 0.0, 1400.0, H, 0xF021_1629, 0x0021_1629, false);
+    c.gradient(0.0, 0.0, W, 260.0, 0xC021_1629, 0x0021_1629, true);
+    c.gradient(0.0, 1180.0, W, 260.0, 0x0021_1629, 0xD021_1629, true);
+}
+
+fn header(c: &mut Canvas, p: &Page) {
+    c.text("HOMESTEAD", 126.7, 80.0, 400.0, 114.7, IMPACT, 66.7, CREAM, Align::Left);
+    let on = top_tab(p);
+    // Five tabs where rc25 had four: the same width, the row centred where rc25's was.
+    let step = 250.67;
+    let first = 1274.7 - (step * (TABS.len() - 1) as f32 + 240.0) / 2.0;
+    for (i, name) in TABS.iter().enumerate() {
+        let x = first + step * i as f32;
+        let colour = if on == Some(i) { CREAM } else { MUTED };
+        c.text(name, x, 86.7, 240.0, 93.3, SEMI, 33.3, colour, Align::Centre);
+        if on == Some(i) {
+            c.fill(x + 18.6, 176.0, 202.7, 5.3, 2.7, ACCENT);
+        }
+    }
+    c.text(&p.money, 1880.0, 98.7, 298.7, 72.0, SEMI, 34.7, CREAM, Align::Right);
+}
+
+/// The footer: Back, a note, and the page's actions as rc25's key hints.
+fn footer(c: &mut Canvas, p: &Page) {
+    c.fill(128.0, 1278.7, 274.7, 93.3, 13.3, CARD);
+    c.stroke(129.3, 1280.0, 272.0, 90.7, 12.0, 2.7, HAIR);
+    c.lines(&[(176.0, 1312.0), (162.7, 1325.3), (176.0, 1338.7)], 4.7, CREAM);
+    c.text("Back", 196.0, 1278.7, 113.3, 93.3, SEMI, 36.0, CREAM, Align::Left);
+    c.stroke(314.3, 1299.7, 54.0, 51.3, 7.0, 2.0, MUTED);
+    c.text("B", 313.3, 1298.7, 56.0, 53.3, SEMI, 28.0, CREAM, Align::Centre);
+    let hints: Vec<String> = p
+        .actions
+        .iter()
+        .filter(|a| !a.label.is_empty() && !matches!(a.label.as_str(), "Close" | "Back"))
+        .map(|a| if a.key.is_empty() { a.label.clone() } else { format!("{}   {}", key_word(&a.key), a.label) })
+        .collect();
+    let hints = hints.join("      ");
+    if is_grid(p) {
+        let count = match &p.body {
+            Body::List { rows, .. } => rows.len(),
+            _ => 0,
+        };
+        pin(c, 470.7, 1308.7, MUTED);
+        let noun = if top_tab(p) == Some(2) { "garages" } else { "homes" };
+        c.text(&format!("{count}  {noun}"), 509.3, 1285.3, 466.7, 80.0, UI, 32.0, MUTED, Align::Left);
+        c.text(&hints, 1533.3, 1285.3, 898.7, 80.0, UI, 30.7, CREAM, Align::Right);
+    } else {
+        c.text(&p.help, 450.7, 1286.7, 1453.3, 77.3, UI, 32.0, CREAM, Align::Left);
+        c.text(&hints, 1933.3, 1286.7, 498.7, 77.3, UI, 30.7, CREAM, Align::Right);
+    }
+}
+
+/// 0.4.0's name for a key, as rc25's hints write it for the pad (the prompts turn it to an icon).
+fn key_word(key: &str) -> &str {
+    match key {
+        "↑ ↓" | "↑↓" => "D-pad",
+        k => k,
+    }
+}
+
+/// rc25's map pin, its point at (`x`, `y` + 33).
+fn pin(c: &mut Canvas, x: f32, y: f32, colour: u32) {
+    let pts = [(0.0, 33.3), (-10.0, 21.6), (-13.4, 15.0), (-13.4, 8.3), (-10.0, 3.3), (-5.0, 0.0), (5.0, 0.0), (10.0, 3.3), (13.3, 8.3), (13.3, 15.0), (10.0, 21.6), (0.0, 33.3)];
+    let pts: Vec<(f32, f32)> = pts.iter().map(|(a, b)| (x + a, y + b)).collect();
+    c.lines(&pts, 3.1, colour);
+    c.stroke(x - 3.6, y + 8.2, 7.2, 7.2, 3.6, 2.4, colour);
+}
+
+/// rc25's arrow (→), its tip at (`x`, `y`).
+fn arrow(c: &mut Canvas, x: f32, y: f32, colour: u32) {
+    c.lines(&[(x - 38.8, y), (x, y)], 3.6, colour);
+    c.lines(&[(x - 15.5, y - 15.5), (x, y), (x - 15.5, y + 15.6)], 3.6, colour);
+}
+
+/// A heading in rc25's Impact, and the page's sort as rc25's order button.
+fn heading(c: &mut Canvas, text: &str) {
+    c.text(&text.to_uppercase(), 122.7, 254.7, 1500.0, 146.7, IMPACT, 101.3, CREAM, Align::Left);
+}
+
+fn button(c: &mut Canvas, label: &str, x: f32, y: f32, w: f32, h: f32, size: f32, on: bool) {
+    if on {
+        c.fill(x, y, w, h, 10.7, ACCENT);
+        c.stroke(x + 2.0, y + 2.0, w - 4.0, h - 4.0, 9.3, 4.0, CREAM);
+        c.text(label, x, y, w, h, SEMI, size, INK, Align::Centre);
+    } else {
+        c.fill(x, y, w, h, 10.7, BUTTON);
+        c.stroke(x + 1.0, y + 1.0, w - 2.0, h - 2.0, 10.0, 2.0, HAIR);
+        c.text(label, x, y, w, h, SEMI, size, CREAM, Align::Centre);
+    }
+}
+
+/// rc25's listing page: three cards a page, the chosen one outlined.
+fn grid(c: &mut Canvas, p: &Page, rows: &[Row], chosen: Option<usize>, pictures: &mut Pictures) {
+    let tab = p.tab.and_then(|t| p.tabs.get(t)).cloned().unwrap_or_else(|| p.title.clone());
+    heading(c, if p.title == "Nearby" { "Nearby" } else if tab == "For sale" { "For sale" } else if tab == "Owned" { "My homes" } else { &tab });
+    if let Some(sort) = p.actions.iter().find(|a| a.label.starts_with("Sort")) {
+        button(c, &sort.label, 2018.7, 298.7, 413.3, 72.0, 29.3, false);
+    }
+    if rows.is_empty() {
+        c.lines(&[(1221.3, 613.3), (1280.0, 565.3), (1338.7, 613.3)], 9.8, GREEN);
+        c.lines(&[(1242.7, 597.3), (1242.7, 666.7), (1269.3, 666.7), (1269.3, 629.3), (1290.7, 629.3), (1290.7, 666.7), (1317.3, 666.7), (1317.3, 597.3)], 9.8, GREEN);
+        let note = match &p.body {
+            Body::List { notes, .. } => notes.first().cloned(),
+            _ => None,
+        };
+        c.text(note.as_deref().unwrap_or("Nothing here yet."), 373.3, 706.7, 1813.3, 120.0, SEMI, 53.3, CREAM, Align::Centre);
+        return;
+    }
+    let chosen = chosen.unwrap_or(0).min(rows.len() - 1);
+    let first = chosen / 3 * 3;
+    let pages = rows.len().div_ceil(3);
+    for (slot, i) in (first..rows.len().min(first + 3)).enumerate() {
+        let r = &rows[i];
+        let on = i == chosen;
+        let x = 128.0 + 782.67 * slot as f32;
+        c.fill(x, 454.7, 738.7, 736.0, 20.0, SHADOW);
+        c.fill(x, 441.3, 738.7, 733.3, 18.7, if on { CARD_ON } else { CARD });
+        c.image(pictures.get(&r.picture), x + 2.0, 443.0, 735.0, 420.0, 17.0);
+        c.stroke(x + 0.7, 442.0, 737.3, 732.0, 17.0, 1.3, HAIR);
+        if on {
+            c.stroke(x - 3.3, 438.0, 745.3, 740.0, 19.3, 6.7, ACCENT);
+        }
+        pin(c, x + 59.3, 906.1, MUTED);
+        c.text(&r.line, x + 94.7, 889.3, 608.0, 65.3, UI, 29.3, MUTED, Align::Left);
+        c.text(&r.label, x + 36.0, 954.7, 680.0, 81.3, SEMI, 48.0, CREAM, Align::Left);
+        c.fill(x + 40.0, 1053.3, 658.7, 2.0, 0.0, HAIR);
+        // Only the chosen home's price is in the page; the others show where they are.
+        let price = if on { p.card.as_ref().and_then(|k| k.facts.iter().find(|f| f.0 == "Price")).map(|f| f.1.clone()) } else { None };
+        c.text(price.as_deref().unwrap_or(&r.value), x + 36.0, 1072.0, 526.7, 72.0, SEMI, 40.0, ACCENT, Align::Left);
+        arrow(c, x + 693.4, 1107.3, if on { ACCENT } else { CREAM });
+    }
+    // The pager.
+    button(c, "‹", 1050.7, 1294.7, 96.0, 74.7, 29.3, false);
+    c.text(&format!("{}  /  {}", first / 3 + 1, pages), 1148.0, 1294.7, 264.0, 74.7, SEMI, 32.0, CREAM, Align::Centre);
+    button(c, "›", 1413.3, 1294.7, 96.0, 74.7, 29.3, false);
+}
+
+/// rc25's home page: the home's picture behind its name, price and facts, its choices as buttons.
+fn home_page(c: &mut Canvas, p: &Page) {
+    let Some(card) = &p.card else { return };
+    let kicker: String = if p.status.is_empty() { "HOME".into() } else { p.status.to_uppercase() };
+    let spaced: String = kicker.chars().map(|ch| ch.to_string()).collect::<Vec<_>>().join("\u{2009}");
+    c.fill(153.3, 346.7, 48.0, 2.7, 0.0, ACCENT);
+    c.text(&spaced, 220.0, 318.7, 900.0, 60.0, SEMI, 26.7, ACCENT, Align::Left);
+    c.text(&card.name.to_uppercase(), 141.3, 386.7, 1600.0, 165.3, IMPACT, 121.3, CREAM, Align::Left);
+    let price = card.facts.iter().find(|f| f.0 == "Price").map(|f| f.1.as_str()).unwrap_or("");
+    c.text(price, 148.0, 564.0, 960.0, 85.3, SEMI, 52.0, ACCENT, Align::Left);
+    let mut y = 700.0;
+    for (label, value) in card.facts.iter().filter(|f| f.0 != "Price" && !f.0.is_empty()) {
+        if label == "Parking" {
+            car(c, 156.7, y + 16.3, CREAM);
+        } else {
+            pin(c, 173.3, y + 12.0, CREAM);
+        }
+        c.text(&format!("{label}   {value}"), 214.7, y, 880.0, 58.7, SEMI, 33.3, CREAM, Align::Left);
+        y += 66.0;
+    }
+    let mut lines = card.lines.clone();
+    if let Body::List { notes, .. } = &p.body {
+        lines.extend(notes.iter().cloned());
+    }
+    for line in lines.iter().filter(|l| !l.is_empty()).take(3) {
+        c.text_with(line, 148.0, y + 10.0, 1000.0, 120.0, UI, 30.7, MUTED, Align::Left, false);
+        y += 90.0;
+    }
+    // The choices as rc25's buttons, rows of them from the bottom up.
+    let Body::List { rows, chosen, .. } = &p.body else { return };
+    let mut placed: Vec<(usize, f32, f32)> = Vec::new();
+    let (mut x, mut line) = (153.3f32, 0usize);
+    for (i, r) in rows.iter().enumerate() {
+        let label = button_label(r);
+        let w = (c.measure(&label, SEMI, 36.0) + 90.0).max(240.0);
+        if x + w > 1500.0 && x > 153.3 {
+            line += 1;
+            x = 153.3;
+        }
+        placed.push((i, x, line as f32));
+        x += w + 24.0;
+        let _ = w;
+    }
+    let lines_used = placed.last().map(|p| p.2 as usize + 1).unwrap_or(0);
+    for (i, x, l) in placed {
+        let label = button_label(&rows[i]);
+        let w = (c.measure(&label, SEMI, 36.0) + 90.0).max(240.0);
+        let y = 1078.7 - (lines_used as f32 - 1.0 - l) * 118.0;
+        button(c, &label, x, y, w, 94.7, 36.0, *chosen == Some(i));
+    }
+}
+
+fn button_label(r: &Row) -> String {
+    if r.value.is_empty() { r.label.clone() } else { format!("{}  ·  {}", r.label, r.value) }
+}
+
+/// rc25's car, its top left near (`x`, `y`).
+fn car(c: &mut Canvas, x: f32, y: f32, colour: u32) {
+    let pts = [(0.0, 22.0), (0.0, 12.0), (3.3, 8.7), (6.6, 0.3), (26.6, 0.3), (30.0, 8.7), (33.3, 12.0), (33.3, 22.0), (0.0, 22.0)];
+    let pts: Vec<(f32, f32)> = pts.iter().map(|(a, b)| (x + a, y + b)).collect();
+    c.lines(&pts, 3.1, colour);
+    c.lines(&[(x + 3.3, y + 8.7), (x + 30.0, y + 8.7)], 3.1, colour);
+    c.lines(&[(x + 5.0, y + 15.3), (x + 10.0, y + 15.3)], 3.1, colour);
+    c.lines(&[(x + 23.3, y + 15.3), (x + 28.3, y + 15.3)], 3.1, colour);
+    c.lines(&[(x + 5.0, y + 22.0), (x + 5.0, y + 27.0)], 3.1, colour);
+    c.lines(&[(x + 28.3, y + 22.0), (x + 28.3, y + 27.0)], 3.1, colour);
+}
+
+/// Pages of rows: Settings, a home's own lists, pets. The tabs as rc25's settings sections.
+fn list(c: &mut Canvas, p: &Page, rows: &[Row], chosen: Option<usize>, notes: &[String], _pictures: &mut Pictures) {
+    let sections: Vec<(String, String)> = p.tabs.iter().map(|t| (t.clone(), String::new())).collect();
+    settings_like(c, p, &sections, p.tab, rows, chosen, notes);
+}
+
+/// rc25's settings page: the title, sections down the left, the rows on the right.
+fn settings_like(c: &mut Canvas, p: &Page, sections: &[(String, String)], section: Option<usize>, rows: &[Row], chosen: Option<usize>, notes: &[String]) {
+    c.text(&p.title.to_uppercase(), 126.7, 246.7, 640.0, 137.3, IMPACT, 94.7, CREAM, Align::Left);
+    let right_heading = section.and_then(|s| sections.get(s)).map(|s| s.0.clone()).or_else(|| p.card.as_ref().map(|k| k.name.clone()).filter(|n| *n != p.title)).unwrap_or_default();
+    c.text(&right_heading.to_uppercase(), 796.0, 253.3, 1100.0, 126.7, IMPACT, 62.7, CREAM, Align::Left);
+    c.text(&p.status, 1693.3, 281.3, 738.7, 73.3, SEMI, 33.3, GREEN, Align::Right);
+    // Sections, seven at most in view.
+    let first = section.map(|s| s.saturating_sub(6)).unwrap_or(0);
+    for (slot, (i, (name, count))) in sections.iter().enumerate().skip(first).take(7).enumerate() {
+        let y = 416.0 + 112.0 * slot as f32;
+        let on = section == Some(i);
+        if on {
+            c.fill(128.0, y, 584.0, 96.0, 13.3, SECTION_ON);
+            c.stroke(130.0, y + 2.0, 580.0, 92.0, 12.0, 4.0, CREAM);
+            c.fill(129.3, y + 14.7, 8.0, 66.6, 4.0, ACCENT);
+            c.text(name, 169.3, y, 434.7, 96.0, SEMI, 36.0, ACCENT, Align::Left);
+            arrow(c, 660.9, y + 48.0, ACCENT);
+        } else {
+            c.fill(128.0, y, 584.0, 96.0, 13.3, CARD);
+            c.text(name, 169.3, y, 434.7, 96.0, SEMI, 36.0, CREAM, Align::Left);
+            c.text(count, 440.0, y, 240.0, 96.0, SEMI, 30.7, MUTED, Align::Right);
+        }
+    }
+    // Without sections, the card of the page's home in their place.
+    let x0 = 790.7;
+    if sections.is_empty() && notes.is_empty() {
+        if let Some(card) = p.card.as_ref().filter(|k| !k.name.is_empty()) {
+            c.fill(128.0, 416.0, 584.0, 560.0, 16.0, CARD);
+            c.text(&card.name, 160.0, 430.0, 520.0, 80.0, SEMI, 40.0, CREAM, Align::Left);
+            let mut y = 520.0;
+            for (label, value) in card.facts.iter().take(5) {
+                c.text(label, 160.0, y, 260.0, 60.0, UI, 30.7, MUTED, Align::Left);
+                c.text(value, 400.0, y, 290.0, 60.0, SEMI, 30.7, CREAM, Align::Right);
+                y += 70.0;
+            }
+        }
+    } else if sections.is_empty() {
+        let mut y = 416.0;
+        for n in notes.iter().take(4) {
+            c.text_with(n, 128.0, y, 584.0, 140.0, UI, 30.7, MUTED, Align::Left, false);
+            y += 150.0;
+        }
+    }
+    // Rows, five in view, keeping the chosen one in sight.
+    let shown = 5;
+    let first = chosen.map(|i| (i + 1).saturating_sub(shown)).unwrap_or(0);
+    for (slot, i) in (first..rows.len().min(first + shown)).enumerate() {
+        let r = &rows[i];
+        let y = 416.0 + 162.67 * slot as f32;
+        let on = chosen == Some(i);
+        c.fill(x0, y, 1641.3, 146.7, 16.0, if on { CARD_ON } else { CARD });
+        if on {
+            c.stroke(x0 - 2.0, y - 2.0, 1645.3, 150.7, 17.0, 4.0, ACCENT);
+        }
+        let help = if on && !p.help.is_empty() { p.help.as_str() } else { r.line.as_str() };
+        if help.is_empty() {
+            c.text(&r.label, 833.3, y, 946.7, 146.7, SEMI, 37.3, CREAM, Align::Left);
+        } else {
+            c.text(&r.label, 833.3, y + 13.3, 946.7, 60.0, SEMI, 37.3, CREAM, Align::Left);
+            c.text(help, 833.3, y + 72.0, if r.value.is_empty() { 1560.0 } else { 946.7 }, 54.7, UI, 28.0, MUTED, Align::Left);
+        }
+        value(c, &r.value, y);
+    }
+}
+
+/// A row's value as rc25 shows it: On/Off as its pill, a number between its arrows, a key in its box.
+fn value(c: &mut Canvas, v: &str, y: f32) {
+    if v.is_empty() {
+        return;
+    }
+    match v {
+        "On" => {
+            c.fill(2074.7, y + 33.4, 312.0, 80.0, 40.0, GREEN);
+            c.text("On", 2074.7, y + 33.4, 312.0, 80.0, SEMI, 32.0, INK, Align::Centre);
+        }
+        "Off" => {
+            c.fill(2074.7, y + 33.4, 312.0, 80.0, 40.0, BUTTON);
+            c.stroke(2075.7, y + 34.4, 310.0, 78.0, 39.0, 2.0, HAIR);
+            c.text("Off", 2074.7, y + 33.4, 312.0, 80.0, SEMI, 32.0, CREAM, Align::Centre);
+        }
+        v if v.chars().count() <= 2 && v.chars().all(|ch| ch.is_alphanumeric()) => {
+            c.stroke(2276.0, y + 40.0, 110.0, 66.7, 9.3, 2.7, MUTED);
+            c.text(v, 2276.0, y + 40.0, 110.0, 66.7, SEMI, 34.7, CREAM, Align::Centre);
+        }
+        v if v.starts_with('x') || v.ends_with('%') || v.ends_with(" m") || v.parse::<f32>().is_ok() => {
+            button(c, "<", 1789.3, y + 32.0, 85.3, 82.7, 29.3, false);
+            c.text(v, 1878.7, y + 14.7, 426.7, 117.3, SEMI, 34.7, GREEN, Align::Centre);
+            button(c, ">", 2309.3, y + 32.0, 85.3, 82.7, 29.3, false);
+        }
+        v => c.text(v, 1800.0, y, 586.7, 146.7, SEMI, 34.7, GREEN, Align::Right),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pages of a recorded run drawn to PNGs beside it: `HS040_SNAPS=<run folder>`, written to
+    /// `classic-NNNN.png` (every `HS040_EVERY`th state, default 10).
+    #[test]
+    #[ignore]
+    fn recorded_pages_drawn() {
+        let dir = std::path::PathBuf::from(std::env::var("HS040_SNAPS").expect("HS040_SNAPS"));
+        let every: usize = std::env::var("HS040_EVERY").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
+        let mut token = 0usize;
+        let input = GdiplusStartupInput { GdiplusVersion: 1, DebugEventCallback: 0, SuppressBackgroundThread: 0, SuppressExternalCodecs: 0 };
+        // SAFETY: GDI+ started for this test.
+        unsafe { GdiplusStartup(&mut token, &input, std::ptr::null_mut()) };
+        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "bin")).collect();
+        names.sort();
+        let mut pictures = Pictures::default();
+        let (w, h) = (2560usize, 1440usize);
+        let mut pixels = vec![0u32; w * h];
+        for (n, bin) in names.iter().enumerate() {
+            if n % every != 0 {
+                continue;
+            }
+            let head = std::fs::read_to_string(bin.with_extension("txt")).unwrap_or_default();
+            let Some(at) = head.split("@ 0x").nth(1).and_then(|s| usize::from_str_radix(s.split(',').next()?, 16).ok()) else { continue };
+            let r = super::super::regions(&std::fs::read(bin).unwrap()).unwrap();
+            let read = super::super::reader(&r);
+            let p = super::super::page(&read, at);
+            if p.title.is_empty() {
+                continue;
+            }
+            assert!(draw(&p, &mut pixels, w, h, &mut pictures));
+            let out = dir.join(format!("classic-{}.png", bin.file_stem().unwrap().to_string_lossy().trim_start_matches("state-")));
+            save(&mut pixels, w, h, &out);
+        }
+    }
+
+    fn save(pixels: &mut [u32], w: usize, h: usize, path: &std::path::Path) {
+        let clsid = windows_sys::core::GUID::from_u128(0x557cf406_1a04_11d3_9a73_0000f81ef32e);
+        let name = wide_z(&path.to_string_lossy());
+        let mut bitmap = std::ptr::null_mut();
+        // SAFETY: a bitmap over our pixels, saved and freed here.
+        unsafe {
+            GdipCreateBitmapFromScan0(w as i32, h as i32, (w * 4) as i32, PARGB, pixels.as_mut_ptr().cast(), &mut bitmap);
+            GdipSaveImageToFile(bitmap as *mut GpImage, name.as_ptr(), &clsid, std::ptr::null());
+            GdipDisposeImage(bitmap as *mut GpImage);
+        }
+    }
+}
