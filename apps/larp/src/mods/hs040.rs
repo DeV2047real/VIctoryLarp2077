@@ -194,6 +194,8 @@ mod hooks {
         }
         if classic {
             PADS_AT.store(base + GAME_PADS, Ordering::Relaxed);
+            // The pause menu's Homestead row opens its menu (`classic::live::open`).
+            larp_hle::pausemenu::set_homestead(crate::mods::classic::live::open);
             // SAFETY: the loaded Homestead's own import table.
             if unsafe { import(base, b"kernel32.dll", b"ReadProcessMemory", read_memory as *const () as usize, &REAL_READ) } {
                 tracing::info!("homestead 0.4.0: its read of the game's pad is ours (none while its menu is up)");
@@ -210,9 +212,12 @@ mod hooks {
 
     /// 0.4.0's `ReadProcessMemory`: its read of the game's pads fails while its menu is up, so the
     /// menu has only XInput, which is rc25's pad then (`classic::pad`); the game's own pad would
-    /// give it the D-pad and LB/RB as they are.
+    /// give it the D-pad and LB/RB as they are. While it is closed, both sticks pressed together
+    /// are taken out of what it reads: the menu opens from the pause menu's row, and L3+R3 stays
+    /// the game's (Focus).
     unsafe extern "system" fn read_memory(process: usize, at: usize, out: usize, len: usize, done: *mut usize) -> i32 {
-        if len == 0x20 && game_pad(at) && crate::mods::classic::live::menu_up() {
+        let pad = len == 0x20 && game_pad(at);
+        if pad && crate::mods::classic::live::menu_up() {
             if !done.is_null() {
                 // SAFETY: the caller's count.
                 unsafe { done.write(0) };
@@ -221,8 +226,23 @@ mod hooks {
         }
         // SAFETY: kernel32's, with the caller's arguments.
         let real: ReadMemory = unsafe { std::mem::transmute(REAL_READ.load(Ordering::Relaxed)) };
-        unsafe { real(process, at, out, len, done) }
+        let ok = unsafe { real(process, at, out, len, done) };
+        if pad && ok != 0 && out != 0 {
+            // The pad's buttons, the first four bytes (`FUN_18004ca40`): the sticks are 0x200 and 0x400.
+            let buttons = out as *mut u32;
+            // SAFETY: the caller's buffer, 0x20 bytes just read into.
+            unsafe {
+                let b = buttons.read_unaligned();
+                if b & GAME_STICKS == GAME_STICKS {
+                    buttons.write_unaligned(b & !GAME_STICKS);
+                }
+            }
+        }
+        ok
     }
+
+    /// Both sticks' buttons in the game's pad as 0.4.0 reads it.
+    const GAME_STICKS: u32 = 0x200 | 0x400;
 
     /// Whether `at` is one of the game's pads as 0.4.0 reads them.
     fn game_pad(at: usize) -> bool {

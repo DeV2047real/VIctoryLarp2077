@@ -22,6 +22,9 @@ pub const EXIT_KEY: &str = "LARP_PM_EXIT";
 /// The Achievements row, before Settings: only while Meritline (merged build) is loaded, which
 /// opens its page when the row is pressed (`crate::pausemenu`).
 pub const ACHIEVEMENTS_KEY: &str = "LARP_PM_ACHIEVEMENTS";
+/// The Homestead row, after Settings: only while Homestead 0.4.0 is loaded with rc25's look, which
+/// opens its menu when the row is pressed (`crate::pausemenu`). It has the user's house icon.
+pub const HOMESTEAD_KEY: &str = "LARP_PM_HOMESTEAD";
 
 /// The screen's row we copy, and what is changed in each copy.
 const SETTINGS_ROW: &[u8] = b"PREFAB_List_Item_Settings";
@@ -35,6 +38,7 @@ fn swaps(key: &str) -> Vec<(&'static [u8], Vec<u8>)> {
     let name: &[u8] = match key {
         OPTIONS_KEY => b"PREFAB_List_Item_LarpOptions",
         ACHIEVEMENTS_KEY => b"PREFAB_List_Item_LarpAchievements",
+        HOMESTEAD_KEY => b"PREFAB_List_Item_LarpHomestead",
         _ => b"PREFAB_List_Item_LarpExit",
     };
     vec![(SETTINGS_ROW, name.to_vec()), (SETTINGS_LABEL, key.as_bytes().to_vec())]
@@ -212,15 +216,20 @@ fn our_row(e: &Element, key: &str, icon: &str) -> Node {
 }
 
 /// Puts our two rows after the Settings row (and rows other mods put after it) in the list
-/// holding it, and with `achievements` the Achievements row before it; how many lists had one.
-fn insert(kids: &mut Vec<Node>, achievements: bool) -> usize {
+/// holding it, with `achievements` the Achievements row before it and with `homestead` the
+/// Homestead row first after it; how many lists had one.
+fn insert(kids: &mut Vec<Node>, achievements: bool, homestead: bool) -> usize {
     let mut done = 0;
     let mut i = 0;
     while i < kids.len() {
         if let Node::Element(e) = &kids[i]
             && is_settings_row(e)
         {
-            let rows = vec![our_row(e, OPTIONS_KEY, OPTIONS_ICON), our_row(e, EXIT_KEY, EXIT_ICON)];
+            let mut rows = vec![our_row(e, OPTIONS_KEY, OPTIONS_ICON), our_row(e, EXIT_KEY, EXIT_ICON)];
+            if homestead {
+                rows.insert(0, our_row(e, HOMESTEAD_KEY, HOME_ICON));
+            }
+            let added = rows.len();
             if achievements {
                 let row = our_row(e, ACHIEVEMENTS_KEY, ACHIEVEMENTS_ICON);
                 kids.insert(i, row);
@@ -239,11 +248,11 @@ fn insert(kids: &mut Vec<Node>, achievements: bool) -> usize {
             }
             kids.splice(at..at, rows);
             done += 1;
-            i = at + 2;
+            i = at + added;
             continue;
         }
         if let Node::Element(e) = &mut kids[i] {
-            done += insert(&mut e.kids, achievements);
+            done += insert(&mut e.kids, achievements, homestead);
         }
         i += 1;
     }
@@ -253,15 +262,15 @@ fn insert(kids: &mut Vec<Node>, achievements: bool) -> usize {
 /// The pause screen `bytes` with our rows in it; `None` for any other file, or a pause screen
 /// not as expected (no Settings row, or more than one).
 pub fn edit(bytes: &[u8]) -> Option<Vec<u8>> {
-    edit_with(bytes, crate::pausemenu::achievements_ready())
+    edit_with(bytes, crate::pausemenu::achievements_ready(), crate::pausemenu::homestead_ready())
 }
 
-fn edit_with(bytes: &[u8], achievements: bool) -> Option<Vec<u8>> {
+fn edit_with(bytes: &[u8], achievements: bool, homestead: bool) -> Option<Vec<u8>> {
     if !bytes.starts_with(b"RBF0") || !bytes.windows(SCREEN.len()).any(|w| w == SCREEN) {
         return None;
     }
     let mut doc = rbf::parse(bytes)?;
-    if insert(&mut doc.kids, achievements) != 1 {
+    if insert(&mut doc.kids, achievements, homestead) != 1 {
         return None;
     }
     rbf::write(&doc)
@@ -487,7 +496,7 @@ mod tests {
             ],
         );
         let screen = el("UIScreen", vec![Node::Element(el("Name", vec![text("SCRN_PauseMenu")])), Node::Element(list)]);
-        let out = edit_with(&write(&Doc { version: Some(1), kids: vec![Node::Element(screen)] }).unwrap(), false).unwrap();
+        let out = edit_with(&write(&Doc { version: Some(1), kids: vec![Node::Element(screen)] }).unwrap(), false, false).unwrap();
         let names: Vec<_> = rows(&out).iter().map(|r| r.child(b"Name").unwrap().text().unwrap().to_vec()).collect();
         assert_eq!(
             names,
@@ -515,7 +524,7 @@ mod tests {
         ));
         let list = el("Children", vec![row("PREFAB_List_Item_Settings", "PM_INDX_SET", "to_settings"), homestead]);
         let screen = el("UIScreen", vec![Node::Element(el("Name", vec![text("SCRN_PauseMenu")])), Node::Element(list)]);
-        let out = edit_with(&write(&Doc { version: Some(1), kids: vec![Node::Element(screen)] }).unwrap(), false).unwrap();
+        let out = edit_with(&write(&Doc { version: Some(1), kids: vec![Node::Element(screen)] }).unwrap(), false, false).unwrap();
         let rows = rows(&out);
         let icons: Vec<&Element> = rows[1].kids.iter().filter_map(|k| if let Node::Element(e) = k && e.name == b"Picture" { Some(e) } else { None }).collect();
         assert_eq!(icons.len(), 2);
@@ -530,7 +539,7 @@ mod tests {
 
     #[test]
     fn the_achievements_row_goes_before_settings_with_the_trophy() {
-        let out = edit_with(&screen(), true).unwrap();
+        let out = edit_with(&screen(), true, false).unwrap();
         let rows = rows(&out);
         let names: Vec<_> = rows.iter().map(|r| r.child(b"Name").unwrap().text().unwrap().to_vec()).collect();
         assert_eq!(
@@ -549,8 +558,33 @@ mod tests {
     }
 
     #[test]
+    fn the_homestead_row_goes_first_after_settings_with_the_house() {
+        let out = edit_with(&screen(), false, true).unwrap();
+        let rows = rows(&out);
+        let names: Vec<_> = rows.iter().map(|r| r.child(b"Name").unwrap().text().unwrap().to_vec()).collect();
+        assert_eq!(
+            names,
+            [
+                &b"PREFAB_List_Item_Map"[..],
+                b"PREFAB_List_Item_Settings",
+                b"PREFAB_List_Item_LarpHomestead",
+                b"PREFAB_List_Item_LarpOptions",
+                b"PREFAB_List_Item_LarpExit"
+            ]
+        );
+        assert_eq!(rows[2].child(b"Text").unwrap().text(), Some(HOMESTEAD_KEY.as_bytes()));
+        assert!(rows[2].child(b"Behaviors").unwrap().child(b"FlowOp").is_none());
+        let icons: Vec<&Element> = rows[2].kids.iter().filter_map(|k| if let Node::Element(e) = k && e.name == b"Picture" { Some(e) } else { None }).collect();
+        assert_eq!(icons.len(), 2);
+        for (icon, colour) in icons.iter().zip(["COLOR_TEXT_LIGHT_EMPHASIS_XHIGH", FOCUSED_COLOUR]) {
+            assert_eq!(icon.child(b"Data").unwrap().text(), Some(HOME_ICON.as_bytes()));
+            assert_eq!(icon.child(b"Color").unwrap().text(), Some(colour.as_bytes()));
+        }
+    }
+
+    #[test]
     fn our_rows_go_after_settings_labelled_and_without_its_link() {
-        let out = edit_with(&screen(), false).unwrap();
+        let out = edit_with(&screen(), false, false).unwrap();
         let rows = rows(&out);
         let names: Vec<_> = rows.iter().map(|r| r.child(b"Name").unwrap().text().unwrap().to_vec()).collect();
         assert_eq!(
