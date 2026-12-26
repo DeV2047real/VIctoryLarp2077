@@ -118,7 +118,8 @@ fn q(read: Read, at: usize) -> Option<u64> {
 pub fn text(read: Read, at: usize) -> Option<String> {
     let (cap, ptr, len) = (q(read, at)?, q(read, at + 8)? as usize, q(read, at + 16)?);
     let cap = if cap == BORROWED && len < 1 << 20 { len } else { cap };
-    if len > cap || cap >= 1 << 40 {
+    // No text of the page is near this long: a longer one is not a `String` (or is being changed).
+    if len > cap || len > 1 << 16 || cap >= 1 << 40 {
         return None;
     }
     if len == 0 {
@@ -387,7 +388,13 @@ mod tests {
             let Some(at) = head.split("@ 0x").nth(1).and_then(|s| usize::from_str_radix(s.split(',').next()?, 16).ok()) else { continue };
             let r = regions(&std::fs::read(&bin).unwrap()).unwrap();
             let read = reader(&r);
-            println!("{} {:#?}", bin.file_name().unwrap().to_string_lossy(), page(&read, at));
+            let p = page(&read, at);
+            if std::env::var_os("HS040_BRIEF").is_some() {
+                let kind = match &p.body { Body::Wheel(_) => "wheel", Body::Vehicles(_) => "vehicles", Body::List { .. } => "list", Body::Unknown => "?" };
+                println!("{} {:?} status {:?} tab {:?} {:?} chosen {:?} {} -> {:?}", bin.file_name().unwrap().to_string_lossy(), p.title, p.status, p.tab, p.tabs, p.chosen, kind, top_tab(&p));
+            } else {
+                println!("{} {:#?}", bin.file_name().unwrap().to_string_lossy(), p);
+            }
         }
     }
 }

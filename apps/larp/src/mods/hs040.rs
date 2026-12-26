@@ -155,6 +155,10 @@ mod hooks {
     fn read(at: usize, len: usize) -> Option<Vec<u8>> {
         use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // Nothing read is near this large (the canvas is 15 MB at 2560x1440): a length misread.
+        if len > 1 << 26 {
+            return None;
+        }
         let mut out = vec![0u8; len];
         let mut done = 0usize;
         // SAFETY: into our vector of that length; the kernel checks the source.
@@ -234,7 +238,8 @@ mod hooks {
             let _ = std::fs::write(dir.join(format!("state-{n:04}.out.txt")), text);
         }
         if CLASSIC.load(Ordering::Relaxed) {
-            classic(b, state);
+            // A fault of ours leaves 0.4.0's own picture rather than ending the game.
+            let _ = std::panic::catch_unwind(|| classic(b, state));
         }
         r
     }

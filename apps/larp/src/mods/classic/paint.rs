@@ -550,12 +550,14 @@ fn grid(c: &mut Canvas, p: &Page, rows: &[Row], chosen: Option<usize>, pictures:
     for (slot, i) in (first..rows.len().min(first + 3)).enumerate() {
         let r = &rows[i];
         let on = i == chosen;
+        // With the sort button focused, no card is lit.
+        let lit = on && !order;
         let x = 128.0 + 782.67 * slot as f32;
         c.fill(x, 454.7, 738.7, 736.0, 20.0, SHADOW);
-        c.fill(x, 441.3, 738.7, 733.3, 18.7, if on { CARD_ON } else { CARD });
+        c.fill(x, 441.3, 738.7, 733.3, 18.7, if lit { CARD_ON } else { CARD });
         c.image(pictures.get(&r.picture), x + 2.0, 443.0, 735.0, 420.0, 17.0);
         c.stroke(x + 0.7, 442.0, 737.3, 732.0, 17.0, 1.3, HAIR);
-        if on {
+        if lit {
             c.stroke(x - 3.3, 438.0, 745.3, 740.0, 19.3, 6.7, ACCENT);
         }
         pin(c, x + 59.3, 906.1, MUTED);
@@ -565,7 +567,7 @@ fn grid(c: &mut Canvas, p: &Page, rows: &[Row], chosen: Option<usize>, pictures:
         // Only the chosen home's price is in the page; the others show where they are.
         let price = if on { p.card.as_ref().and_then(|k| k.facts.iter().find(|f| f.0 == "Price")).map(|f| f.1.clone()) } else { None };
         c.text(price.as_deref().unwrap_or(&r.value), x + 36.0, 1072.0, 526.7, 72.0, SEMI, 40.0, ACCENT, Align::Left);
-        arrow(c, x + 693.4, 1107.3, if on { ACCENT } else { CREAM });
+        arrow(c, x + 693.4, 1107.3, if lit { ACCENT } else { CREAM });
     }
     // The pager.
     button(c, "‹", 1050.7, 1294.7, 96.0, 74.7, 29.3, false);
