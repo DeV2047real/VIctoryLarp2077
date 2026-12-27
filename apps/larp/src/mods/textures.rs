@@ -122,6 +122,8 @@ pub struct Stock {
     pub keys: Vec<u64>,
     /// The 16 bytes after the chunk table.
     pub after_table: [u8; 16],
+    /// The ETPF header: magic, ?, texture count, length of what follows the keys.
+    pub header: [u8; 16],
 }
 
 impl Stock {
@@ -167,7 +169,8 @@ impl Stock {
         let records = read(etpf + 16, n * 16)?;
         let keys: Vec<u64> = read(etpf + 16 + n as u64 * 16, n * 8)?.chunks_exact(8).map(|c| u64_at(c, 0)).collect();
         let after_table = read(16 + count as u64 * 8, 16)?.try_into().unwrap();
-        let stock = Self { file_size, size_word: u64_at(&head, 8), chunks, etpf, records, keys, after_table };
+        let header = eh[..16].try_into().unwrap();
+        let stock = Self { file_size, size_word: u64_at(&head, 8), chunks, etpf, records, keys, after_table, header };
         stock.check()?;
         Ok(stock)
     }
@@ -195,6 +198,8 @@ pub struct Plan {
     /// The bytes plain reads of the head and chunk table get.
     pub head_len: u64,
     pub replaced: usize,
+    /// The keys of added textures, whose base mips the script tick requests ([`BaseMips`]).
+    pub added: Vec<u64>,
     pub skipped: Vec<String>,
 }
 
@@ -202,7 +207,6 @@ pub struct Plan {
 pub fn plan(stock: &Stock, items: &[&Item]) -> Result<Plan, String> {
     stock.check()?;
     let count = stock.chunks.len();
-    let n = stock.keys.len();
     let vsize = stock.virtual_size();
     let mut records = stock.records.clone();
     let mut words: Vec<u64> = stock.chunks[..count - 1].to_vec();
@@ -211,15 +215,29 @@ pub fn plan(stock: &Stock, items: &[&Item]) -> Result<Plan, String> {
     let file_of = |v: u64| stock.file_size + (v - vsize);
     let mut skipped = Vec::new();
     let mut replaced = 0;
-    for item in items {
+    let mut keys = stock.keys.clone();
+    let mut added = Vec::new();
+    // Replacements keep their places; additions go after the last key, in key order (as VISE).
+    let ordered = items.iter().filter(|i| !i.add).chain(items.iter().filter(|i| i.add));
+    for item in ordered {
         let name = item.path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned());
-        if item.add {
-            skipped.push(format!("{name}: adds a texture (not supported yet)"));
-            continue;
-        }
-        let Ok(idx) = stock.keys.binary_search(&item.key) else {
-            skipped.push(format!("{name}: {:016X} is not in this pool", item.key));
-            continue;
+        let idx = if item.add {
+            if keys.last().is_some_and(|&last| item.key <= last) {
+                skipped.push(format!("{name}: the new key {:016X} does not sort after the pool's last key", item.key));
+                continue;
+            }
+            keys.push(item.key);
+            records.extend_from_slice(&[0; 16]);
+            added.push(item.key);
+            keys.len() - 1
+        } else {
+            match stock.keys.binary_search(&item.key) {
+                Ok(idx) => idx,
+                Err(_) => {
+                    skipped.push(format!("{name}: {:016X} is not in this pool", item.key));
+                    continue;
+                }
+            }
         };
         let aligned = va.div_ceil(item.align) * item.align;
         if aligned != va {
@@ -239,10 +257,23 @@ pub fn plan(stock: &Stock, items: &[&Item]) -> Result<Plan, String> {
             words.push(chunk_word(file_of(va), va));
             va += u64::from(piece);
         }
-        replaced += 1;
+        if !item.add {
+            replaced += 1;
+        }
     }
-    if replaced == 0 {
+    if replaced + added.len() == 0 {
         return Err("nothing to change".into());
+    }
+    // The title packs the texture's index above a 15-bit slot in a texture-set reference
+    // (1.0.2.1 title+0x513FF10): an added one must not alias another (VISE's limit).
+    if !added.is_empty() && keys.len() > 0x8000 {
+        return Err("the added textures' indices do not fit a texture-set reference".into());
+    }
+    // The directory grows by 24 bytes a texture, into what follows the keys (header +12 gives its
+    // length; the title's loader skips it, title+0x3BDD5F4): it has to fit there.
+    let skip = u64::from(u32_at(&stock.header, 12));
+    if added.len() as u64 * 24 > skip {
+        return Err("the added textures do not fit in the pool's directory".into());
     }
     let end = stock.chunks[count - 1];
     words.push(chunk_word(file_of(va), va) | (end & !((1u64 << 52) - 1)) | (end & (15 << 26)));
@@ -273,11 +304,16 @@ pub fn plan(stock: &Stock, items: &[&Item]) -> Result<Plan, String> {
     prefix.extend_from_slice(&after_table);
     prefix.resize(new_etpf as usize, 0);
 
-    let dir = 16 + n as u64 * 16;
+    let n1 = keys.len() as u64;
+    let mut header = stock.header;
+    header[8..12].copy_from_slice(&(n1 as u32).to_le_bytes());
+    let key_bytes: Vec<u8> = keys.iter().flat_map(|k| k.to_le_bytes()).collect();
+    let dir = 16 + n1 * 24;
     let mut pieces = vec![
         Piece { at: 0, len: new_etpf, source: Source::Bytes(prefix.into()) },
-        Piece { at: new_etpf, len: 16, source: Source::Base(stock.etpf) },
-        Piece { at: new_etpf + 16, len: n as u64 * 16, source: Source::Bytes(records.into()) },
+        Piece { at: new_etpf, len: 16, source: Source::Bytes(header.to_vec().into()) },
+        Piece { at: new_etpf + 16, len: n1 * 16, source: Source::Bytes(records.into()) },
+        Piece { at: new_etpf + 16 + n1 * 16, len: n1 * 8, source: Source::Bytes(key_bytes.into()) },
         Piece { at: new_etpf + dir, len: stock.file_size - (stock.etpf + dir), source: Source::Base(stock.etpf + dir) },
     ];
     let mut at = stock.file_size + delta;
@@ -286,7 +322,191 @@ pub fn plan(stock: &Stock, items: &[&Item]) -> Result<Plan, String> {
         at += len;
     }
     let head_len = ((0x101f + new_count * 8) & !0xfff).min(at);
-    Ok(Plan { pieces, head_len, replaced, skipped })
+    Ok(Plan { pieces, head_len, replaced, added, skipped })
+}
+
+/// Added textures' base mips, requested through the title's texture sets on the script tick
+/// (VISE vise-textures' `BaseMipSet`, 1.0.2.1): a cloned shader slot names an added key without
+/// a reference that would stream it in, so a tier-zero set holds its base mips for the session.
+pub mod base_mips {
+    use std::sync::Mutex;
+
+    const FIND: usize = 0x4F6_6960;
+    const REQUEST: (usize, u64) = (0x2E_AEB0, 0x8348_5355_5756_5641);
+    const LOADED: (usize, u64) = (0x4E3_EE00, 0x4804_A8D4_C105_8B48);
+    const SET_POOL: usize = 0x98C_C208;
+    const NODE_POOL: usize = 0x98C_C210;
+    const ENTRY_POOL: usize = 0x98D_26A0;
+    const SET_QUEUE: usize = 0x98C_C258;
+    const SET_STORAGE: usize = 0x98C_C2C8;
+    const NODE_STORAGE: usize = 0x98C_C2D8;
+    /// The title copies a set's keys onto its stack and packs their count in 14 bits.
+    const MAX_KEYS: usize = 256;
+    const INVALID: u32 = 0x8000_0000;
+
+    #[repr(C)]
+    struct Keys {
+        data: *const u64,
+        count: u32,
+    }
+
+    struct Api {
+        find: extern "C" fn(u64) -> *const std::ffi::c_void,
+        request: extern "C" fn(*mut u32, *const Keys, u8, u8, u8),
+        loaded: extern "C" fn(u32) -> bool,
+    }
+
+    struct Set {
+        pool: String,
+        keys: Vec<u64>,
+        handle: u32,
+        resident: bool,
+    }
+
+    struct State {
+        base: usize,
+        api: Option<Api>,
+        owner: u64,
+        sets: Vec<Set>,
+        wait: f64,
+        failed: bool,
+    }
+
+    static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+    fn word(base: usize, rva: usize) -> u64 {
+        // SAFETY: a mapped address of the title's image.
+        unsafe { std::ptr::read_unaligned((base + rva) as *const u64) }
+    }
+
+    /// The start of `find`: its thread-block load (`mov rax, gs:[0x58]`) may be a call to the
+    /// loader's thunk and a 4-byte nop where the title is mapped as a library.
+    fn is_find(code: &[u8]) -> bool {
+        const STOCK: [u8; 23] = [
+            0x56, 0x48, 0x83, 0xEC, 0x20, 0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0x00, 0x00, 0x00, 0x48, 0x89, 0xCE, 0x48,
+            0x8B, 0x00, 0x83, 0xB8, 0x20,
+        ];
+        let redirected = code[5] == 0xE8 && code[10..14] == [0x0F, 0x1F, 0x40, 0x00];
+        code[..5] == STOCK[..5] && (redirected || code[5..14] == STOCK[5..14]) && code[14..23] == STOCK[14..23]
+    }
+
+    fn bind(base: usize) -> Option<Api> {
+        // SAFETY: 23 bytes of the title's code.
+        let code = unsafe { std::slice::from_raw_parts((base + FIND) as *const u8, 23) };
+        if !is_find(code) || word(base, REQUEST.0) != REQUEST.1 || word(base, LOADED.0) != LOADED.1 {
+            return None;
+        }
+        // SAFETY: the title's functions, their first bytes checked.
+        unsafe {
+            Some(Api {
+                find: std::mem::transmute::<usize, extern "C" fn(u64) -> *const std::ffi::c_void>(base + FIND),
+                request: std::mem::transmute::<usize, extern "C" fn(*mut u32, *const Keys, u8, u8, u8)>(base + REQUEST.0),
+                loaded: std::mem::transmute::<usize, extern "C" fn(u32) -> bool>(base + LOADED.0),
+            })
+        }
+    }
+
+    /// Room in the title's pools for a set of `count` keys (its allocator traps when full).
+    fn can_request(base: usize, count: usize) -> bool {
+        let available = |rva: usize, needed: usize| {
+            let pool = word(base, rva) as usize;
+            if pool == 0 {
+                return false;
+            }
+            // SAFETY: the title's pool header (capacity in the high half at +8, used at +16).
+            let (capacity, used) = unsafe {
+                (std::ptr::read_unaligned((pool + 8) as *const u64) >> 32, u64::from(std::ptr::read_unaligned((pool + 16) as *const u32)))
+            };
+            capacity >= used + needed as u64
+        };
+        word(base, SET_STORAGE) != 0
+            && word(base, NODE_STORAGE) != 0
+            && word(base, SET_QUEUE + 8) != 0
+            && word(base, SET_QUEUE + 0x20) != 0
+            && (word(base, SET_QUEUE) >> 32) & 0xFFFF != 0xFFFF
+            && available(SET_POOL, 1)
+            && available(NODE_POOL, count)
+            && available(ENTRY_POOL, count)
+    }
+
+    /// Holds `keys` (per pool) for requests once the title has their pools' index.
+    pub fn start(base: usize, keys: Vec<(String, Vec<u64>)>) {
+        let sets: Vec<Set> = keys
+            .into_iter()
+            .flat_map(|(pool, keys)| {
+                keys.chunks(MAX_KEYS).map(|c| Set { pool: pool.clone(), keys: c.to_vec(), handle: INVALID, resident: false }).collect::<Vec<_>>()
+            })
+            .collect();
+        if sets.is_empty() || base == 0 {
+            return;
+        }
+        *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State { base, api: None, owner: 0, sets, wait: 0.0, failed: false });
+        larp_hle::script::on_tick(std::sync::Arc::new(tick));
+    }
+
+    fn tick(dt: f64) {
+        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(st) = guard.as_mut() else { return };
+        st.wait -= dt;
+        if st.failed || st.wait > 0.0 || st.sets.iter().all(|s| s.resident) {
+            return;
+        }
+        st.wait = 0.25;
+        if st.api.is_none() {
+            st.api = bind(st.base);
+            if st.api.is_none() {
+                st.failed = true;
+                tracing::warn!("mod textures: the title's texture-set functions are not as expected; added textures' base mips not requested");
+                return;
+            }
+        }
+        // Handles index one instance of the title's set pools, which it can make again.
+        let owner = word(st.base, SET_POOL);
+        if st.owner != 0 && owner != st.owner {
+            for s in &mut st.sets {
+                s.handle = INVALID;
+                s.resident = false;
+            }
+            st.owner = 0;
+        }
+        let (base, api) = (st.base, st.api.as_ref().unwrap());
+        for s in &mut st.sets {
+            if s.resident {
+                continue;
+            }
+            if s.handle & 0x1FFF_FFFF != 0 {
+                s.resident = (api.loaded)(s.handle);
+                if s.resident {
+                    tracing::info!(pool = s.pool, textures = s.keys.len(), "mod textures: added textures' base mips loaded");
+                }
+                continue;
+            }
+            // The keys go in the index before it is published: wait until the title finds them all.
+            if s.keys.iter().any(|&k| (api.find)(k).is_null()) || !can_request(base, s.keys.len()) {
+                continue;
+            }
+            st.owner = owner;
+            let keys = Keys { data: s.keys.as_ptr(), count: s.keys.len() as u32 };
+            (api.request)(&mut s.handle, &keys, 0, 0, 0);
+            tracing::info!(pool = s.pool, textures = s.keys.len(), "mod textures: added textures' base mips requested");
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn keys_layout_and_find_check() {
+        assert_eq!(std::mem::offset_of!(Keys, count), 8);
+        let mut stock = [
+            0x56, 0x48, 0x83, 0xEC, 0x20, 0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0x00, 0x00, 0x00, 0x48, 0x89, 0xCE, 0x48,
+            0x8B, 0x00, 0x83, 0xB8, 0x20,
+        ];
+        assert!(is_find(&stock));
+        stock[5] = 0xE8;
+        stock[10..14].copy_from_slice(&[0x0F, 0x1F, 0x40, 0x00]);
+        assert!(is_find(&stock));
+        stock[20] = 0;
+        assert!(!is_find(&stock));
+    }
 }
 
 /// Every `.dgtex` under `dir`, sorted by path.
@@ -354,7 +574,7 @@ fn head_dir() -> PathBuf {
 }
 
 /// Plans and serves every mod's texture changes. Call before the title runs (1.0.2.1).
-pub fn start(game_dir: Option<&Path>) {
+pub fn start(game_dir: Option<&Path>, image_base: usize) {
     if std::env::var("LARP_MOD_TEXTURES").is_ok_and(|v| v.trim() == "0") {
         tracing::info!("mod textures: off (LARP_MOD_TEXTURES=0)");
         return;
@@ -375,6 +595,7 @@ pub fn start(game_dir: Option<&Path>) {
     let heads = head_dir();
     let _ = std::fs::create_dir_all(&heads);
     let (mut served, mut textures) = (0, 0);
+    let mut added = Vec::new();
     for (key, items) in pools {
         let rel = items[0].pool.clone();
         let path = game_dir.join(&rel);
@@ -418,12 +639,16 @@ pub fn start(game_dir: Option<&Path>) {
             continue;
         }
         overlay.set_head(head_path, planned.head_len);
-        tracing::info!(pool = rel, replaced = planned.replaced, len = overlay.len(), "mod textures: pool changed");
+        tracing::info!(pool = rel, replaced = planned.replaced, added = planned.added.len(), len = overlay.len(), "mod textures: pool changed");
+        if !planned.added.is_empty() {
+            added.push((rel.clone(), planned.added.clone()));
+        }
         larp_hle::overlay::add(&path, overlay);
         served += 1;
-        textures += planned.replaced;
+        textures += planned.replaced + planned.added.len();
     }
     tracing::info!(files = files.len(), pools = served, textures, ms = started.elapsed().as_millis() as u64, "mod textures: ready");
+    base_mips::start(image_base, added);
 }
 
 #[cfg(test)]
@@ -467,6 +692,7 @@ mod tests {
         let e = etpf as usize;
         file[e..e + 4].copy_from_slice(b"ETPF");
         file[e + 8..e + 12].copy_from_slice(&2u32.to_le_bytes());
+        file[e + 12..e + 16].copy_from_slice(&48u32.to_le_bytes());
         for (i, k) in [10u64, 20].iter().enumerate() {
             file[e + 16 + i * 16..e + 32 + i * 16].copy_from_slice(&[i as u8 + 1; 16]);
             file[e + 48 + i * 8..e + 56 + i * 8].copy_from_slice(&k.to_le_bytes());
@@ -475,7 +701,7 @@ mod tests {
             *b = (i % 251) as u8;
         }
         let records = file[e + 16..e + 48].to_vec();
-        (Stock { file_size, size_word: (0x16 << 56) | vsize, chunks, etpf, records, keys: vec![10, 20], after_table: [0; 16] }, file)
+        (Stock { file_size, size_word: (0x16 << 56) | vsize, chunks, etpf, records, keys: vec![10, 20], after_table: [0; 16], header: file[e..e + 16].try_into().unwrap() }, file)
     }
 
     #[test]
@@ -527,6 +753,35 @@ mod tests {
         assert_eq!(p.head_len, 4096);
     }
 
+    #[test]
+    fn an_addition_goes_after_the_last_key_with_its_record() {
+        let (stock, file) = stock();
+        let tmp = std::env::temp_dir().join(format!("larp-dgtex-add-{}", std::process::id()));
+        let data: Vec<u8> = (0..4096u32).map(|i| (i * 3) as u8).collect();
+        let mut body = dgtex(30, "p.ttpf", &[4096]);
+        body[8..12].copy_from_slice(&2u32.to_le_bytes());
+        body.extend_from_slice(&data);
+        std::fs::write(&tmp, &body).unwrap();
+        let item = parse(&body[..512], body.len() as u64, tmp.clone()).unwrap();
+        assert!(item.add);
+        let low = Item { key: 5, ..item.clone() };
+        let p = plan(&stock, &[&low, &item]).unwrap();
+        assert_eq!((p.replaced, p.added.clone(), p.skipped.len()), (0, vec![30], 1));
+        let o = Overlay::new("p".into(), p.pieces).unwrap();
+        let mut all = vec![0u8; o.len() as usize];
+        o.read(&mut all, 0, |dst, at| {
+            dst.copy_from_slice(&file[at as usize..][..dst.len()]);
+            Ok(())
+        })
+        .unwrap();
+        std::fs::remove_file(&tmp).ok();
+        let new = Stock::read_bytes(&all).unwrap();
+        assert_eq!(new.keys, vec![10, 20, 30]);
+        assert_eq!(u32_at(&new.header, 8), 3);
+        assert_eq!(new.records[..32], stock.records[..]);
+        assert_eq!(u64::from(u32_at(&new.records, 32 + 8) & 0x1F_FFFF) * 4096, 12288);
+    }
+
     /// The real pack against the real game (both outside the repository), read only.
     #[test]
     fn the_real_pools_plan_when_present() {
@@ -569,6 +824,7 @@ impl Stock {
             records: b[e + 16..e + 16 + n * 16].to_vec(),
             keys: b[e + 16 + n * 16..e + 16 + n * 24].chunks_exact(8).map(|c| u64_at(c, 0)).collect(),
             after_table: b[16 + count * 8..32 + count * 8].try_into().unwrap(),
+            header: b[e..e + 16].try_into().unwrap(),
         };
         s.check()?;
         Ok(s)

@@ -378,6 +378,25 @@ fn rename(path: *const c_char, len: usize, to: &[u8]) -> bool {
 ///
 /// # Safety
 /// `path` is null or a NUL-terminated string the title passed.
+/// [nvfix] With `LARP_DUMP_LAYOUTS=1`, each layout the title opens from memory, once, to
+/// `%LOCALAPPDATA%\larp\logs\layouts\<length>-<hash>.rbf` (to see what a layout of the title's has).
+fn dump(bytes: &[u8]) {
+    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let Some(dir) = DIR.get_or_init(|| {
+        std::env::var("LARP_DUMP_LAYOUTS").is_ok_and(|v| v.trim() == "1").then_some(())?;
+        let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("larp").join("logs").join("layouts");
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir)
+    }) else {
+        return;
+    };
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let path = dir.join(format!("{}-{hash:016x}.rbf", bytes.len()));
+    if !path.exists() {
+        let _ = std::fs::write(path, bytes);
+    }
+}
+
 pub unsafe fn swap(path: *const c_char) -> bool {
     if path.is_null() {
         return false;
@@ -393,11 +412,14 @@ pub unsafe fn swap(path: *const c_char) -> bool {
         return false;
     }
     let Some(bytes) = copy(at, len) else { return false };
+    dump(&bytes);
     let has = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
     let (what, change): (_, fn(&[u8]) -> Option<Vec<u8>>) = if has(SCREEN) {
         ("pause menu", edit)
     } else if crate::phonelayout::is_home(&bytes) && crate::phonelayout::on() {
         ("phone", crate::phonelayout::edit)
+    } else if crate::phonelayout::is_tile(&bytes) && crate::phonelayout::on() {
+        ("phone app tile", crate::phonelayout::round_tiles)
     } else if has(crate::maplayout::MARK) && crate::maplayout::on() {
         ("pause map", crate::maplayout::edit)
     } else if len == crate::weaponwheel::LAYOUT_SIZE && crate::weaponwheel::style().is_some() {

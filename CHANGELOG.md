@@ -6,6 +6,16 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Mod models, added textures and the phone's square focus.** A mod's `mods\stream` folder (Real Florida
+  Overhaul's 3D models: `.zdr`, `.zdd`, `.zft`, `.ztyp`) is streamed the way VISE's vise-vfs does it, without VISE:
+  the title's streaming registration (1.0.2.1, its bytes checked) takes the loose file in place of the archive's entry
+  of the same type and name, a model only with the stock one's hash and resource version and keeping its texture
+  dependencies; on the script tick an asset not yet loaded is swapped, a new one is registered, and an added `.ztyp`
+  gets its archetypes requested. Files in an `addon` folder are added at the first archive mount. Animations, maps
+  and bounds are not taken. `.dgtex` files that add a texture are now served too: the pool's index gets the new key
+  after its last one, and on the script tick the game's texture sets keep their base mips loaded. The phone's
+  selected app is outlined by a rounded square, as the Florida app icons are, instead of a circle. Not yet: Florida's
+  map icons and logo pins, The Big W. `LARP_MOD_STREAM=0` turns the stream folder off.
 * **Real Florida Overhaul and VISE plugins without VISE.** The runner now hooks the title's script interpreter
   (1.0.2.1, its bytes checked) for a once-a-frame tick on the script thread, with native calls by hash. A VISE `.asi`
   in the mods folder that exports `vise_plugin_init` (the volumetric drift smoke, `fumee_drift.asi`) gets a VISE host
@@ -14,7 +24,7 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   store, brand and phone app names in the game's language, with its `user_*.luau` settings. Its texture changes
   (`.dgtex`, also `mods\textures\`) are served by the runner's own DirectStorage: each changed pool is read in a new
   layout whose texture data comes from the mod's files as the game asks (no copy in memory), and the pool's head
-  from a small file in `cache\mod-textures`. Not yet: added textures, `mods\stream`, map icons, The Big W.
+  from a small file in `cache\mod-textures`.
   `LARP_REAL_FLORIDA=0` and `LARP_MOD_TEXTURES=0` turn them off.
 * **Homestead 0.4.0 with rc25's look.** With Homestead 0.4.0 installed, its menu is drawn the way rc25 drew its page:
   the HOMESTEAD header with Listings, My homes, Garages, Vehicles and Settings, the listing cards, a home's page over
