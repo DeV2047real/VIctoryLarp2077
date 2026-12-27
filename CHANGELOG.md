@@ -6,6 +6,16 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Real Florida Overhaul and VISE plugins without VISE.** The runner now hooks the title's script interpreter
+  (1.0.2.1, its bytes checked) for a once-a-frame tick on the script thread, with native calls by hash. A VISE `.asi`
+  in the mods folder that exports `vise_plugin_init` (the volumetric drift smoke, `fumee_drift.asi`) gets a VISE host
+  with logging, the tick, natives and the game image; anything else it asks for is answered "not supported". Real
+  Florida Overhaul installed as `mods\real-florida\` (its `scripts\` and `mods\textures\`) gets its place, street,
+  store, brand and phone app names in the game's language, with its `user_*.luau` settings. Its texture changes
+  (`.dgtex`, also `mods\textures\`) are served by the runner's own DirectStorage: each changed pool is read in a new
+  layout whose texture data comes from the mod's files as the game asks (no copy in memory), and the pool's head
+  from a small file in `cache\mod-textures`. Not yet: added textures, `mods\stream`, map icons, The Big W.
+  `LARP_REAL_FLORIDA=0` and `LARP_MOD_TEXTURES=0` turn them off.
 * **Homestead 0.4.0 with rc25's look.** With Homestead 0.4.0 installed, its menu is drawn the way rc25 drew its page:
   the HOMESTEAD header with Listings, My homes, Garages, Vehicles and Settings, the listing cards, a home's page over
   its picture, the settings sections and rows with their pills, arrows and key boxes, Back and the key hints. 0.4.0

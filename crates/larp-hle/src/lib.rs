@@ -14,6 +14,7 @@
 pub mod district;
 pub mod filelog;
 pub mod firstperson;
+pub mod labels;
 mod host;
 pub mod maplayout;
 pub mod weaponwheel;
@@ -21,6 +22,7 @@ mod wheelshapes;
 pub mod modules;
 pub mod mouselook;
 pub mod native_actions;
+pub mod overlay;
 pub mod pauselayout;
 pub mod pausemenu;
 pub mod phonelayout;
@@ -29,6 +31,7 @@ pub mod population;
 mod registry;
 pub mod rainrange;
 pub mod rbf;
+pub mod script;
 pub mod runtime;
 pub mod settings;
 // Ported from larpcity/larp v1.3.0 (#3179): rescues the title's spatial audio setup when the

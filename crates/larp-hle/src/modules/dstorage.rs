@@ -139,7 +139,7 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         return E_INVALIDARG;
     }
     // Goes through `files`, so paths on our virtual drives work too.
-    let handle = super::files::CreateFileW(
+    let handle = super::files::open_unlaid(
         path,
         GENERIC_READ,
         FILE_SHARE_READ,
@@ -161,8 +161,20 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     tracing::debug!(archive = basename(&name), iid = iid_text(iid), "dstorage: file opened");
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
-    let id = store::FileId::of(&name, &file);
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(file, id));
+    // [nvfix] A mod's new layout of the file (`crate::overlay`): its length, and nothing stored.
+    let host_name = {
+        let wide: Vec<u16> = name.encode_utf16().collect();
+        super::files::translate(&wide).map_or(name.clone(), |h| String::from_utf16_lossy(&h[..h.len().saturating_sub(1)]))
+    };
+    let overlay = crate::overlay::find(&host_name);
+    let id = if overlay.is_some() { None } else { store::FileId::of(&name, &file) };
+    let mut state = File::new(file, id);
+    if let Some(overlay) = overlay {
+        tracing::info!(archive = basename(&name), len = overlay.len(), "dstorage: opened with a mod's overlay");
+        state.length = Some(overlay.len());
+        state.overlay = Some(overlay);
+    }
+    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
     put(out, file)
 }
 
@@ -311,6 +323,8 @@ struct File {
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
+    /// [nvfix] A mod's new layout of the file, read in place of its bytes.
+    overlay: Option<std::sync::Arc<crate::overlay::Overlay>>,
 }
 
 impl File {
@@ -325,6 +339,7 @@ impl File {
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
             id,
+            overlay: None,
         }
     }
 
@@ -2318,6 +2333,19 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     }
     // SAFETY: a file object we created; the title keeps it open.
     let entry = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
+    if let Some(overlay) = &entry.overlay {
+        let mut failed = None;
+        let result = overlay.read(out, request.offset, |dst, at| {
+            read_exact_at(entry.reader(), dst, at).map_err(|(_, hr)| {
+                failed = Some(hr);
+                std::io::Error::other("reading the file under an overlay")
+            })
+        });
+        return result.map_err(|error| {
+            let hr = failed.unwrap_or_else(|| if error.kind() == std::io::ErrorKind::UnexpectedEof { END_OF_FILE } else { from_win32(&error) });
+            fail_with_read(request, hr, "reading the source (mod overlay)", None)
+        });
+    }
     let result = read_exact_at(entry.reader(), out, request.offset);
     result.map_err(|(done, hr)| fail_with_read(request, hr, "reading the source", Some(done)))
 }
