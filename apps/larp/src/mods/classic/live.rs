@@ -36,6 +36,10 @@ static OPENING: Mutex<Option<Instant>> = Mutex::new(None);
 /// the menu only once both have been held 650 ms with the game in front; a shorter press does
 /// nothing, so the hold has room for a slow script tick on top.
 const OPEN_HOLD: std::time::Duration = std::time::Duration::from_millis(900);
+/// The sticks let go between holds, so 0.4.0 takes the next as a new one.
+const OPEN_GAP: std::time::Duration = std::time::Duration::from_millis(250);
+/// Holds tried before the row's request is given up (each one when the last opened nothing).
+const OPEN_TRIES: u32 = 3;
 /// The sticks' buttons in XInput.
 const STICKS: u16 = 0x0040 | 0x0080;
 
@@ -51,7 +55,7 @@ pub fn open() -> bool {
 /// The pause menu's row asked for 0.4.0's menu (when), and whether it has come up since.
 static FROM_PAUSE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
 /// How long the row's request waits for the menu to come up.
-const FROM_PAUSE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const FROM_PAUSE_WAIT: std::time::Duration = std::time::Duration::from_millis(4000);
 
 /// Whether 0.4.0 is to take the game as not paused: from the row's press until the menu it opened
 /// is closed again (or has not come up in time). 0.4.0 opens nothing while the game is paused.
@@ -60,21 +64,40 @@ pub fn from_pause() -> bool {
     let Some((at, seen)) = *g else { return false };
     let up = menu_up();
     let on = up || (!seen && at.elapsed() < FROM_PAUSE_WAIT);
+    if up && !seen {
+        tracing::info!(after_ms = at.elapsed().as_millis() as u64, "homestead 0.4.0: its menu came up for the pause menu's row");
+    } else if !on && seen {
+        tracing::info!("homestead 0.4.0: its menu from the pause menu's row closed");
+    } else if !on {
+        tracing::warn!("homestead 0.4.0: its menu did not come up for the pause menu's row");
+    }
     *g = on.then_some((at, seen || up));
     on
 }
 
-/// Whether 0.4.0 is being shown both sticks for `open`.
+/// Whether 0.4.0 is being shown both sticks for `open`: held `OPEN_HOLD`, let go `OPEN_GAP`, up
+/// to `OPEN_TRIES` times, until its menu is up.
 fn opening() -> bool {
     let mut g = OPENING.lock().unwrap_or_else(|e| e.into_inner());
-    match *g {
-        Some(at) if at.elapsed() < OPEN_HOLD => true,
-        Some(_) => {
+    let Some(at) = *g else { return false };
+    match hold_at(at.elapsed(), menu_up()) {
+        Some(held) => held,
+        None => {
             *g = None;
             false
         }
-        None => false,
     }
+}
+
+/// `elapsed` since the row's press: whether both sticks are held then, or `None` once the request
+/// is over (the menu up, or every try made).
+fn hold_at(elapsed: std::time::Duration, up: bool) -> Option<bool> {
+    let each = OPEN_HOLD + OPEN_GAP;
+    if up || elapsed >= each * OPEN_TRIES {
+        return None;
+    }
+    let into = elapsed.as_nanos() % each.as_nanos();
+    Some(into < OPEN_HOLD.as_nanos())
 }
 /// The thread 0.4.0 draws its menu on.
 static PAINTER_THREAD: AtomicU32 = AtomicU32::new(0);
@@ -96,8 +119,8 @@ pub unsafe fn over_canvas(page: Option<Page>, pixels: *mut u32, len: usize, widt
         let page = page.or_else(|| s.page.clone());
         let Some(page) = page else { return };
         s.page = Some(page.clone());
-        // On the way to the tab L1 or R1 chose, the pages 0.4.0 passes are not shown: the last stands.
-        let passing = s.pad.heading().is_some_and(|to| super::top_tab(&page) != Some(to));
+        // On the way to the tab L1 or R1 chose, or to the button the D-pad chose, the pages 0.4.0 passes are not shown: the last stands.
+        let passing = s.pad.heading().is_some_and(|to| super::top_tab(&page) != Some(to)) || s.pad.passing_button(&page);
         let order = s.pad.order_focused();
         let stale = s.drawn.as_ref() != Some(&page) || s.order != order;
         let fits = s.size == (width, height) && s.picture.len() == len;
@@ -171,10 +194,6 @@ pub unsafe fn pad(out: *mut u8) -> bool {
         // The menu closed: both sticks only from the pause menu's row, so the game keeps L3+R3 (Focus).
         let mut b = real.buttons;
         if opening() {
-            static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if TOLD.fetch_add(1, Ordering::Relaxed) < 3 {
-                tracing::info!("homestead 0.4.0: shown both sticks for the pause menu's row");
-            }
             b |= STICKS;
         } else if b & STICKS == STICKS {
             b &= !STICKS;
@@ -242,4 +261,29 @@ fn redraw(window: HWND) {
             ReleaseDC(std::ptr::null_mut(), screen);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn the_row_holds_both_sticks_lets_go_and_tries_again_until_the_menu_is_up() {
+        let ms = Duration::from_millis;
+        assert_eq!(hold_at(ms(0), false), Some(true));
+        assert_eq!(hold_at(ms(899), false), Some(true));
+        assert_eq!(hold_at(ms(900), false), Some(false));
+        assert_eq!(hold_at(ms(1149), false), Some(false));
+        assert_eq!(hold_at(ms(1150), false), Some(true));
+        assert_eq!(hold_at(ms(2300), false), Some(true));
+        assert_eq!(hold_at(ms(3449), false), Some(false));
+        assert_eq!(hold_at(ms(3450), false), None);
+        assert_eq!(hold_at(ms(500), true), None);
+        assert!(each_try_fits_the_wait());
+    }
+
+    fn each_try_fits_the_wait() -> bool {
+        (OPEN_HOLD + OPEN_GAP) * OPEN_TRIES < FROM_PAUSE_WAIT
+    }
 }
