@@ -240,12 +240,13 @@ fn icon(app: &App, width: f64, picture: Vec<Node>) -> Node {
     tint.kids.push(whole("Alpha", 15));
     let highlight = class(
         "Item",
-        "UICircle",
+        "UIRectangle",
         vec![
             placed(0.0, 0.0, 144.0, 144.0),
             bindings(vec![follows("Visible", "^.^.BehaviorSet.Behaviors.focusable.Focused", false)]),
             text("Style", "APP_TILE_FOCUSED"),
             text("Name", "CIRC_App_Highlight"),
+            corners(TILE_RADIUS),
         ],
     );
     let mut drawn = vec![highlight, circle("CIRC_Icon", placed(8.0, 8.0, 128.0, 128.0), "COLOR_BLACK"), Node::Element(tint)];
@@ -463,6 +464,55 @@ fn screen(doc: &mut rbf::Doc) -> Option<&mut Element> {
 }
 
 /// Whether the file is the home screen itself: other screens of the phone name it too.
+/// The focus frame of an app's tile: the title draws a circle, ours is a square with rounded
+/// corners like the icons (Real Florida's iPhone icons, and iOS's own): radius over side as iOS
+/// has it (about 0.22), on the frame's 144.
+pub const TILE_FOCUS: &[u8] = b"CIRC_App_Highlight";
+const TILE_RADIUS: f64 = 32.0;
+
+fn corners(radius: f64) -> Node {
+    el("RadiusProperties", vec![number("RadiusX", radius), number("RadiusY", radius)])
+}
+
+/// A layout with an app tile's focus frame in it (the tile the title's script fills the home
+/// screen's grid with, `phone/app_homescreen/controls/app_tile`), and not the home screen.
+pub fn is_tile(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"RBF0")
+        && bytes.windows(TILE_FOCUS.len()).any(|w| w == TILE_FOCUS)
+        && !bytes.windows(SCREEN.len()).any(|w| w == SCREEN)
+}
+
+/// Every circle named [`TILE_FOCUS`] in `bytes` made a square with rounded corners; `None` if
+/// there is none, or it already has corners.
+pub fn round_tiles(bytes: &[u8]) -> Option<Vec<u8>> {
+    fn walk(kids: &mut [Node], done: &mut usize, clash: &mut bool) {
+        for k in kids {
+            let Node::Element(c) = k else { continue };
+            if c.kind == 0 && c.name == b"Item" && c.child(b"Name").and_then(Element::text) == Some(TILE_FOCUS) {
+                if let Some(t) = c.attrs.iter_mut().find(|a| a.name == b"type") {
+                    let nul = t.value.ends_with(b"\0");
+                    if t.value.strip_suffix(b"\0").unwrap_or(&t.value) == b"UICircle" {
+                        t.value = if nul { b"UIRectangle\0".to_vec() } else { b"UIRectangle".to_vec() };
+                        *clash |= c.child(b"RadiusProperties").is_some();
+                        if let Node::Element(r) = corners(TILE_RADIUS) {
+                            c.kids.push(Node::Element(r));
+                        }
+                        *done += 1;
+                    }
+                }
+            }
+            walk(&mut c.kids, done, clash);
+        }
+    }
+    let mut doc = rbf::parse(bytes)?;
+    let (mut done, mut clash) = (0, false);
+    walk(&mut doc.kids, &mut done, &mut clash);
+    if done == 0 || clash {
+        return None;
+    }
+    rbf::write(&doc)
+}
+
 pub fn is_home(bytes: &[u8]) -> bool {
     bytes.windows(SCREEN.len()).any(|w| w == SCREEN)
         && rbf::parse(bytes).is_some_and(|mut doc| screen(&mut doc).is_some_and(|e| named(e, SCREEN)))
@@ -484,6 +534,41 @@ pub fn edit(bytes: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::rbf::Doc;
+
+    #[test]
+    fn the_tile_focus_circle_becomes_a_rounded_square() {
+        let ring = class(
+            "Item",
+            "UICircle",
+            vec![placed(0.0, 0.0, 144.0, 144.0), text("Style", "APP_TILE_FOCUSED"), text("Name", "CIRC_App_Highlight")],
+        );
+        let icon = circle("CIRC_Icon", placed(8.0, 8.0, 128.0, 128.0), "COLOR_BLACK");
+        let tile = class("Item", "rage__fwuiPanel", vec![text("Name", "PAN_AppTile"), el("Children", vec![ring, icon])]);
+        let bytes = rbf::write(&Doc { version: None, kids: vec![tile] }).unwrap();
+        assert!(is_tile(&bytes));
+        let out = round_tiles(&bytes).unwrap();
+        let doc = rbf::parse(&out).unwrap();
+        let mut found = Vec::new();
+        fn walk<'a>(kids: &'a [Node], found: &mut Vec<&'a Element>) {
+            for k in kids {
+                if let Node::Element(e) = k {
+                    if e.name == b"Item" {
+                        found.push(e);
+                    }
+                    walk(&e.kids, found);
+                }
+            }
+        }
+        walk(&doc.kids, &mut found);
+        let ty = |e: &Element| e.attrs.iter().find(|a| a.name == b"type").map(|a| a.value.clone()).unwrap();
+        let ring = found.iter().find(|e| e.child(b"Name").and_then(Element::text) == Some(TILE_FOCUS)).unwrap();
+        assert!(ty(ring).starts_with(b"UIRectangle"));
+        assert!(ring.child(b"RadiusProperties").is_some());
+        let icon = found.iter().find(|e| e.child(b"Name").and_then(Element::text) == Some(&b"CIRC_Icon"[..])).unwrap();
+        assert!(ty(icon).starts_with(b"UICircle"));
+        // Once is enough: a rounded one is not rounded again.
+        assert!(round_tiles(&out).is_none());
+    }
 
     /// A home screen of the same build as the title's, with what [`edit`] looks at.
     fn home(row_5: f64) -> Vec<u8> {

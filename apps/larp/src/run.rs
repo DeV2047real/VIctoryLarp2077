@@ -383,11 +383,12 @@ pub fn run(
     // [nvfix] The title's natives for the runner's mod ports, then the VISE plugins among the mods.
     if larp_game::hooks::hooks(&hash).is_some() {
         // Mods' texture changes (`.dgtex`), made for 1.0.2.1's pools.
-        crate::mods::textures::start(exe.parent());
+        crate::mods::textures::start(exe.parent(), image.base());
         // SAFETY: the mapped 1.0.2.1 image (its interpreter's bytes are checked), before the title runs.
         if unsafe { larp_hle::script::install(image.base()) } {
             crate::mods::vise_abi::start();
             crate::mods::florida::start();
+            crate::mods::stream::start(image.base());
         }
     }
     crate::hooks::view_pool_free(&hash, image.base());

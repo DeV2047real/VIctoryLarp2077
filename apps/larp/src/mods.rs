@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 mod classic;
 pub mod florida;
+pub mod stream;
 pub mod textures;
 mod hs040;
 mod prompts;
