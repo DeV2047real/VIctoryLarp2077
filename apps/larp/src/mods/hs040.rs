@@ -194,6 +194,7 @@ mod hooks {
         }
         if classic {
             PADS_AT.store(base + GAME_PADS, Ordering::Relaxed);
+            FLAGS_AT.store(base + FLAGS, Ordering::Relaxed);
             // The pause menu's Homestead row opens its menu (`classic::live::open`), which 0.4.0
             // does only where it takes the game as not paused (`invoke`).
             let at = base + INVOKE;
@@ -233,11 +234,36 @@ mod hooks {
     /// The last answer logged for each of `WATCHED` (u64::MAX: none yet).
     static ANSWERS: [AtomicUsize; 8] = [const { AtomicUsize::new(usize::MAX) }; 8];
     static INVOKE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+    /// 0.4.0's settings flags (`DAT_1822b201c`, a u32 in its data). Bit 0x20 is its Key prompts
+    /// setting turned off: the HUD tip ("H to open Homestead", "Hold LS + RS to open Homestead",
+    /// `FUN_180168550`) is not shown while it is set. The pause menu's row is the way in now, so
+    /// the bit is kept set; 0.4.0 saves it with its other settings.
+    const FLAGS: usize = 0x22B_201C;
+    const NO_KEY_PROMPTS: u32 = 0x20;
+    static FLAGS_AT: AtomicUsize = AtomicUsize::new(0);
+
+    /// Keeps 0.4.0's Key prompts off (`FLAGS`), from its first native call on.
+    fn key_prompts_off() {
+        let at = FLAGS_AT.load(Ordering::Relaxed);
+        if at == 0 {
+            return;
+        }
+        // SAFETY: a 4-byte-aligned u32 in the loaded 0.4.0's data, which lives as long as the game.
+        let flags = unsafe { &*(at as *const std::sync::atomic::AtomicU32) };
+        if flags.load(Ordering::Relaxed) & NO_KEY_PROMPTS == 0 {
+            flags.fetch_or(NO_KEY_PROMPTS, Ordering::Relaxed);
+            static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !TOLD.swap(true, Ordering::Relaxed) {
+                tracing::info!("homestead 0.4.0: its key prompts are off (the pause menu's row opens it)");
+            }
+        }
+    }
     type Invoke = unsafe extern "system" fn(*mut i64, u64, usize, usize, *mut u8, usize) -> *mut i64;
 
     /// 0.4.0's natives: while the pause menu's row has its menu open (`classic::live::from_pause`),
     /// the game is not paused to it, so it opens the menu and keeps it.
     unsafe extern "system" fn invoke(result: *mut i64, hash: u64, args: usize, count: usize, out: *mut u8, words: usize) -> *mut i64 {
+        key_prompts_off();
         if NOT_NOW.contains(&hash) && !result.is_null() && !out.is_null() && (1..=32).contains(&words) && crate::mods::classic::live::from_pause() {
             // SAFETY: the caller's answer, `words` words, and its result.
             unsafe {

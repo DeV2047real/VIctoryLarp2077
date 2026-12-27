@@ -95,6 +95,12 @@ impl Pad {
         self.target.map(|t| t.0)
     }
 
+    /// Whether `page` is one 0.4.0 passes on the way to the button the D-pad chose (not the one
+    /// chosen): drawn, it would show the light running through the list.
+    pub fn passing_button(&self, page: &Page) -> bool {
+        self.aim.is_some_and(|(to, _)| self.as_buttons(page).map(|b| b.0) != Some(to))
+    }
+
     /// What 0.4.0 reads for `real`, with `page` the page it shows (`None`: its menu is not up).
     pub fn state(&mut self, real: State, page: Option<&Page>, now: Instant) -> State {
         // The quick wheel is pointed at with the stick: 0.4.0's own.
@@ -401,9 +407,13 @@ mod tests {
         assert_eq!(pad.state(press(DOWN), Some(&home(1)), ms(20)).buttons & DPAD, DOWN);
         assert_eq!(pad.state(press(0), Some(&home(1)), ms(40)).buttons & DPAD, DOWN);
         assert_eq!(pad.state(press(0), Some(&home(2)), ms(55)).buttons & DPAD, 0);
+        // Pages on the way are passed, not drawn; the one aimed at is drawn.
+        assert!(pad.passing_button(&home(2)));
+        assert!(!pad.passing_button(&home(3)));
         assert_eq!(pad.state(press(0), Some(&home(2)), ms(70)).buttons & DPAD, DOWN);
         assert_eq!(pad.state(press(0), Some(&home(3)), ms(150)).buttons & DPAD, 0);
         assert!(pad.aim.is_none());
+        assert!(!pad.passing_button(&home(3)));
         // Up from Decorate: Set as waypoint, the nearest across.
         pad.state(press(UP), Some(&home(3)), ms(400));
         assert_eq!(pad.aim.map(|a| a.0), Some(0));

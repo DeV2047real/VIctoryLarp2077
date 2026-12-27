@@ -504,17 +504,7 @@ fn footer(c: &mut Canvas, p: &Page) {
     c.text("Back", 196.0, 1278.7, 113.3, 93.3, SEMI, 36.0, CREAM, Align::Left);
     c.stroke(314.3, 1299.7, 54.0, 51.3, 7.0, 2.0, MUTED);
     c.text("B", 313.3, 1298.7, 56.0, 53.3, SEMI, 28.0, CREAM, Align::Centre);
-    let hints: Vec<String> = p
-        .actions
-        .iter()
-        .filter(|a| !a.label.is_empty() && !matches!(a.label.as_str(), "Close" | "Back"))
-        .map(|a| if a.key.is_empty() { a.label.clone() } else { format!("{}   {}", key_word(&a.key), a.label) })
-        .collect();
-    let mut hints = hints;
-    if !is_grid(p) && !p.tabs.is_empty() {
-        hints.insert(0, "LT / RT   Section".into());
-    }
-    let hints = hints.join("      ");
+    let hints = hints(p).join("      ");
     if is_grid(p) {
         let count = match &p.body {
             Body::List { rows, .. } => rows.len(),
@@ -530,12 +520,53 @@ fn footer(c: &mut Canvas, p: &Page) {
     }
 }
 
-/// 0.4.0's name for a key, as rc25's hints write it for the pad (the prompts turn it to an icon).
-fn key_word(key: &str) -> &str {
-    match key {
-        "↑ ↓" | "↑↓" => "D-pad",
-        k => k,
+/// The page's actions as the footer's hints, for the pad whichever device 0.4.0 wrote them for.
+/// Its section switch (LB / RB on the pad, Tab on the keyboard) is the pad's LT / RT here
+/// (`pad`), and is shown only where 0.4.0 offers it on a page of rows: elsewhere the triggers do
+/// nothing.
+fn hints(p: &Page) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in &p.actions {
+        if a.label.is_empty() || matches!(a.label.as_str(), "Close" | "Back") {
+            continue;
+        }
+        let hint = if is_section(&a.key) {
+            // On the cards the header's L1 and R1 change tabs; the triggers have nothing there.
+            if is_grid(p) {
+                continue;
+            }
+            "LT / RT   Section".to_string()
+        } else if a.key.is_empty() {
+            a.label.clone()
+        } else {
+            match key_word(&a.key) {
+                Some(word) => format!("{word}   {}", a.label),
+                None => continue,
+            }
+        };
+        if !out.contains(&hint) {
+            out.push(hint);
+        }
     }
+    out
+}
+
+/// Whether `key` is 0.4.0's section switch, as it writes it for the pad or the keyboard.
+fn is_section(key: &str) -> bool {
+    matches!(key, "LB / RB" | "LB RB" | "LB/RB" | "Tab")
+}
+
+/// 0.4.0's name for a key, as rc25's hints write it for the pad (the prompts turn it to an icon);
+/// `None` for a keyboard key with nothing on the pad.
+fn key_word(key: &str) -> Option<&str> {
+    let arrows = !key.is_empty() && key.chars().all(|c| matches!(c, '↑' | '↓' | '←' | '→' | ' '));
+    Some(match key {
+        _ if arrows => "D-pad",
+        "Enter" | "Space" => "A",
+        "Esc" | "Escape" | "Backspace" => "B",
+        k if k.chars().count() == 1 && k.chars().all(|c| c.is_ascii_alphabetic()) && !matches!(k, "A" | "B" | "X" | "Y") => return None,
+        k => k,
+    })
 }
 
 /// rc25's map pin, its point at (`x`, `y` + 33).
@@ -790,6 +821,24 @@ fn value(c: &mut Canvas, v: &str, y: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hints_are_the_pad_s_and_section_only_where_offered() {
+        let act = |k: &str, l: &str| super::super::Action { key: k.into(), label: l.into() };
+        let rows = Body::List { notes: vec![], rows: vec![Row::default()], chosen: Some(0) };
+        let page = |actions| Page { title: "Settings".into(), tabs: vec!["Defaults".into(), "Pets".into()], actions, body: rows.clone(), ..Page::default() };
+        // 0.4.0 writing for the keyboard: arrows, Tab and Enter become the pad's.
+        let keys = page(vec![act("↑ ↓ ← →", "Browse"), act("Tab", "Switch tabs"), act("Enter", "Select"), act("Esc", "Back")]);
+        assert_eq!(hints(&keys), ["D-pad   Browse", "LT / RT   Section", "A   Select"]);
+        // Written for the pad: the same.
+        let pad = page(vec![act("D-pad", "Navigate and adjust"), act("A", "Select"), act("LB / RB", "Section")]);
+        assert_eq!(hints(&pad), ["D-pad   Navigate and adjust", "A   Select", "LT / RT   Section"]);
+        // No section switch offered: no R2 shown, whatever the tabs.
+        let none = page(vec![act("A", "Select"), act("← →", "Adjust")]);
+        assert_eq!(hints(&none), ["A   Select", "D-pad   Adjust"]);
+        // A keyboard letter with nothing on the pad is left out.
+        assert_eq!(hints(&page(vec![act("H", "Homestead key")])), Vec::<String>::new());
+    }
 
     #[test]
     fn parking_chosen_keeps_the_home_page() {
