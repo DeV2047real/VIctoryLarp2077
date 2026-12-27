@@ -32,8 +32,10 @@ unsafe impl Send for Shown {}
 static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
 /// When the pause menu's Homestead row asked for 0.4.0's menu (`open`).
 static OPENING: Mutex<Option<Instant>> = Mutex::new(None);
-/// How long 0.4.0 is shown both sticks pressed for its menu: its wheel, let go of unpointed, opens it.
-const OPEN_HOLD: std::time::Duration = std::time::Duration::from_millis(250);
+/// How long 0.4.0 is shown both sticks pressed for its menu. Its shortcut (`FUN_180344e70`) opens
+/// the menu only once both have been held 650 ms with the game in front; a shorter press does
+/// nothing, so the hold has room for a slow script tick on top.
+const OPEN_HOLD: std::time::Duration = std::time::Duration::from_millis(900);
 /// The sticks' buttons in XInput.
 const STICKS: u16 = 0x0040 | 0x0080;
 
