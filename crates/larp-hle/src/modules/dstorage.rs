@@ -135,7 +135,7 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         return E_INVALIDARG;
     }
     // Goes through `files`, so paths on our virtual drives work too.
-    let handle = super::files::CreateFileW(
+    let handle = super::files::open_unlaid(
         path,
         GENERIC_READ,
         FILE_SHARE_READ,
@@ -166,8 +166,19 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
             "dstorage: archive reads each through a handle of their own where the drive does not seek"
         );
     }
-    let id = store::FileId::of(&name, &file);
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(file, seeks, id));
+    // [nvfix] A mod's new layout of the file (`crate::overlay`): nothing of it stored.
+    let host_name = {
+        let wide: Vec<u16> = name.encode_utf16().collect();
+        super::files::translate(&wide).map_or(name.clone(), |h| String::from_utf16_lossy(&h[..h.len().saturating_sub(1)]))
+    };
+    let overlay = crate::overlay::find(&host_name);
+    let id = if overlay.is_some() { None } else { store::FileId::of(&name, &file) };
+    let mut state = File::new(file, seeks, id);
+    if let Some(overlay) = overlay {
+        tracing::info!(path = name, len = overlay.len(), "dstorage: opened with a mod's overlay");
+        state.overlay = Some(overlay);
+    }
+    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
     put(out, file)
 }
 
@@ -305,6 +316,8 @@ struct File {
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
+    /// [nvfix] A mod's new layout of the file, read in place of its bytes.
+    overlay: Option<std::sync::Arc<crate::overlay::Overlay>>,
 }
 
 impl File {
@@ -316,6 +329,7 @@ impl File {
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(seeks != Some(false)),
             id,
+            overlay: None,
         }
     }
 
@@ -1329,6 +1343,25 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     // ([`File::reader`]); the shared one, one read at a time, elsewhere.
     let reader = state.reader();
     let file = reader.as_ref().unwrap_or(&state.file);
+    if let Some(overlay) = &state.overlay {
+        let result = overlay.read(out, request.offset, |dst, at| {
+            let mut done = 0;
+            while done < dst.len() {
+                match file.seek_read(&mut dst[done..], at + done as u64)? {
+                    0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                    n => done += n,
+                }
+            }
+            Ok(())
+        });
+        if let Some(reader) = reader {
+            state.readers.lock().unwrap_or_else(|e| e.into_inner()).push(reader);
+        }
+        return result.map_err(|error| {
+            tracing::warn!(%error, offset = request.offset, "dstorage: a read under a mod's overlay failed");
+            if error.kind() == std::io::ErrorKind::UnexpectedEof { END_OF_FILE } else { from_win32(&error) }
+        });
+    }
     let mut done = 0;
     let read = loop {
         if done == out.len() {
@@ -1492,6 +1525,7 @@ mod queue_tests {
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
             id: None,
+            overlay: None,
         };
         let (mut a, mut b) = (state.reader().unwrap(), state.reader().unwrap());
         let handles = [state.file.as_raw_handle(), a.as_raw_handle(), b.as_raw_handle()];
@@ -1610,6 +1644,7 @@ mod queue_tests {
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
             id: None,
+            overlay: None,
         };
         assert!(state.reader().is_none());
         assert!(state.no_readers.load(Ordering::Relaxed));

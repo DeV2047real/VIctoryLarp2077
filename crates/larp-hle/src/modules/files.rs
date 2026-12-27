@@ -200,6 +200,25 @@ fn wide(path: *const u16) -> Wide {
     Wide(path, host)
 }
 
+/// [nvfix] The NUL-terminated head file to open instead of an overlaid file (`crate::overlay`).
+fn overlaid_head(p: &Wide) -> Option<Vec<u16>> {
+    if crate::overlay::count() == 0 || p.0.is_null() {
+        return None;
+    }
+    let path: &[u16] = match &p.1 {
+        Some(host) => &host[..host.len().saturating_sub(1)],
+        // SAFETY: the title passes a NUL-terminated path.
+        None => unsafe {
+            let len = (0..).take_while(|&i| *p.0.add(i) != 0).count();
+            std::slice::from_raw_parts(p.0, len)
+        },
+    };
+    let overlay = crate::overlay::find_wide(path)?;
+    let head = overlay.head()?;
+    tracing::debug!(file = %overlay.name, head = %head.display(), "overlay: a plain open reads the new head");
+    Some(head.as_os_str().encode_wide().chain([0]).collect())
+}
+
 /// Every title path at trace level, with the host path if rewritten.
 fn trace(path: &[u16], host: Option<&[u16]>) {
     tracing::trace!(
@@ -262,7 +281,36 @@ pub extern "system" fn CreateFileW(
     flags: u32,
     template: Handle,
 ) -> Handle {
-    let p = wide(path);
+    let mut p = wide(path);
+    // [nvfix] A plain open of an overlaid file reads its new head (`crate::overlay`).
+    if let Some(head) = overlaid_head(&p) {
+        p = Wide(path, Some(head));
+    }
+    open_host(p, access, share, security, disposition, flags, template)
+}
+
+/// `CreateFileW` with the virtual drives, without overlays (DirectStorage's opens).
+pub(crate) fn open_unlaid(
+    path: *const u16,
+    access: u32,
+    share: u32,
+    security: *const c_void,
+    disposition: u32,
+    flags: u32,
+    template: Handle,
+) -> Handle {
+    open_host(wide(path), access, share, security, disposition, flags, template)
+}
+
+fn open_host(
+    p: Wide,
+    access: u32,
+    share: u32,
+    security: *const c_void,
+    disposition: u32,
+    flags: u32,
+    template: Handle,
+) -> Handle {
     host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
         p.ptr(),
         access,

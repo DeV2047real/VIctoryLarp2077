@@ -2709,7 +2709,7 @@ extern "system" fn pause_route_detour(router: usize, event: usize) -> i32 {
 }
 
 extern "system" fn text_lookup_detour(table: *mut u64, hash: u32, exact: u8, found: *mut u64) -> *const c_void {
-    if let Some(entry) = larp_hle::pausemenu::text(hash) {
+    if let Some(entry) = larp_hle::pausemenu::text(hash).or_else(|| larp_hle::labels::lookup(hash)) {
         // SAFETY: the caller's out slots, where given.
         unsafe {
             if !table.is_null() {

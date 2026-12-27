@@ -11,9 +11,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod classic;
+pub mod florida;
+pub mod textures;
 mod hs040;
 mod prompts;
 mod record;
+pub mod vise_abi;
 
 static MFG_LOADED: AtomicBool = AtomicBool::new(false);
 
@@ -128,6 +131,8 @@ fn load_mod(path: &Path) -> Result<(), u32> {
         if unsafe { xinput::bridge(module as usize) } || waited.hooked.load(Ordering::Relaxed) {
             tracing::info!(path = %path.display(), "mod: its XInput sees the host's pad (a DualSense too; PS held is Guide)");
         }
+        // [nvfix] A VISE plugin (the drift smoke mod) starts once the title is mapped (`vise_abi`).
+        vise_abi::note(module as usize, &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         if path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("homestead")) {
             // SAFETY: Homestead just loaded; it draws only once its menu opens.
             unsafe { hs040::install(module as usize, path.parent()) };
@@ -576,11 +581,8 @@ pub fn load_mfg() {
     }
 }
 
-/// Loads `.dll` and `.asi` mods from `<larp-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\larp\mods`.
-pub fn load_mods() {
-    if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
-        return;
-    }
+/// The mods folders, in load order: `<larp-root>\mods`, `<exe-dir>\mods`, `%LOCALAPPDATA%\larp\mods`.
+fn mod_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(bin_dir) = larp_core::launch::program_dir() {
         if let Some(root) = bin_dir.parent() {
@@ -591,6 +593,15 @@ pub fn load_mods() {
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         dirs.push(local.join("larp").join("mods"));
     }
+    dirs
+}
+
+/// Loads `.dll` and `.asi` mods from `<larp-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\larp\mods`.
+pub fn load_mods() {
+    if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
+        return;
+    }
+    let dirs = mod_dirs();
 
     let mut seen_names: HashSet<String> = HashSet::new();
     let mut dlls: Vec<PathBuf> = Vec::new();
