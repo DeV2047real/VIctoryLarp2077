@@ -8,9 +8,11 @@
 //!   `0x` and 16 hex digits stands for the asset of that number.
 //! - **Replace at mount.** `strPackfileManager::RegisterStreamingFile` (title+0x258E220) registers
 //!   each archive entry; where an archive's entry has the type and hash of a bound file, the loose
-//!   file's entry is registered in its place. A model must match the stock one's hash and resource
-//!   version. Every replaced asset keeps the stock entry's texture dependencies (title+0x518C3E0,
-//!   and the lookup at title+0x528F310 answered with the stock handle): VISE does this for
+//!   file's entry is registered in its place. Not a file named by number: the mount would register
+//!   it under its own name and the stock asset would go missing, so it is swapped in later. A model
+//!   must match the stock one's hash and resource version. Every replaced asset keeps the stock
+//!   entry's texture dependencies (title+0x518C3E0, and the lookup at title+0x528F310 answered
+//!   with the stock handle): VISE does this for
 //!   drawables only, which left model dictionaries (far `slod` models) and fragments white
 //!   until the near model's textures came in. A late swap keeps them too.
 //! - **Replace late, or add.** On the script tick, a bound file whose asset is already registered
@@ -638,7 +640,10 @@ extern "C" fn register(out: *mut u32, handle: u32) -> *mut u32 {
             guard.as_ref().and_then(|x| {
                 let i = (meta.hash64 != 0).then(|| x.by64.get(&(meta.kind, meta.hash64))).flatten().or_else(|| (meta.hash32 != 0).then(|| x.by32.get(&(meta.kind, meta.hash32))).flatten())?;
                 let e = &x.entries[*i];
-                (e.raw != NO_RAW && e.state != State::Failed).then(|| (*i, e.raw, e.resource, e.path.clone()))
+                // A file named after an asset's number is not mounted in its place: the mount
+                // registers the file under its own name, so the stock asset would go missing
+                // (Real Brands' shoes left peds without feet). `reconcile` swaps it in later.
+                (e.raw != NO_RAW && e.state != State::Failed && number(&e.stem).is_none()).then(|| (*i, e.raw, e.resource, e.path.clone()))
             })
         };
         if let Some((i, raw, resource, path)) = found {
