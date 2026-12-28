@@ -636,11 +636,11 @@ pub fn is_tile(bytes: &[u8]) -> bool {
 const TILE_PICTURE: &[u8] = b"IMG_App_Icon";
 const THEIR_PICTURE: [f64; 4] = [8.0, 8.0, 8.0, 8.0];
 const THEIR_FRAME: [f64; 4] = [2.0, 8.0, 2.0, 8.0];
-/// The Real iPhone's pictures have a clear border inside them (their art is about 84% of the
-/// picture), so the art sits well inside the frame. Ours, 4 out past the tile on each side
-/// (152), puts the art at about the 128 of our dock icons; the frame as ours have it, 2 wider
-/// than that on each side.
-const OUR_PICTURE: [f64; 4] = [-4.0, -4.0, -4.0, -4.0];
+/// The Real iPhone's pictures have a clear border inside them (their art is about 72% of the
+/// picture, as seen in play), so the art sits well inside the frame. Ours, 16 out past the
+/// tile on each side (176), puts the art at about 126, near the 128 of our dock icons; the
+/// frame as ours have it, 2 wider than 128 on each side.
+const OUR_PICTURE: [f64; 4] = [-16.0, -16.0, -16.0, -16.0];
 const OUR_FRAME: [f64; 4] = [6.0, 8.0, 6.0, 8.0];
 const MARGINS: [&[u8]; 4] = [b"leftMargin", b"topMargin", b"rightMargin", b"bottomMargin"];
 
