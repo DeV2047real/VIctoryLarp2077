@@ -106,14 +106,16 @@ pub fn from_pause() -> bool {
 /// to `OPEN_TRIES` times, until its menu is up.
 fn opening() -> bool {
     let mut g = OPENING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(at) = *g else { return false };
-    match hold_at(at.elapsed(), menu_up()) {
-        Some(held) => held,
-        None => {
-            *g = None;
-            false
-        }
+    let held = match *g {
+        None => None,
+        Some(at) => hold_at(at.elapsed(), menu_up()),
+    };
+    if held.is_none() {
+        *g = None;
     }
+    // While the row's request lasts, 0.4.0 takes the sticks at once (no 650 ms hold).
+    crate::mods::hs040::quick_hold(held.is_some());
+    held.unwrap_or(false)
 }
 
 /// `elapsed` since the row's press: whether both sticks are held then, or `None` once the request
@@ -247,6 +249,10 @@ pub unsafe fn pad(out: *mut u8) -> bool {
         // Our own change (the order button's focus, a tab chosen with L1 or R1) is shown at once.
         (state, before != (s.pad.order_focused(), s.pad.heading(), s.pad.cols()))
     });
+    if window.is_some() {
+        // Up: the player's own L3+R3 waits 0.4.0's 650 ms again.
+        crate::mods::hs040::quick_hold(false);
+    }
     if window.is_none() {
         // The menu closed: both sticks only from the pause menu's row, so the game keeps L3+R3 (Focus).
         let mut b = real.buttons;
