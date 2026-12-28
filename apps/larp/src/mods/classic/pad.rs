@@ -19,6 +19,7 @@
 //!   above or below, a press of 0.4.0's at a time.
 //! - The left stick acts as the D-pad, so it cannot take 0.4.0 elsewhere.
 
+use super::sound::Cue;
 use super::{at_goal, came_from_list, chosen_slot, forget_list, goal_pick, is_grid, is_list, note, slots, top_tab, Body, Cols, Goal, Page, Pick, TABS};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -113,6 +114,9 @@ pub struct Pad {
     learnt: u32,
     /// Buttons kept from 0.4.0 until let go (a press that was taken as another).
     mask: u16,
+    /// What the last read's press did, for its sound (`take_cue`): sure where the pad itself moved
+    /// something, else only if the page then changes (a press 0.4.0 was given).
+    cue: Option<(Cue, bool)>,
 }
 
 /// 0.4.0's tab of Properties for each of rc25's first three: For sale is its second, Owned its first.
@@ -165,8 +169,14 @@ impl Pad {
         self.aim.is_some_and(|(to, _)| self.as_buttons(page).map(|b| b.0) != Some(to))
     }
 
+    /// What the last read's press did, once: its cue, and whether it surely changed the page.
+    pub fn take_cue(&mut self) -> Option<(Cue, bool)> {
+        self.cue.take()
+    }
+
     /// What 0.4.0 reads for `real`, with `page` the page it shows (`None`: its menu is not up).
     pub fn state(&mut self, real: State, page: Option<&Page>, now: Instant) -> State {
+        self.cue = None;
         // The quick wheel is pointed at with the stick: 0.4.0's own.
         let page = page.filter(|p| !matches!(p.body, Body::Wheel(_)));
         let Some(page) = page else {
@@ -205,6 +215,7 @@ impl Pad {
             };
             self.target = Some((to, 0));
             self.order = false;
+            self.cue = Some((Cue::Tab, true));
         }
 
         let mut out = State { buttons: buttons & !(LB | RB), lt: 0, rt: 0, lx: 0, ly: 0 };
@@ -218,6 +229,7 @@ impl Pad {
             if self.order {
                 if pressed & DOWN != 0 {
                     self.order = false;
+                    self.cue = Some((Cue::Move, true));
                 }
                 if buttons & A != 0 {
                     out.buttons = (out.buttons & !A) | Y;
@@ -225,6 +237,10 @@ impl Pad {
             } else {
                 if pressed & UP != 0 && page.actions.iter().any(|a| a.label.starts_with("Sort")) {
                     self.order = true;
+                    self.cue = Some((Cue::Move, true));
+                }
+                if pressed & (LEFT | RIGHT) != 0 {
+                    self.cue = Some((Cue::Move, false));
                 }
                 if buttons & LEFT != 0 {
                     out.buttons |= UP;
@@ -266,6 +282,7 @@ impl Pad {
                 };
                 if let Some(i) = to {
                     self.aim = Some((i, 0));
+                    self.cue = Some((Cue::Move, true));
                 }
             } else {
                 self.aim = None;
@@ -337,6 +354,19 @@ impl Pad {
                 out.rt = 255;
             }
         }
+        // A press of the player's that 0.4.0 was given: its sound waits for the page to change.
+        if self.cue.is_none() {
+            let given = pressed & out.buttons;
+            self.cue = if given & A != 0 || given & (X | Y) != 0 {
+                Some((Cue::Select, false))
+            } else if given & B != 0 {
+                Some((Cue::Back, false))
+            } else if given & DPAD != 0 || pulled.0 || pulled.1 {
+                Some((Cue::Move, false))
+            } else {
+                None
+            };
+        }
         out
     }
 
@@ -360,10 +390,14 @@ impl Pad {
             out.buttons &= !DPAD;
             if vehicles {
                 c.group = c.group.min(groups.saturating_sub(1));
+                let was = c.group;
                 if pressed & UP != 0 {
                     c.group = c.group.saturating_sub(1);
                 } else if pressed & DOWN != 0 && c.group + 1 < groups {
                     c.group += 1;
+                }
+                if c.group != was {
+                    self.cue = Some((Cue::Move, true));
                 }
                 // What 0.4.0 has chosen is anywhere while it is learnt: its own buttons wait.
                 out.buttons &= !(A | X | Y);
@@ -371,8 +405,10 @@ impl Pad {
                 let at = page.tab.unwrap_or(0);
                 if pressed & UP != 0 && at > 0 {
                     self.sections.push((now, LB));
+                    self.cue = Some((Cue::Move, true));
                 } else if pressed & DOWN != 0 && at + 1 < groups {
                     self.sections.push((now, RB));
+                    self.cue = Some((Cue::Move, true));
                 }
                 out.buttons &= !A;
             }
@@ -380,6 +416,7 @@ impl Pad {
                 c.left = false;
                 c.row = 0;
                 self.mask |= A;
+                self.cue = Some((Cue::Select, true));
                 if vehicles {
                     let g = c.group;
                     // Into a home: on 0.4.0's choice where it is in that home, else its first space.
@@ -395,6 +432,7 @@ impl Pad {
                 c.left = true;
                 self.mask |= B;
                 self.walk = None;
+                self.cue = Some((Cue::Back, true));
                 return;
             }
             if vehicles {
@@ -409,6 +447,7 @@ impl Pad {
                 };
                 if let Some(r) = to {
                     c.row = r;
+                    self.cue = Some((Cue::Move, true));
                     self.walk = slots(page, c.group).get(r).and_then(|s| s.to.clone()).map(|to| (to, 0));
                 }
                 // 0.4.0's buttons act on its own choice: they wait until it is the one drawn.
@@ -774,6 +813,30 @@ mod tests {
         assert!(pad.cols().is_some_and(|c| c.left));
         pad.state(press(0), Some(&settings(1, 1)), ms(480));
         assert_eq!(pad.state(press(B), Some(&settings(1, 1)), ms(520)).buttons & B, B);
+    }
+
+    #[test]
+    fn a_press_sounds_only_when_it_does_something() {
+        let mut pad = Pad::default();
+        let t = Instant::now();
+        let ms = |m| t + Duration::from_millis(m);
+        let mut cue = |b: u16, page: Page, at: u64| {
+            pad.state(press(0), Some(&page), ms(at));
+            pad.state(press(b), Some(&page), ms(at + 40));
+            pad.take_cue()
+        };
+        // Down the sections: a move the pad made itself.
+        assert_eq!(cue(DOWN, settings(0, 0), 0), Some((Cue::Move, true)));
+        // Up on the first section goes nowhere: quiet.
+        assert_eq!(cue(UP, settings(0, 0), 100), None);
+        // Into the section, then a row's change is 0.4.0's: heard once its page changes.
+        assert_eq!(cue(A, settings(1, 0), 200), Some((Cue::Select, true)));
+        assert_eq!(cue(DOWN, settings(1, 0), 300), Some((Cue::Move, false)));
+        assert_eq!(cue(B, settings(1, 1), 400), Some((Cue::Back, true)));
+        // L1 and R1: a tab.
+        assert_eq!(cue(RB, settings(1, 1), 500), Some((Cue::Tab, true)));
+        // Nothing pressed: nothing.
+        assert_eq!(cue(0, settings(1, 1), 600), None);
     }
 
     /// 0.4.0's Vehicles, played: its choice moves with each new direction pressed, by `moves`.

@@ -766,7 +766,7 @@ fn settings_like(c: &mut Canvas, p: &Page, sections: &[(String, String)], sectio
     c.text(&right_heading.to_uppercase(), 796.0, 253.3, 1100.0, 126.7, IMPACT, 62.7, CREAM, Align::Left);
     c.text(&p.status, 1693.3, 281.3, 738.7, 73.3, SEMI, 33.3, GREEN, Align::Right);
     // Sections, seven at most in view.
-    let first = section.map(|s| s.saturating_sub(6)).unwrap_or(0);
+    let first = in_view(&format!("{}/sections", p.title), section, sections.len(), 7);
     for (slot, (i, (name, count))) in sections.iter().enumerate().skip(first).take(7).enumerate() {
         let y = 416.0 + 112.0 * slot as f32;
         let on = section == Some(i);
@@ -809,7 +809,8 @@ fn settings_like(c: &mut Canvas, p: &Page, sections: &[(String, String)], sectio
     }
     // Rows, five in view, keeping the chosen one in sight.
     let shown = 5;
-    let first = chosen.map(|i| (i + 1).saturating_sub(shown)).unwrap_or(0);
+    let key = format!("{}/{}", p.title, section.and_then(|s| sections.get(s)).map_or("", |s| s.0.as_str()));
+    let first = in_view(&key, chosen, rows.len(), shown);
     for (slot, i) in (first..rows.len().min(first + shown)).enumerate() {
         let r = &rows[i];
         let y = 416.0 + 162.67 * slot as f32;
@@ -827,6 +828,20 @@ fn settings_like(c: &mut Canvas, p: &Page, sections: &[(String, String)], sectio
         }
         value(c, &r.value, y);
     }
+}
+
+/// The first of `shown` rows in view for the list `key` of `len` with `chosen` chosen: where it was last
+/// drawn, moved only as far as keeps the chosen row in view, so moving up or down scrolls a row at
+/// a time at the list's edges rather than jumping.
+fn in_view(key: &str, chosen: Option<usize>, len: usize, shown: usize) -> usize {
+    static LAST: std::sync::Mutex<Option<std::collections::HashMap<String, usize>>> = std::sync::Mutex::new(None);
+    let Some(at) = chosen.filter(|c| *c < len) else { return 0 };
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let last = last.get_or_insert_with(Default::default);
+    let was = last.get(key).copied().unwrap_or(0);
+    let first = was.clamp((at + 1).saturating_sub(shown), at).min(len.saturating_sub(shown));
+    last.insert(key.to_string(), first);
+    first
 }
 
 /// A row's value as rc25 shows it: On/Off as its pill, a number between its arrows, a key in its box.
@@ -859,6 +874,22 @@ fn value(c: &mut Canvas, v: &str, y: f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_list_scrolls_a_row_at_a_time_at_its_edges() {
+        let view = |c| super::in_view("test/list", Some(c), 9, 5);
+        // Down to the fifth: no scroll; the sixth: one row.
+        assert_eq!((0..5).map(view).collect::<Vec<_>>(), [0; 5]);
+        assert_eq!(view(5), 1);
+        assert_eq!(view(8), 4);
+        // Back up: the view stays until the chosen row reaches its top.
+        assert_eq!(view(7), 4);
+        assert_eq!(view(4), 4);
+        assert_eq!(view(3), 3);
+        // Another list keeps its own.
+        assert_eq!(super::in_view("test/other", Some(2), 9, 5), 0);
+        assert_eq!(view(3), 3);
+    }
+
     use super::*;
 
     #[test]
