@@ -6,6 +6,10 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Numbered stream files no longer hide the asset they replace.** A file named `0x` plus 16 hex digits stands for
+  the asset of that number. It was registered in that asset's place while the archives mounted, which registered
+  it under its own name, so the stock asset went missing: with Real Brands' Nike shoes, people walked without
+  feet. Like VISE, such a file is now only swapped in after mounting.
 * **Replaced far models keep their textures, and Luau.** A mod's model dictionaries and fragments (`.zdd`,
   `.zft`: Real Florida Overhaul's far `slod` models and its signs) now keep the stock file's texture links, as single
   models (`.zdr`) did: the loose file the mount registers in their place has none, so the title never asked for their
