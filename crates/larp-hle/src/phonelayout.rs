@@ -194,6 +194,8 @@ fn rectangle(name: &str, at: Node, colour: &str) -> Node {
     class("Item", "UIRectangle", vec![at, stretch(), text("Name", name), text("Color", colour)])
 }
 
+/// (The title's own tile has one; our icons are paths.)
+#[cfg(test)]
 fn circle(name: &str, at: Node, colour: &str) -> Node {
     class("Item", "UICircle", vec![at, text("Name", name), text("Color", colour)])
 }
@@ -212,32 +214,58 @@ fn words(name: &str, at: Node, style: &str, key: &str) -> Node {
 
 // --- What is put in ----------------------------------------------------------------------------
 
-/// The side of the drawings' box.
+/// The side of the drawings' box: the picture's place in an app's tile (144, its picture 8 in).
 const BOX: f64 = 128.0;
-/// A globe: its rim and its middle meridian (its equator is a rectangle).
-const GLOBE: &str = "M64 8C33 8 8 33 8 64C8 95 33 120 64 120C95 120 120 95 120 64C120 33 95 8 64 8ZM64 16C90 16 112 38 112 64C112 \
-     90 90 112 64 112C38 112 16 90 16 64C16 38 38 16 64 16Z";
-const MERIDIAN: &str = "M64 10C46 10 36 36 36 64C36 92 46 118 64 118C82 118 92 92 92 64C92 36 82 10 64 10ZM64 18C75 18 84 38 84 \
-     64C84 90 75 110 64 110C53 110 44 90 44 64C44 38 53 18 64 18Z";
-/// Spotify's three waves, from the user's own drawing of its logo (its disc fills the box).
-const WAVES: [&str; 3] = [
-    "M63 34C66 35 71 35 73 35C74 36 75 36 76 36C86 37 97 41 106 46C110 48 111 51 110 54C109 57 105 58 102 57C99 56 95 54 94 53C94 53 93 53 93 53C91 52 85 50 82 49C81 49 81 49 80 49C79 48 76 48 73 47C59 45 41 46 29 49C27 50 27 50 25 50C20 49 18 42 23 39C25 37 36 35 46 34C49 34 60 34 63 34Z",
-    "M58 56C67 57 75 58 83 61C92 64 100 68 101 70C103 75 98 79 93 76C92 75 87 73 85 72C75 68 64 66 53 66C45 66 39 67 31 69C29 69 28 69 27 69C23 67 23 61 28 60C35 57 48 56 58 56Z",
-    "M60 77C61 77 63 77 64 77C71 78 79 80 86 83C88 84 92 87 92 87C95 90 93 95 89 94C88 94 87 93 86 93C78 88 70 86 60 85C56 84 47 85 44 85C44 85 43 85 42 85C40 86 37 86 35 86C35 87 34 87 33 87C29 88 27 86 27 83C27 81 28 80 31 79C40 77 53 76 60 77Z",
+/// The icons, from the user's SVGs of Safari and Spotify (SVG Repo), in iOS's shape as the Real
+/// iPhone's pictures fill the same place: a square with rounded corners, its radius over side as
+/// iOS has it (about 0.22, so 29 on 128). Safari's blue goes from light at the top to deep at the
+/// bottom: stacked caps of a lighter blue over the disc, as the weapon wheel's ring does its glow
+/// (`crate::wheelshapes`), whose paths also have L and decimals; none here is longer than 1,005.
+const SAFARI_DISC: &str = "M120 64C120 94.9 94.9 120 64 120C33.1 120 8 94.9 8 64C8 33.1 33.1 8 64 8C94.9 8 120 33.1 120 64Z";
+const SAFARI_BANDS: [&str; 10] = [
+    "M31.8 18.2C51.1 4.6 76.9 4.6 96.2 18.2Z",
+    "M20.8 28.4C31.4 15.5 47.3 8 64 8C80.7 8 96.6 15.5 107.2 28.4Z",
+    "M14.1 38.5C23.7 19.8 43 8 64 8C85 8 104.3 19.8 113.9 38.5Z",
+    "M10.1 48.7C17 24.6 39 8 64 8C89 8 111 24.6 117.9 48.7Z",
+    "M8.2 58.9C10.9 30.1 35 8 64 8C93 8 117.1 30.1 119.8 58.9Z",
+    "M8.2 69.1C6.3 48 16.5 27.5 34.5 16.4C52.6 5.2 75.4 5.2 93.5 16.4C111.5 27.5 121.7 48 119.8 69.1Z",
+    "M10.1 79.3C3.6 56.4 12.3 32 31.7 18.3C51 4.6 77 4.6 96.3 18.3C115.7 32 124.4 56.4 117.9 79.3Z",
+    "M14.1 89.5C2.1 65.9 8.2 37.1 28.7 20.5C49.3 3.8 78.7 3.8 99.3 20.5C119.8 37.1 125.9 65.9 113.9 89.5Z",
+    "M20.8 99.6C2 76.8 4.1 43.4 25.7 23.2C47.2 2.9 80.8 2.9 102.3 23.2C123.9 43.4 126 76.8 107.2 99.6Z",
+    "M31.8 109.8C11.8 95.8 3.2 70.4 10.6 47.1C18 23.8 39.6 8 64 8C88.4 8 110 23.8 117.4 47.1C124.8 70.4 116.2 95.8 96.2 109.8Z",
 ];
+const SAFARI_TICKS: [&str; 3] = [
+    "M63.5 13.5L63.5 21.8L64.5 21.8L64.5 13.5ZM63.5 106L63.5 114.2L64.5 114.2L64.5 106ZM72.3 14.2L70.8 22.3L71.8 22.5L73.2 14.3ZM56.2 105.2L54.8 113.4L55.7 113.6L57.2 105.4ZM80.8 16.4L78 24.1L78.9 24.5L81.7 16.7ZM49.1 103.3L46.3 111L47.2 111.4L50.1 103.6ZM54.8 14.3L56.2 22.5L57.2 22.3L55.7 14.2ZM70.8 105.4L72.3 113.6L73.2 113.4L71.8 105.2ZM46.3 16.7L49.1 24.5L50 24.1L47.2 16.4ZM77.9 103.6L80.7 111.4L81.7 111L78.8 103.3ZM38.4 20.5L42.5 27.7L43.4 27.1L39.2 20ZM84.6 100.6L88.8 107.7L89.6 107.3L85.5 100.1ZM31.2 25.6L36.5 31.9L37.3 31.3L32 24.9ZM90.7 96.4L96 102.8L96.8 102.1L91.5 95.8ZM25.1 31.8L31.4 37.1L32 36.4L25.7 31.1ZM95.9 91.3L102.3 96.6L102.9 95.9L96.6 90.6ZM20.1 39.1L27.2 43.3L27.7 42.4L20.6 38.3ZM100.2 85.4L107.4 89.5L107.9 88.6L100.7 84.5ZM16.5 47.1L24.2 49.9L24.5 49L16.8 46.2ZM103.4 78.7L111.1 81.5L111.4 80.6L103.7 77.8ZM14.3 55.5L22.4 57L22.6 56L14.4 54.6ZM105.4 71.7L113.5 73.1L113.7 72.1L105.6 70.7ZM13.6 64.4L21.9 64.4L21.9 63.4L13.6 63.4Z",
+    "M106.1 64.4L114.4 64.4L114.4 63.4L106.1 63.4ZM14.5 73.1L22.6 71.7L22.4 70.7L14.3 72.1ZM105.6 57L113.7 55.6L113.5 54.6L105.4 56.1ZM16.9 81.6L24.6 78.8L24.3 77.8L16.5 80.7ZM103.7 50L111.5 47.1L111.2 46.2L103.4 49ZM20.6 89.5L27.8 85.4L27.3 84.5L20.1 88.6ZM100.8 43.3L107.9 39.1L107.4 38.3L100.3 42.4ZM25.7 96.6L32 91.3L31.4 90.6L25.1 95.9ZM96.5 37.2L102.9 31.9L102.2 31.1L95.9 36.4ZM31.9 102.8L37.2 96.5L36.5 95.9L31.2 102.2ZM91.4 31.9L96.7 25.6L95.9 25L90.6 31.3ZM39.2 107.8L43.4 100.6L42.5 100.1L38.4 107.2ZM85.5 27.6L89.6 20.5L88.8 20L84.6 27.2ZM59.1 13.7L59.5 18.2L60.5 18.2L60.1 13.7ZM67.5 109.6L67.9 114.1L68.9 114.1L68.5 109.6ZM50.5 15.4L51.6 19.7L52.6 19.5L51.4 15.1ZM75.4 108.3L76.6 112.7L77.5 112.4L76.4 108.1ZM42.2 18.5L44.1 22.5L45.1 22.1L43.2 18ZM82.9 105.7L84.8 109.8L85.7 109.3L83.8 105.3ZM34.7 22.9L37.3 26.6L38.1 26L35.5 22.3ZM89.9 101.7L92.5 105.4L93.3 104.9L90.7 101.2ZM28 28.6L31.2 31.8L31.9 31.1L28.7 27.9ZM96.1 96.7L99.3 99.9L100 99.1L96.8 96ZM22.5 35.4L26.2 38L26.7 37.2L23 34.6Z",
+    "M101.3 90.7L105 93.2L105.5 92.3L101.9 89.8ZM18.1 43L22.2 44.9L22.6 44L18.6 42.1ZM105.4 83.7L109.4 85.6L109.9 84.7L105.8 82.8ZM15.2 51.3L19.6 52.5L19.8 51.5L15.5 50.3ZM108.2 76.2L112.5 77.4L112.8 76.4L108.4 75.3ZM13.8 60L18.3 60.4L18.4 59.4L13.9 59ZM109.7 68.4L114.2 68.8L114.3 67.8L109.8 67.4ZM13.9 68.8L18.4 68.4L18.3 67.4L13.8 67.8ZM109.8 60.4L114.3 60L114.2 59L109.7 59.4ZM15.5 77.4L19.8 76.2L19.6 75.3L15.2 76.4ZM108.4 52.5L112.8 51.3L112.5 50.3L108.2 51.5ZM18.6 85.6L22.6 83.7L22.2 82.8L18.1 84.7ZM105.8 45L109.9 43.1L109.4 42.2L105.4 44.1ZM23 93.2L26.7 90.6L26.2 89.8L22.5 92.3ZM101.9 37.9L105.5 35.4L105 34.6L101.3 37.1ZM35.5 105.4L38.1 101.7L37.3 101.2L34.7 104.9ZM90.7 26.6L93.3 22.9L92.5 22.3L89.9 26ZM43.2 109.7L45.1 105.6L44.2 105.2L42.2 109.3ZM83.8 22.5L85.8 18.4L84.8 18L82.9 22ZM51.4 112.6L52.6 108.3L51.6 108L50.5 112.4ZM76.4 19.7L77.5 15.3L76.6 15.1L75.4 19.4ZM60.1 114L60.5 109.5L59.5 109.5L59.1 114ZM68.5 18.1L68.9 13.6L67.9 13.6L67.5 18.1Z",
+];
+const SAFARI_RED: &str = "M102.2 25.5L59.2 59.2L69.2 69.2Z";
+const SAFARI_WHITE: &str = "M25.5 102.2L59.2 59.2L69.2 69.2Z";
+const SPOTIFY_DISC: &str = "M106.8 64C106.8 87.6 87.6 106.8 64 106.8C40.4 106.8 21.2 87.6 21.2 64C21.2 40.4 40.4 21.2 64 21.2C87.6 21.2 106.8 40.4 106.8 64Z";
+const SPOTIFY_WAVES: [&str; 3] = [
+    "M90.2 60C89.6 60 89 59.8 88.5 59.5C65 46.3 39.1 54.2 38.9 54.2C37 54.8 35.1 53.7 34.5 51.9C33.9 50 34.9 48.1 36.7 47.4C37.9 47.1 65.7 38.5 91.9 53.3C93.4 54.1 94.1 55.7 93.7 57.3C93.2 58.9 91.8 60 90.2 60Z",
+    "M84 72C83.4 72 82.9 71.9 82.5 71.6C63.2 59.8 41.2 66.9 41 67C39.5 67.4 38 66.5 37.5 65.1C37 63.7 37.8 62.1 39.2 61.5C40.2 61.2 63.9 53.4 85.5 66.7C86.6 67.3 87.1 68.7 86.8 69.9C86.4 71.2 85.3 72 84 72Z",
+    "M79.5 83.3C79 83.3 78.6 83.2 78.2 83C62.1 73 42.7 79 42.5 79.1C41.2 79.4 39.9 78.7 39.5 77.4C39.1 76.2 39.7 74.8 41 74.4C41.9 74.1 62.8 67.7 80.7 78.8C81.7 79.4 82.1 80.5 81.8 81.6C81.5 82.6 80.5 83.3 79.5 83.3Z",
+];
+/// Both icons' ground.
+const GROUND: &str = "M29 0H99C115 0 128 13 128 29V99C128 115 115 128 99 128H29C13 128 0 115 0 99V29C0 13 13 0 29 0Z";
+/// Each cap's alpha (hundredths).
+const BAND_ALPHA: i64 = 12;
+
+/// `node` drawn at `alpha` hundredths.
+fn faint(node: Node, alpha: i64) -> Node {
+    let Node::Element(mut e) = node else { unreachable!("an element") };
+    e.kids.push(whole("Alpha", alpha));
+    Node::Element(e)
+}
+
 /// The dock's width (the content's 800 less its margins), and from one app's left side to the next.
 const DOCK: f64 = 672.0;
 const PITCH: f64 = 144.0 + 32.0;
 
-/// An app's icon: round as the title's are (144, its picture 8 in). What takes the focus and
-/// opens the app is `width` wide.
+/// An app's icon: `picture` in the place of the title's own (144, its picture 8 in). What takes the
+/// focus and opens the app is `width` wide.
 fn icon(app: &App, width: f64, picture: Vec<Node>) -> Node {
-    // The icon's ground is #262626, for which the title names no colour: white at 15 hundredths
-    // on black (38 of 255).
-    let Node::Element(mut tint) = circle("CIRC_Icon_Tint", placed(8.0, 8.0, 128.0, 128.0), "COLOR_PURE_WHITE") else {
-        unreachable!("an element");
-    };
-    tint.kids.push(whole("Alpha", 15));
     let highlight = class(
         "Item",
         "UIRectangle",
@@ -249,7 +277,7 @@ fn icon(app: &App, width: f64, picture: Vec<Node>) -> Node {
             corners(TILE_RADIUS),
         ],
     );
-    let mut drawn = vec![highlight, circle("CIRC_Icon", placed(8.0, 8.0, 128.0, 128.0), "COLOR_BLACK"), Node::Element(tint)];
+    let mut drawn = vec![highlight];
     drawn.extend(picture);
     panel(vec![
         layout(&[("width", width), ("height", 144.0)], "HALIGN_LEFT", "VALIGN_TOP"),
@@ -262,16 +290,28 @@ fn icon(app: &App, width: f64, picture: Vec<Node>) -> Node {
 /// Our icons' row, in the columns of the apps above. The last takes the rest of the row, as the
 /// title's own widget above the apps does, so that down reaches the dock from any column of them.
 fn dock() -> Node {
-    let globe = |name: &str, data: &str| path(name, placed(30.0, 30.0, 84.0, 84.0), "COLOR_WHITE", data);
-    let browser = vec![
-        globe("PATH_Globe", GLOBE),
-        globe("PATH_Meridian", MERIDIAN),
-        rectangle("RECT_Equator", placed(37.0, 69.5, 70.0, 5.0), "COLOR_WHITE"),
+    let draw = |name: &str, colour: &str, data: &str| {
+        path(name, placed(8.0, 8.0, BOX, BOX), colour, data)
+    };
+    let mut browser = vec![
+        draw("PATH_Ground", "COLOR_PURE_WHITE", GROUND),
+        draw("PATH_Dial", "COLOR_PHONE_OS_BLUE", SAFARI_DISC),
     ];
+    browser.extend(SAFARI_BANDS.iter().enumerate().map(|(i, d)| {
+        faint(draw(&format!("PATH_Light{}", i + 1), "COLOR_BLUE_LIGHT", d), BAND_ALPHA)
+    }));
+    browser.extend(SAFARI_TICKS.iter().enumerate().map(|(i, d)| {
+        draw(&format!("PATH_Ticks{}", i + 1), "COLOR_PURE_WHITE", d)
+    }));
+    browser.push(draw("PATH_NeedleNorth", "COLOR_RED", SAFARI_RED));
+    browser.push(draw("PATH_NeedleSouth", "COLOR_PURE_WHITE", SAFARI_WHITE));
     // (The green of the wallet beside the player's money.)
-    let mut spotify = vec![circle("CIRC_Spotify", placed(26.0, 26.0, 92.0, 92.0), "COLOR_CURRENCY_POCKET")];
-    spotify.extend(WAVES.iter().enumerate().map(|(i, data)| {
-        path(&format!("PATH_Wave{}", i + 1), placed(26.0, 26.0, 92.0, 92.0), "COLOR_BLACK", data)
+    let mut spotify = vec![
+        draw("PATH_Ground", "COLOR_BLACK", GROUND),
+        draw("PATH_Disc", "COLOR_CURRENCY_POCKET", SPOTIFY_DISC),
+    ];
+    spotify.extend(SPOTIFY_WAVES.iter().enumerate().map(|(i, d)| {
+        draw(&format!("PATH_Wave{}", i + 1), "COLOR_BLACK", d)
     }));
     let margins = [("leftMargin", 64.0), ("topMargin", 32.0), ("rightMargin", 64.0), ("bottomMargin", 8.0)];
     class(
@@ -697,13 +737,20 @@ mod tests {
     }
 
     #[test]
-    fn drawings_use_only_what_the_title_s_own_paths_do() {
-        for data in [GLOBE, MERIDIAN].into_iter().chain(WAVES) {
+    fn drawings_use_only_what_the_title_s_paths_do() {
+        let all = [GROUND, SAFARI_DISC, SAFARI_RED, SAFARI_WHITE, SPOTIFY_DISC];
+        let all = all.into_iter().chain(SAFARI_BANDS).chain(SAFARI_TICKS).chain(SPOTIFY_WAVES);
+        for data in all {
             assert!(data.len() <= 1005 && data.starts_with('M') && data.ends_with('Z'));
-            assert!(data.chars().all(|c| "MHVCZ 0123456789".contains(c)), "{data}");
+            assert!(data.chars().all(|c| "MLHVCZ .0123456789".contains(c)), "{data}");
             for part in data.split('C').skip(1) {
-                let numbers = part.split(['M', 'H', 'V', 'Z']).next().unwrap().split_whitespace().count();
+                let numbers = part.split(['M', 'L', 'H', 'V', 'Z']).next().unwrap().split_whitespace().count();
                 assert_eq!(numbers, 6, "{part}");
+            }
+            // Every point in the box.
+            for n in data.split(|c: char| c.is_ascii_alphabetic() || c == ' ').filter(|n| !n.is_empty()) {
+                let n: f64 = n.parse().unwrap();
+                assert!((0.0..=BOX).contains(&n), "{n} in {data}");
             }
         }
     }
