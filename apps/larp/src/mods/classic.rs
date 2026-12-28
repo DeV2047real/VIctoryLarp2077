@@ -353,6 +353,9 @@ pub struct Cols {
     pub row: usize,
     /// On Vehicles, the kind chosen on the left (`KINDS`).
     pub kind: usize,
+    /// On Vehicles, the car picked up to be moved (its name): 0.4.0 is moving it, its tile is
+    /// carried over the space chosen, and A puts it down there (B leaves it where it was).
+    pub carried: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]

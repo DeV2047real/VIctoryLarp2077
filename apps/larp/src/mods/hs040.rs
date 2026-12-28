@@ -138,7 +138,7 @@ fn plausible(v: usize) -> bool {
 }
 
 #[cfg(windows)]
-pub use hooks::{install, quick_hold, rc25_look};
+pub use hooks::{install, open_menu, quick_hold, rc25_look};
 
 #[cfg(windows)]
 mod hooks {
@@ -218,6 +218,15 @@ mod hooks {
             BASE.store(base, Ordering::Relaxed);
             let found = HOLD_WAITS.iter().all(|(at, own)| read(base + at, 2).as_deref() == Some(&own[..]));
             HOLD_FOUND.store(found, Ordering::Relaxed);
+            // LEA RCX,[rip+d] is 48 8D 0D d (7 bytes); LOCK CMPXCHG [rip+d],CL is F0 0F B0 0D d (8).
+            let state = read(base + STATE_LEA, 3).as_deref() == Some(&[0x48, 0x8D, 0x0D][..]) && rip_target(base + STATE_LEA, 3, 7) == Some(base + STATE);
+            let lock = read(base + LOCK_CMPXCHG, 4).as_deref() == Some(&[0xF0, 0x0F, 0xB0, 0x0D][..]) && rip_target(base + LOCK_CMPXCHG, 4, 8) == Some(base + STATE_LOCK);
+            STATE_FOUND.store(state && lock, Ordering::Relaxed);
+            if state && lock {
+                tracing::info!("homestead 0.4.0: the pause menu's row opens its menu as its own shortcut does (no buttons)");
+            } else {
+                tracing::warn!(state, lock, "homestead 0.4.0: its state is not where expected; the pause menu's row opens its menu with both sticks");
+            }
             if !found {
                 tracing::warn!("homestead 0.4.0: its sticks shortcut is not as expected; the pause menu's row opens it after its 650 ms hold");
             }
@@ -353,6 +362,79 @@ mod hooks {
         if said {
             tracing::info!(kept, names = ?names, "homestead 0.4.0: its photos' cars named");
         }
+    }
+
+    /// 0.4.0's state (`DAT_1822b5ec8`, what its tick `FUN_180344e70` is given) and the lock its
+    /// tick takes around it (`FUN_1803625d0`: a byte, 0 free, 1 held, 2 held with waiters).
+    const STATE: usize = 0x22B_5EC8;
+    const STATE_LOCK: usize = 0x22B_5EC0;
+    /// Its events, a `Vec` (capacity, pointer, length) of 24 bytes each, its tick takes in turn:
+    /// the first byte of one says what it is, and 0x11 opens the menu (what its sticks shortcut
+    /// pushes once both are held, at 0x180345f1b).
+    const EVENTS: usize = 0x8C8;
+    const EVENT: usize = 24;
+    const OPEN_EVENT: u8 = 0x11;
+    /// What its tick checks of the state (`[state + 0x18]`, 2: its menu is up).
+    const MENU_STATE: usize = 0x18;
+    /// Where its tick's caller takes the state (`LEA RCX, [rip + ...]` at 0x180362643) and its
+    /// lock (`CMPXCHG [rip + ...]` at 0x1803625e7): both checked to be `STATE` and `STATE_LOCK`.
+    const STATE_LEA: usize = 0x36_2643;
+    const LOCK_CMPXCHG: usize = 0x36_25E7;
+    /// Whether 0.4.0's state and lock were found as expected (`open_menu`).
+    static STATE_FOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// The address an instruction at `at`, `len` long, with a 32-bit displacement at `disp`,
+    /// points at (`rip` relative).
+    fn rip_target(at: usize, disp: usize, len: usize) -> Option<usize> {
+        let d = read(at + disp, 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))?;
+        Some((at + len).wrapping_add_signed(d as isize))
+    }
+
+    /// 0.4.0's menu opened as its own shortcut opens it: its "open" event put on its events, under
+    /// its lock. False where that could not be done now (its lock busy for long, its events full,
+    /// or its menu up already); the caller tries again on a later frame.
+    pub fn open_menu() -> bool {
+        use std::sync::atomic::AtomicU8;
+        let base = BASE.load(Ordering::Relaxed);
+        if base == 0 || !STATE_FOUND.load(Ordering::Relaxed) {
+            return false;
+        }
+        let state = base + STATE;
+        // SAFETY: 0.4.0's lock byte, a static of the loaded dll, used atomically as its own code does.
+        let lock = unsafe { &*((base + STATE_LOCK) as *const AtomicU8) };
+        let mut taken = false;
+        for _ in 0..2000 {
+            if lock.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                taken = true;
+                break;
+            }
+            std::thread::yield_now();
+        }
+        if !taken {
+            return false;
+        }
+        let pushed = (|| {
+            if word(state + MENU_STATE).map(|w| w as u32) == Some(2) {
+                return false;
+            }
+            let (Some(cap), Some(ptr), Some(len)) = (word(state + EVENTS), word(state + EVENTS + 8), word(state + EVENTS + 16)) else { return false };
+            if len >= cap || len > 1 << 16 || !plausible(ptr) {
+                return false;
+            }
+            // SAFETY: a free element of its events' buffer (len < capacity) and its length,
+            // written under its lock as its tick writes them.
+            unsafe {
+                ((ptr + len * EVENT) as *mut u8).write(OPEN_EVENT);
+                ((state + EVENTS + 16) as *mut usize).write(len + 1);
+            }
+            true
+        })();
+        if lock.swap(0, Ordering::Release) == 2 {
+            use windows_sys::Win32::System::Threading::WakeByAddressSingle;
+            // SAFETY: the lock's address, as its own unlock wakes a waiter.
+            unsafe { WakeByAddressSingle((base + STATE_LOCK) as *const _) };
+        }
+        pushed
     }
 
     /// Where 0.4.0's sticks shortcut (`FUN_180344e70`) waits for both to be held 650 ms (the hold's

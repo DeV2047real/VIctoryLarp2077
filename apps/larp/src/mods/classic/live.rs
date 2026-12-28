@@ -70,14 +70,21 @@ const OPEN_TRIES: u32 = 3;
 /// The sticks' buttons in XInput.
 const STICKS: u16 = 0x0040 | 0x0080;
 
-/// 0.4.0's menu asked for (the pause menu's Homestead row): it sees both sticks pressed a moment,
-/// as when they are held and let go. Whether it was asked (always).
+/// 0.4.0's menu asked for (the pause menu's Homestead row): its own "open" event is given it
+/// (`hs040::open_menu`) on the next pad read, or, where that cannot be done, it sees both sticks
+/// pressed a moment, as when they are held and let go. Whether it was asked (always).
 pub fn open() -> bool {
     let now = Instant::now();
     *OPENING.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
     *FROM_PAUSE.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, false));
+    *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     true
 }
+
+/// When 0.4.0 was last given its "open" event for the row's request.
+static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long an "open" event given is waited on before it is given again.
+const ASK_AGAIN: std::time::Duration = std::time::Duration::from_millis(1200);
 
 /// The pause menu's row asked for 0.4.0's menu (when), and whether it has come up since.
 static FROM_PAUSE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
@@ -102,19 +109,31 @@ pub fn from_pause() -> bool {
     on
 }
 
-/// Whether 0.4.0 is being shown both sticks for `open`: held `OPEN_HOLD`, let go `OPEN_GAP`, up
-/// to `OPEN_TRIES` times, until its menu is up.
+/// Whether 0.4.0 is being shown both sticks for `open` (held `OPEN_HOLD`, let go `OPEN_GAP`, up
+/// to `OPEN_TRIES` times, until its menu is up), where its own "open" event could not be given.
 fn opening() -> bool {
     let mut g = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+    let up = menu_up();
     let held = match *g {
         None => None,
-        Some(at) => hold_at(at.elapsed(), menu_up()),
+        Some(at) => hold_at(at.elapsed(), up),
     };
     if held.is_none() {
         *g = None;
+        crate::mods::hs040::quick_hold(false);
+        return false;
+    }
+    // Its own event first: given once, and again only after a while without the menu.
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if asked.is_some_and(|t| t.elapsed() < ASK_AGAIN) {
+        return false;
+    }
+    if crate::mods::hs040::open_menu() {
+        *asked = Some(Instant::now());
+        return false;
     }
     // While the row's request lasts, 0.4.0 takes the sticks at once (no 650 ms hold).
-    crate::mods::hs040::quick_hold(held.is_some());
+    crate::mods::hs040::quick_hold(true);
     held.unwrap_or(false)
 }
 
