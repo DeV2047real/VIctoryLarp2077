@@ -58,10 +58,16 @@ impl App {
 const OPEN: &str = "@.SCRN_HomeScreen.HasAnySubscreenActive";
 
 /// The home screen's rows as the title has them, by their fixed height (0: none given). The
-/// apps are in row 4; rows 3 and 5 are only space, and the dock goes in row 5.
+/// apps are in row 4, the app's name in row 6 and the page dots in row 8; rows 3, 5, 7 and 9
+/// are only space.
 const ROWS: [f64; 10] = [0.0, 32.0, 0.0, 84.0, 0.0, 84.0, 0.0, 64.0, 32.0, 64.0];
-/// What row 3 becomes, so that four rows of apps still fit above the dock.
-const ROW_3: f64 = 40.0;
+/// What they become, in the order of an iPhone's home screen: the apps, the page dots (row 5),
+/// the name where iOS has its Search pill (row 6), and at the bottom the dock (row 8, 0: as tall
+/// as it is). Row 3 is less, so that four rows of apps still fit above all that.
+const OUR_ROWS: [(usize, f64); 5] = [(3, 40.0), (5, 32.0), (7, 24.0), (8, 0.0), (9, 24.0)];
+const DOTS_ROW: i64 = 5;
+const DOCK_ROW: i64 = 8;
+const DOTS: &[u8] = b"PAN_PageList";
 
 /// The phone's screen.
 pub const W: f64 = 864.0;
@@ -203,8 +209,13 @@ fn circle(name: &str, at: Node, colour: &str) -> Node {
 /// A drawing in a box of [`BOX`], as `crate::pauselayout`'s icons are made: the commands M, H,
 /// V, C and Z only.
 fn path(name: &str, at: Node, colour: &str, data: &str) -> Node {
-    let edge = |name: &str| Attr { name: name.into(), kind: 4, value: BOX.to_le_bytes().to_vec() };
-    let size = element("ContentSize", 0, Vec::new(), vec![edge("x"), edge("y")], Vec::new());
+    sized_path(name, at, colour, data, BOX, BOX)
+}
+
+/// [`path`] in a box of `w` by `h`.
+fn sized_path(name: &str, at: Node, colour: &str, data: &str, w: f64, h: f64) -> Node {
+    let edge = |name: &str, v: f64| Attr { name: name.into(), kind: 4, value: v.to_le_bytes().to_vec() };
+    let size = element("ContentSize", 0, Vec::new(), vec![edge("x", w), edge("y", h)], Vec::new());
     class("Item", "UIPath", vec![at, stretch(), text("Name", name), text("Color", colour), text("Data", data), size])
 }
 
@@ -259,39 +270,117 @@ fn faint(node: Node, alpha: i64) -> Node {
     Node::Element(e)
 }
 
-/// The dock's width (the content's 800 less its margins), and from one app's left side to the next.
-const DOCK: f64 = 672.0;
-const PITCH: f64 = 144.0 + 32.0;
+/// The dock, as an iPhone's: a band with rounded corners the width of the content (800, the
+/// screen's 864 less the grid's sides), half again as tall as an icon (128) and its corners about
+/// three eighths of that, as iOS has them. The icons are centred in it, as iOS sets a dock of two,
+/// an iOS gap (0.42 of an icon) apart.
+const DOCK_W: f64 = 800.0;
+const DOCK_H: f64 = 192.0;
+const DOCK_RADIUS: f64 = 72.0;
+const ICON_GAP: f64 = 54.0;
+/// The dock's band: black at [`DOCK_ALPHA`] hundredths over the wallpaper, and a rim of white at
+/// [`RIM_ALPHA`] (iOS's glass is lighter at its edge).
+const DOCK_ALPHA: i64 = 40;
+const RIM_ALPHA: i64 = 25;
+const RIM: f64 = 2.0;
+/// The focus frame as the Real iPhone's tiles have it: 2 wider than the picture on each side,
+/// as tall, white, 5 thick, corners of 36.
+const FRAME_RADIUS: f64 = 36.0;
+const FRAME: f64 = 5.0;
 
-/// An app's icon: `picture` in the place of the title's own (144, its picture 8 in). What takes the
-/// focus and opens the app is `width` wide.
-fn icon(app: &App, width: f64, picture: Vec<Node>) -> Node {
-    let highlight = class(
-        "Item",
-        "UIRectangle",
-        vec![
-            placed(0.0, 0.0, 144.0, 144.0),
-            bindings(vec![follows("Visible", "^.^.BehaviorSet.Behaviors.focusable.Focused", false)]),
-            text("Style", "APP_TILE_FOCUSED"),
-            text("Name", "CIRC_App_Highlight"),
-            corners(TILE_RADIUS),
-        ],
+/// A solid colour, at `alpha` hundredths (`None`: the colour's own).
+fn solid(colour: Option<&str>, alpha: Option<i64>) -> Node {
+    let mut kids = Vec::new();
+    if let Some(c) = colour {
+        kids.push(text("Color", c));
+    }
+    if let Some(a) = alpha {
+        kids.push(whole("Alpha", a));
+    }
+    class("FillParameters", "rage__fwuiSolidColorParameters", kids)
+}
+
+/// A rectangle's outline only: `thick`, of `colour`, its corners of `radius`.
+fn outline(name: &str, at: Node, colour: &str, alpha: Option<i64>, thick: f64, radius: f64, extra: Vec<Node>) -> Node {
+    let mut kids = vec![at];
+    kids.extend(extra);
+    kids.extend([
+        text("Name", name),
+        el("StrokeProperties", vec![solid(Some(colour), alpha), number("Thickness", thick)]),
+        el("FillProperties", vec![solid(None, Some(0))]),
+        corners(radius),
+    ]);
+    class("Item", "UIRectangle", kids)
+}
+
+/// A rounded square's path data, `w` by `h` with corners of `r`, in whole numbers.
+fn rounded(w: f64, h: f64, r: f64) -> String {
+    let k = (r * (1.0 - 0.5523)).round();
+    format!(
+        "M{r} 0H{a}C{b} 0 {w} {k} {w} {r}V{c}C{w} {d} {b} {h} {a} {h}H{r}C{k} {h} 0 {d} 0 {c}V{r}C0 {k} {k} 0 {r} 0Z",
+        a = w - r,
+        b = w - k,
+        c = h - r,
+        d = h - k,
+    )
+}
+
+/// The dock's band, in the dock's cell under it.
+fn dock_band() -> Node {
+    let cell = class("DependencyLayoutParams", "rage__GridChildParams", vec![whole("row", DOCK_ROW), whole("column", 1)]);
+    let fill = faint(
+        sized_path("PATH_DockBand", placed(0.0, 0.0, DOCK_W, DOCK_H), "COLOR_BLACK", &rounded(DOCK_W, DOCK_H, DOCK_RADIUS), DOCK_W, DOCK_H),
+        DOCK_ALPHA,
     );
-    let mut drawn = vec![highlight];
-    drawn.extend(picture);
+    let rim = outline("RECT_DockRim", placed(0.0, 0.0, DOCK_W, DOCK_H), "COLOR_PURE_WHITE", Some(RIM_ALPHA), RIM, DOCK_RADIUS, Vec::new());
     panel(vec![
-        layout(&[("width", width), ("height", 144.0)], "HALIGN_LEFT", "VALIGN_TOP"),
+        layout(&[("width", DOCK_W), ("height", DOCK_H)], "HALIGN_CENTER", "VALIGN_TOP"),
+        cell,
+        text("Name", "PAN_LarpDockBand"),
+        el("Children", vec![fill, rim]),
+    ])
+}
+
+/// An app's icon: `picture` (in a box of [`BOX`]) at `x` of a part of the dock `width` wide,
+/// which is what takes the focus and opens the app.
+fn icon(app: &App, width: f64, x: f64, picture: Vec<Node>) -> Node {
+    let top = (DOCK_H - BOX) / 2.0;
+    let frame = outline(
+        "CIRC_App_Highlight",
+        placed(x - 2.0, top, BOX + 4.0, BOX),
+        "COLOR_WHITE",
+        None,
+        FRAME,
+        FRAME_RADIUS,
+        vec![bindings(vec![follows("Visible", "^.^.BehaviorSet.Behaviors.focusable.Focused", false)])],
+    );
+    let mut drawn = vec![frame];
+    drawn.extend(picture.into_iter().map(|p| shifted(p, x, top)));
+    panel(vec![
+        layout(&[("width", width), ("height", DOCK_H)], "HALIGN_LEFT", "VALIGN_TOP"),
         behaviors(vec![focusable(), press(SELECT, ACCEPT, "IB_SELECT", &app.subscreen()), sprite()]),
         text("Name", &format!("PAN_{}", app.id)),
         el("Children", drawn),
     ])
 }
 
-/// Our icons' row, in the columns of the apps above. The last takes the rest of the row, as the
-/// title's own widget above the apps does, so that down reaches the dock from any column of them.
+/// A drawing placed in the picture's box, put at `(x, y)` of the icon.
+fn shifted(node: Node, x: f64, y: f64) -> Node {
+    let Node::Element(mut e) = node else { return node };
+    if let Some(l) = child(&mut e, b"LayoutParams") {
+        l.kids = match placed(x, y, BOX, BOX) {
+            Node::Element(p) => p.kids,
+            Node::Text(_) => unreachable!("an element"),
+        };
+    }
+    Node::Element(e)
+}
+
+/// Our icons' row, in the dock. Each takes half of it, so that down reaches the dock from any
+/// column of the apps, and its picture is at the middle's side.
 fn dock() -> Node {
     let draw = |name: &str, colour: &str, data: &str| {
-        path(name, placed(8.0, 8.0, BOX, BOX), colour, data)
+        path(name, placed(0.0, 0.0, BOX, BOX), colour, data)
     };
     let mut browser = vec![
         draw("PATH_Ground", "COLOR_PURE_WHITE", GROUND),
@@ -313,17 +402,21 @@ fn dock() -> Node {
     spotify.extend(SPOTIFY_WAVES.iter().enumerate().map(|(i, d)| {
         draw(&format!("PATH_Wave{}", i + 1), "COLOR_BLACK", d)
     }));
-    let margins = [("leftMargin", 64.0), ("topMargin", 32.0), ("rightMargin", 64.0), ("bottomMargin", 8.0)];
+    let half = DOCK_W / 2.0;
+    let icons = vec![
+        icon(&BROWSER, half, half - ICON_GAP / 2.0 - BOX, browser),
+        icon(&SPOTIFY, DOCK_W - half, ICON_GAP / 2.0, spotify),
+    ];
     class(
         "Item",
         "rage__fwuiStackPanel",
         vec![
-            layout(&margins, "HALIGN_STRETCH", "VALIGN_TOP"),
+            layout(&[("width", DOCK_W), ("height", DOCK_H)], "HALIGN_CENTER", "VALIGN_TOP"),
             navigable(),
             class("SpecializedLayoutParams", "rage__StackPanelParams", vec![text("orientation", "PANEL_ORIENT_HORIZONTAL")]),
-            class("DependencyLayoutParams", "rage__GridChildParams", vec![whole("row", 5), whole("column", 1)]),
+            class("DependencyLayoutParams", "rage__GridChildParams", vec![whole("row", DOCK_ROW), whole("column", 1)]),
             text("Name", "PAN_LarpDock"),
-            el("Children", vec![icon(&BROWSER, PITCH, browser), icon(&SPOTIFY, DOCK - PITCH, spotify)]),
+            el("Children", icons),
         ],
     )
 }
@@ -408,8 +501,13 @@ fn rows(content: &mut Element) -> bool {
     if rows.kids.len() != ROWS.len() || rows.kids.iter().zip(ROWS).any(|(k, want)| size(k) != Some(want)) {
         return false;
     }
-    rows.kids[3] = el("Item", vec![number("size", ROW_3), text("type", "SIZING_TYPE_PIXEL")]);
-    rows.kids[5] = el("Item", vec![text("type", "SIZING_TYPE_AUTO")]);
+    for (row, size) in OUR_ROWS {
+        rows.kids[row] = if size == 0.0 {
+            el("Item", vec![text("type", "SIZING_TYPE_AUTO")])
+        } else {
+            el("Item", vec![number("size", size), text("type", "SIZING_TYPE_PIXEL")])
+        };
+    }
     true
 }
 
@@ -478,7 +576,18 @@ fn put_in(screen: &mut Element) -> Option<()> {
     if let Some(Node::Element(apps)) = objects.kids.get_mut(apps) {
         link_first(apps, vec![follows("Visible", OPEN, true)]);
     }
-    objects.kids.insert(apps + 1, dock());
+    objects.kids.splice(apps + 1..apps + 1, [dock_band(), dock()]);
+    // The page dots under the apps, as iOS has them (not every home screen has them).
+    if let Some(dots) = item(content, DOTS)
+        && let Some(Node::Element(dots)) = child(content, b"Children")?.kids.get_mut(dots)
+        && let Some(cell) = child(dots, b"DependencyLayoutParams")
+        && let Some(row) = child(cell, b"row")
+    {
+        *row = match whole("row", DOTS_ROW) {
+            Node::Element(r) => r,
+            Node::Text(_) => unreachable!("an element"),
+        };
+    }
     names(content)?;
     list.kids.extend([subscreen(&BROWSER), subscreen(&SPOTIFY)]);
     // The screen's own keys: select starts the app last picked, the rest belong to the apps.
@@ -688,16 +797,27 @@ mod tests {
         // The dock is right after the apps, our names right after the title's, all in its cell.
         let content = one("GRD_HomeScreenContent").child(b"Children").unwrap();
         let at = |name: &str| content.kids.iter().position(|k| matches!(k, Node::Element(e) if named(e, name.as_bytes()))).unwrap();
-        assert_eq!(at("PAN_LarpDock"), at("WPAN_AppList") + 1);
+        // The dock's band right after the apps, under the dock.
+        assert_eq!((at("PAN_LarpDockBand"), at("PAN_LarpDock")), (at("WPAN_AppList") + 1, at("WPAN_AppList") + 2));
         assert_eq!((at("GRD_LarpBrowserName"), at("GRD_LarpSpotifyName")), (at("PAN_LarpTheirName") + 1, at("PAN_LarpTheirName") + 2));
         assert!(one("PAN_LarpTheirName").child(b"Children").unwrap().kids.iter().any(|k| matches!(k, Node::Element(e) if named(e, APP_NAME))));
         let cell = |name: &str| one(name).child(b"DependencyLayoutParams").unwrap().child(b"row").unwrap().value.clone();
         assert!(["GRD_LarpBrowserName", "GRD_LarpSpotifyName"].iter().all(|n| cell(n) == cell("PAN_LarpTheirName")));
         // Its row and column are whole numbers: the title reads no other there.
-        let place = one("PAN_LarpDock").child(b"DependencyLayoutParams").unwrap();
-        for (name, want) in [(b"row".as_slice(), 5i64), (b"column", 1)] {
-            let n = place.child(name).unwrap();
-            assert_eq!((n.kind, n.value.as_slice()), (1, want.to_le_bytes().as_slice()));
+        for dock in ["PAN_LarpDock", "PAN_LarpDockBand"] {
+            let place = one(dock).child(b"DependencyLayoutParams").unwrap();
+            for (name, want) in [(b"row".as_slice(), DOCK_ROW), (b"column", 1)] {
+                let n = place.child(name).unwrap();
+                assert_eq!((n.kind, n.value.as_slice()), (1, want.to_le_bytes().as_slice()));
+            }
+        }
+        // Each icon has the Real iPhone's focus frame, and its picture inside it.
+        for app in [&BROWSER, &SPOTIFY] {
+            let mut below = Vec::new();
+            all(&one(&format!("PAN_{}", app.id)).kids, &mut below);
+            let frame = below.iter().find(|e| named(e, b"CIRC_App_Highlight")).unwrap();
+            assert!(frame.child(b"StrokeProperties").is_some() && frame.child(b"RadiusProperties").is_some());
+            assert!(below.iter().any(|e| named(e, b"PATH_Ground")));
         }
         // The paths the bindings name lead to the icons.
         for app in [&BROWSER, &SPOTIFY] {
