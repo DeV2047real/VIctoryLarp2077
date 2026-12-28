@@ -254,6 +254,10 @@ mod hooks {
             if !unsafe { import(base, b"user32.dll", b"UpdateLayeredWindowIndirect", update_window as *const () as usize, &REAL_UPDATE) } {
                 tracing::warn!("homestead 0.4.0: its window updates could not be made whole; parts of a page may stay behind");
             }
+            // SAFETY: the loaded Homestead's own import table.
+            if unsafe { import(base, b"user32.dll", b"SetCursor", set_cursor as *const () as usize, &REAL_SET_CURSOR) } {
+                tracing::info!("homestead 0.4.0: no cursor while its menu is up, and its window shown whole at once (no fade)");
+            }
         }
     }
 
@@ -631,10 +635,15 @@ mod hooks {
     /// `UPDATELAYEREDWINDOWINFO::prcDirty`, the last field of the 0x50-byte struct.
     const DIRTY: usize = 0x48;
     const UPDATE_INFO_LEN: usize = 0x50;
+    /// `UPDATELAYEREDWINDOWINFO::pblend`, its `BLENDFUNCTION` (op, flags, the window's opacity,
+    /// alpha format).
+    const BLEND: usize = 0x38;
 
     /// 0.4.0's `UpdateLayeredWindowIndirect`, always of the whole window: it passes only the part it
     /// changed in its own picture, and rc25's page changes elsewhere (a row lit, a list scrolled),
-    /// which would stay as it was.
+    /// which would stay as it was. With rc25's look its window is shown whole at once: 0.4.0 fades
+    /// it in (and out) over about a second, the pause menu half seen through it meanwhile; one it
+    /// hides (opacity 0) stays hidden.
     unsafe extern "system" fn update_window(window: usize, info: *const u8) -> i32 {
         // SAFETY: user32's, with the caller's window and a copy of its info.
         let real: UpdateWindow = unsafe { std::mem::transmute(REAL_UPDATE.load(Ordering::Relaxed)) };
@@ -645,8 +654,31 @@ mod hooks {
         // SAFETY: the caller's info, `cbSize` bytes, as just read.
         unsafe { std::ptr::copy_nonoverlapping(info, whole.as_mut_ptr(), UPDATE_INFO_LEN) };
         whole[DIRTY..DIRTY + 8].fill(0);
-        // SAFETY: our copy, laid out as the caller's.
+        let mut blend = [0u8; 4];
+        let given = usize::from_le_bytes(whole[BLEND..BLEND + 8].try_into().unwrap_or([0; 8]));
+        if given != 0 && CLASSIC.load(Ordering::Relaxed) {
+            // SAFETY: the caller's `BLENDFUNCTION`, four bytes.
+            blend = unsafe { (given as *const [u8; 4]).read_unaligned() };
+            if blend[2] != 0 {
+                blend[2] = 255;
+                whole[BLEND..BLEND + 8].copy_from_slice(&(blend.as_ptr() as usize).to_le_bytes());
+            }
+        }
+        // SAFETY: our copy, laid out as the caller's (its blend ours, alive to the call's end).
         unsafe { real(window, whole.as_ptr()) }
+    }
+
+    static REAL_SET_CURSOR: AtomicUsize = AtomicUsize::new(0);
+    type SetCursor = unsafe extern "system" fn(usize) -> usize;
+
+    /// 0.4.0's `SetCursor`: it shows the arrow whenever its window comes up (the game hides it). With
+    /// rc25's look its menu is the pad's, so there is no cursor while it is up; its editors, which
+    /// the mouse works, keep theirs.
+    unsafe extern "system" fn set_cursor(cursor: usize) -> usize {
+        // SAFETY: user32's.
+        let real: SetCursor = unsafe { std::mem::transmute(REAL_SET_CURSOR.load(Ordering::Relaxed)) };
+        let hidden = CLASSIC.load(Ordering::Relaxed) && crate::mods::classic::live::menu_up_or_coming();
+        unsafe { real(if hidden { 0 } else { cursor }) }
     }
 
     /// Both sticks' buttons in the game's pad as 0.4.0 reads it.

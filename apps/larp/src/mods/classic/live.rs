@@ -109,6 +109,12 @@ pub fn from_pause() -> bool {
     on
 }
 
+/// Whether 0.4.0's menu is up, or on its way up for the pause menu's row (its window not shown yet).
+pub fn menu_up_or_coming() -> bool {
+    let asked = FROM_PAUSE.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|(at, seen)| !seen && at.elapsed() < FROM_PAUSE_WAIT);
+    asked || menu_up()
+}
+
 /// Whether 0.4.0 is being shown both sticks for `open` (held `OPEN_HOLD`, let go `OPEN_GAP`, up
 /// to `OPEN_TRIES` times, until its menu is up), where its own "open" event could not be given.
 fn opening() -> bool {
