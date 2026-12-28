@@ -458,6 +458,10 @@ mod xinput {
                     }
                     return code;
                 }
+                // rc25's own page only: 0.4.0's pad is `classic::live::pad`'s.
+                if super::hs040::rc25_look() {
+                    return code;
+                }
                 let w = out.add(4).cast::<u16>();
                 let was = w.read_unaligned();
                 let b = larp_hle::modules::gameinput::homestead::page_buttons(was);

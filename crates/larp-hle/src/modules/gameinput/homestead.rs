@@ -147,7 +147,7 @@ pub fn said(line: &str) -> Option<bool> {
     let rest = line.split_once("directory: ")?.1;
     if rest.starts_with("opened") {
         Some(true)
-    } else if ["back to pause", "unavailable", "still paused after Escape"].iter().any(|s| rest.starts_with(s)) {
+    } else if ["back to pause", "closed", "unavailable", "still paused after Escape"].iter().any(|s| rest.starts_with(s)) {
         Some(false)
     } else {
         None
@@ -230,6 +230,9 @@ mod tests {
     fn reads_homesteads_lines() {
         assert_eq!(said("[  377.089] directory: opened, 33 properties, balance verified true"), Some(true));
         assert_eq!(said("[  419.971] directory: back to pause"), Some(false));
+        // 0.4.0 says "closed" where rc25 said "back to pause": its page is down, Back the title's again.
+        assert_eq!(said("[  825.638] directory: closed"), Some(false));
+        assert_eq!(said("[  755.056] directory: opened Wheel, 34 properties, at one false, balance verified true"), Some(true));
         assert_eq!(said("[  542.306] directory: unavailable, paused false, focused true, clear true, free true"), Some(false));
         assert_eq!(said("[  377.084] directory: selected"), None);
         assert_eq!(said("[    0.565] directory: native menu installed"), None);
