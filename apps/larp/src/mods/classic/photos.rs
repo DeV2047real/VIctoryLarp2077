@@ -1,7 +1,7 @@
 //! The cars' photos 0.4.0 reads from the game's interface textures (`game\data\ttdb\ui`,
 //! decoded by its "Homestead photos" thread into 512 x 256 pictures, 32-bit RGB), kept as it
-//! hands them out (`hs040`'s hook of its photo request), each under the names 0.4.0's car records
-//! give for it, for the Vehicles grid's cards.
+//! hands them out (`hs040`'s hook of its photo request), each under the name of its car (the key
+//! each car of the Vehicles page holds, else its record's names), for the Vehicles grid's cards.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

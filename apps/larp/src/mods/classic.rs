@@ -448,6 +448,12 @@ fn text_or(read: Read, at: usize) -> String {
 }
 
 /// The elements of the `Vec` at `at`, `size` bytes each: their addresses.
+/// A car of a home's group on 0.4.0's Vehicles page: its name, its line (where it is), and from
+/// `CAR_PHOTO` the key of its photo (what its photo request is given). 0.4.0's painter steps
+/// through them `len << 7` apart (0x180181547).
+const CAR: usize = 0x80;
+const CAR_PHOTO: usize = 0x40;
+
 fn elements(read: Read, at: usize, size: usize) -> Vec<usize> {
     let (Some(cap), Some(ptr), Some(len)) = (q(read, at), q(read, at + 8), q(read, at + 16)) else { return Vec::new() };
     if len > cap || len as usize > MOST || cap >= 1 << 40 {
@@ -515,7 +521,17 @@ pub fn page(read: Read, at: usize) -> Page {
                     .map(|g| Group {
                         name: text_or(read, g),
                         count: text_or(read, g + 0x18),
-                        cars: elements(read, g + 0x30, 0x30).into_iter().map(|c| (text_or(read, c), text_or(read, c + 0x18))).collect(),
+                        cars: elements(read, g + 0x30, CAR)
+                            .into_iter()
+                            .map(|c| {
+                                let name = text_or(read, c);
+                                // The key of its photo, under its name for the Vehicles grid.
+                                if let Some(key) = q(read, c + CAR_PHOTO).filter(|k| !matches!(*k, 0 | u64::MAX | 0xFFFF_FFFF_FFFF_FFFE)) {
+                                    photos::name(key, &name);
+                                }
+                                (name, text_or(read, c + 0x18))
+                            })
+                            .collect(),
                     })
                     .collect(),
             );

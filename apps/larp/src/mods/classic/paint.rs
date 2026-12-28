@@ -1086,7 +1086,8 @@ fn small_card(c: &mut Canvas, s: &super::Slot, number: Option<usize>, on: bool, 
     if car {
         c.fill(x, y, w, h, 6.0, if on { CARD_ON } else { CARD });
         c.fill(x, y, w, ph, 6.0, 0xFF1A_1121);
-        let photo = car_picture(&s.label).map(|path| pictures.get(&path)).or_else(|| pictures.photo(&s.label)).filter(|i| !i.is_null());
+        // Its own photo, from 0.4.0, else the model's picture from the cars folder.
+        let photo = pictures.photo(&s.label).filter(|i| !i.is_null()).or_else(|| car_picture(&s.label).map(|path| pictures.get(&path))).filter(|i| !i.is_null());
         match photo {
             Some(image) => c.image(image, x, y, w, ph, 6.0),
             None => side_car(c, x + w / 2.0, y + ph / 2.0 + 4.0, 0.8 * (w / 300.0).min(ph / 130.0), if on { CREAM } else { MUTED }),
@@ -1279,6 +1280,11 @@ mod tests {
         }
         if let std::result::Result::Ok(listings) = std::env::var("HS040_LISTINGS") {
             super::super::homes_from(std::path::Path::new(&listings));
+        }
+        // A stand-in photo (a gradient) for 0.4.0's photo key HS040_PHOTO_KEY (hex), as its hook keeps one.
+        if let Some(key) = std::env::var("HS040_PHOTO_KEY").ok().and_then(|k| u64::from_str_radix(k.trim_start_matches("0x"), 16).ok()) {
+            let (pw, ph) = (super::super::photos::WIDTH, super::super::photos::HEIGHT);
+            super::super::photos::put(key, (0..pw * ph).map(|i| (((i % pw) * 255 / pw) as u32) << 16 | (((i / pw) * 255 / ph) as u32) << 8 | 0x40).collect());
         }
         let mut pictures = Pictures::default();
         let (w, h) = (2560usize, 1440usize);
