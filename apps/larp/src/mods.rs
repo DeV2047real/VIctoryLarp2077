@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-mod classic;
+pub(crate) mod classic;
 pub mod florida;
 pub mod stream;
 pub mod textures;

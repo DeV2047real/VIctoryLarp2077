@@ -184,6 +184,7 @@ mod hooks {
         if let Some(m) = mods {
             crate::mods::classic::paint::logo_at(m.join("larp-homestead-logo.png"));
             crate::mods::classic::homes_from(&m.join("Homestead").join("listings.tsv"));
+            crate::mods::classic::paint::cars_at(m.join("homestead-cars"));
         }
         CLASSIC.store(classic, Ordering::Relaxed);
         if !classic && !super::super::record::on() {

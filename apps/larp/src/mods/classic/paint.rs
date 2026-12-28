@@ -400,8 +400,8 @@ fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures, order: bool, heading:
             list(c, p, rows, chosen, notes, left);
         }
         Body::Vehicles(groups) => {
-            // The homes down the left, the spaces of the one chosen on the right (each its car or
-            // free), or the cars kept elsewhere.
+            // The homes down the left; on the right the chosen one's spaces as a grid of cards,
+            // each its car's picture or a free space (or the cars kept elsewhere).
             let (group, row) = match cols {
                 Some(f) => {
                     left = Some(f.left);
@@ -411,11 +411,12 @@ fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures, order: bool, heading:
             };
             let slots = super::slots(p, group);
             let sections: Vec<(String, String)> = groups.iter().map(|g| (g.name.clone(), g.count.clone())).collect();
-            let rows: Vec<Row> = slots.iter().map(|s| Row { label: s.label.clone(), line: s.line.clone(), ..Row::default() }).collect();
-            // Each row with its own line, whatever 0.4.0 has chosen on the way.
             let shown = Page { help: String::new(), ..p.clone() };
-            settings_like(c, &shown, &sections, Some(group), &rows, row, &[], left);
-            help = Some(row.and_then(|r| slots.get(r)).map(|s| s.line.clone()).unwrap_or_default());
+            settings_like(c, &shown, &sections, Some(group), &[], None, &[], left);
+            let count = groups.get(group).map(|g| g.count.clone()).unwrap_or_default();
+            car_grid(c, &sections.get(group).map(|s| s.0.clone()).unwrap_or_default(), &count, &slots, row, pictures);
+            // The chosen one's help is under the grid.
+            help = Some(String::new());
         }
         Body::Wheel(choices) => settings_like(c, p, &[], None, choices, None, &[], None),
         Body::Unknown => {}
@@ -762,7 +763,8 @@ fn list(c: &mut Canvas, p: &Page, rows: &[Row], chosen: Option<usize>, notes: &[
 #[allow(clippy::too_many_arguments)]
 fn settings_like(c: &mut Canvas, p: &Page, sections: &[(String, String)], section: Option<usize>, rows: &[Row], chosen: Option<usize>, notes: &[String], left: Option<bool>) {
     c.text(&p.title.to_uppercase(), 126.7, 246.7, 640.0, 137.3, IMPACT, 94.7, CREAM, Align::Left);
-    let right_heading = section.and_then(|s| sections.get(s)).map(|s| s.0.clone()).or_else(|| p.card.as_ref().map(|k| k.name.clone()).filter(|n| *n != p.title)).unwrap_or_default();
+    let grid_of_cars = matches!(p.body, Body::Vehicles(_));
+    let right_heading = section.filter(|_| !grid_of_cars).and_then(|s| sections.get(s)).map(|s| s.0.clone()).or_else(|| p.card.as_ref().map(|k| k.name.clone()).filter(|n| *n != p.title)).unwrap_or_default();
     c.text(&right_heading.to_uppercase(), 796.0, 253.3, 1100.0, 126.7, IMPACT, 62.7, CREAM, Align::Left);
     c.text(&p.status, 1693.3, 281.3, 738.7, 73.3, SEMI, 33.3, GREEN, Align::Right);
     // Sections, seven at most in view.
@@ -830,6 +832,152 @@ fn settings_like(c: &mut Canvas, p: &Page, sections: &[(String, String)], sectio
     }
 }
 
+/// Cards a line on the Vehicles grid, and lines in view.
+pub const GRID_ACROSS: usize = 4;
+const GRID_LINES: usize = 2;
+
+/// Pictures of the cars, where the player put them (`cars_at`): `<name>.png` or `.jpg`.
+static CARS_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Pictures of the cars are looked for in `dir`, each by the car's name.
+pub fn cars_at(dir: std::path::PathBuf) {
+    let _ = CARS_DIR.set(dir);
+}
+
+/// The picture of the car `name`, where there is one (its name made fit for a file).
+fn car_picture(name: &str) -> Option<String> {
+    let dir = CARS_DIR.get()?;
+    let file: String = name.chars().map(|ch| if r#"<>:"/\|?*"#.contains(ch) { '_' } else { ch }).collect();
+    let file = file.trim().trim_end_matches('.');
+    ["png", "jpg", "jpeg"].iter().map(|x| dir.join(format!("{file}.{x}"))).find(|f| f.is_file()).map(|f| f.to_string_lossy().into_owned())
+}
+
+/// The mark on a car's card where it is not in its space: its help's first part ("Impounded").
+fn away(line: &str) -> Option<&str> {
+    let first = line.split('·').next()?.trim();
+    (!first.is_empty() && !first.starts_with("Waits in its space") && line != super::FREE_HELP).then_some(first)
+}
+
+/// The Vehicles grid: the home's name and count, its spaces as cards (`GRID_ACROSS` a line, the
+/// chosen one outlined and kept in view), and under them the chosen one's name and help.
+fn car_grid(c: &mut Canvas, home: &str, count: &str, slots: &[super::Slot], chosen: Option<usize>, pictures: &mut Pictures) {
+    let (x0, right) = (790.7f32, 2432.0f32);
+    let name = home.to_uppercase();
+    c.text(&name, x0, 253.3, 1000.0, 126.7, IMPACT, 62.7, CREAM, Align::Left);
+    // A home's count beside its name; its spaces are numbered (the cars elsewhere are not).
+    let spaces = count.contains('/');
+    if spaces {
+        let after = x0 + c.measure(&name, IMPACT, 62.7).min(1000.0) + 28.0;
+        c.text(count, after, 281.3, 300.0, 73.3, SEMI, 33.3, MUTED, Align::Left);
+    }
+    if slots.is_empty() {
+        c.text("No cars here yet.", x0, 416.0, right - x0, 120.0, SEMI, 40.0, MUTED, Align::Left);
+        return;
+    }
+    let gap = 24.0;
+    let w = (right - x0 - gap * (GRID_ACROSS as f32 - 1.0)) / GRID_ACROSS as f32;
+    let h = 318.0;
+    let lines = slots.len().div_ceil(GRID_ACROSS);
+    let first = in_view(&format!("vehicles/{home}"), chosen.map(|i| i / GRID_ACROSS), lines, GRID_LINES);
+    for line in first..lines.min(first + GRID_LINES) {
+        let y = 416.0 + (h + gap) * (line - first) as f32;
+        for col in 0..GRID_ACROSS {
+            let i = line * GRID_ACROSS + col;
+            let Some(s) = slots.get(i) else { break };
+            let x = x0 + (w + gap) * col as f32;
+            slot_card(c, s, spaces.then_some(i + 1), chosen == Some(i), x, y, w, h, pictures);
+        }
+    }
+    // More lines above or below: a mark at the grid's edge.
+    if first > 0 {
+        c.lines(&[(x0 + (right - x0) / 2.0 - 18.0, 404.0), (x0 + (right - x0) / 2.0, 392.0), (x0 + (right - x0) / 2.0 + 18.0, 404.0)], 3.6, MUTED);
+    }
+    let bottom = 416.0 + (h + gap) * GRID_LINES as f32 - gap;
+    if first + GRID_LINES < lines {
+        let mid = x0 + (right - x0) / 2.0;
+        c.lines(&[(mid - 18.0, bottom + 10.0), (mid, bottom + 22.0), (mid + 18.0, bottom + 10.0)], 3.6, MUTED);
+    }
+    // The chosen one, under the grid.
+    if let Some(s) = chosen.and_then(|i| slots.get(i)) {
+        let y = bottom + 36.0;
+        c.fill(x0, y, right - x0, 2.0, 0.0, HAIR);
+        c.text(&s.label, x0, y + 14.0, right - x0, 70.0, SEMI, 44.0, CREAM, Align::Left);
+        c.text(&s.line, x0, y + 80.0, right - x0, 50.0, UI, 29.3, MUTED, Align::Left);
+    }
+}
+
+/// One space's card (`space` its number, in a home): its car's picture and name (marked where it
+/// is away), or a free space.
+#[allow(clippy::too_many_arguments)]
+fn slot_card(c: &mut Canvas, s: &super::Slot, space: Option<usize>, on: bool, x: f32, y: f32, w: f32, h: f32, pictures: &mut Pictures) {
+    let car = matches!(s.to, Some(super::Goal::Car(_)));
+    let number = space.map(|n| format!("{n:02}")).unwrap_or_default();
+    let (px, py, pw, ph) = (x + 14.0, y + 14.0, w - 28.0, h - 104.0);
+    if car {
+        c.fill(x, y + 8.0, w, h, 16.0, SHADOW);
+        c.fill(x, y, w, h, 16.0, if on { CARD_ON } else { CARD });
+        c.fill(px, py, pw, ph, 10.0, 0xFF1A_1121);
+        match car_picture(&s.label) {
+            Some(path) => c.image(pictures.get(&path), px, py, pw, ph, 10.0),
+            None => side_car(c, px + pw / 2.0, py + ph / 2.0 + 6.0, 0.78 * (pw / 300.0).min(ph / 130.0), if on { CREAM } else { MUTED }),
+        }
+        c.stroke(x + 0.7, y + 0.7, w - 1.3, h - 1.3, 15.3, 1.3, HAIR);
+        c.text(&s.label, x + 20.0, y + h - 88.0, w - 40.0, 52.0, SEMI, 33.3, CREAM, Align::Left);
+        c.text(&number, x + 20.0, y + h - 42.0, w - 40.0, 34.0, UI, 24.0, MUTED, Align::Left);
+        if let Some(mark) = away(&s.line) {
+            let tw = c.measure(mark, SEMI, 22.7) + 28.0;
+            c.fill(px + pw - tw - 10.0, py + 10.0, tw, 40.0, 20.0, ACCENT);
+            c.text(mark, px + pw - tw - 10.0, py + 10.0, tw, 40.0, SEMI, 22.7, INK, Align::Centre);
+        }
+    } else {
+        // A free space (or one not yet seen): a dashed box with a plus and its number.
+        c.fill(x, y, w, h, 16.0, if on { 0x6636_2337 } else { 0x3323_182C });
+        dashed(c, x + 2.0, y + 2.0, w - 4.0, h - 4.0, 15.0, 2.7, if on { CREAM } else { MUTED });
+        let (mx, my) = (x + w / 2.0, y + h / 2.0 - 26.0);
+        let colour = if s.known { if on { CREAM } else { MUTED } } else { HAIR };
+        c.lines(&[(mx - 26.0, my), (mx + 26.0, my)], 4.0, colour);
+        c.lines(&[(mx, my - 26.0), (mx, my + 26.0)], 4.0, colour);
+        c.text(&number, x + 20.0, y + 14.0, 120.0, 44.0, SEMI, 29.3, MUTED, Align::Left);
+        let label = if s.known { "Empty space" } else { "Not seen yet" };
+        c.text(label, x + 20.0, y + h - 88.0, w - 40.0, 52.0, SEMI, 30.7, if on { CREAM } else { MUTED }, Align::Centre);
+    }
+    if on {
+        c.stroke(x - 3.3, y - 3.3, w + 6.6, h + 6.6, 18.0, 6.7, ACCENT);
+    }
+}
+
+/// A car seen from the side, `k` times 300 wide, centred on (`cx`, `cy`).
+fn side_car(c: &mut Canvas, cx: f32, cy: f32, k: f32, colour: u32) {
+    let at = |pts: &[(f32, f32)]| -> Vec<(f32, f32)> { pts.iter().map(|(a, b)| (cx + a * k, cy + b * k)).collect() };
+    let body = at(&[(-150.0, 30.0), (-150.0, 2.0), (-138.0, -10.0), (-80.0, -18.0), (-48.0, -52.0), (52.0, -52.0), (92.0, -16.0), (140.0, -8.0), (150.0, 6.0), (150.0, 30.0), (118.0, 30.0)]);
+    c.lines(&body, 5.0 * k, colour);
+    c.lines(&at(&[(-150.0, 30.0), (-118.0, 30.0)]), 5.0 * k, colour);
+    c.lines(&at(&[(-62.0, 30.0), (62.0, 30.0)]), 5.0 * k, colour);
+    c.lines(&at(&[(-70.0, -18.0), (-40.0, -44.0), (0.0, -44.0), (0.0, -18.0), (-70.0, -18.0)]), 4.0 * k, colour);
+    c.lines(&at(&[(10.0, -18.0), (10.0, -44.0), (48.0, -44.0), (76.0, -18.0), (10.0, -18.0)]), 4.0 * k, colour);
+    for wx in [-90.0f32, 90.0] {
+        let r = 27.0 * k;
+        c.stroke(cx + wx * k - r, cy + 30.0 * k - r, 2.0 * r, 2.0 * r, r, 5.0 * k, colour);
+        let r = 9.0 * k;
+        c.stroke(cx + wx * k - r, cy + 30.0 * k - r, 2.0 * r, 2.0 * r, r, 4.0 * k, colour);
+    }
+}
+
+/// A rounded box's outline, dashed.
+#[allow(clippy::too_many_arguments)]
+fn dashed(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, argb: u32) {
+    let path = Canvas::rounded(x, y, w, h, r);
+    let mut pen = std::ptr::null_mut();
+    // SAFETY: GDI+ objects made and freed here.
+    unsafe {
+        GdipCreatePen1(argb, width, UnitWorld, &mut pen);
+        GdipSetPenDashStyle(pen, DashStyleDash);
+        GdipDrawPath(c.g, pen, path);
+        GdipDeletePen(pen);
+        GdipDeletePath(path);
+    }
+}
+
 /// The first of `shown` rows in view for the list `key` of `len` with `chosen` chosen: where it was last
 /// drawn, moved only as far as keeps the chosen row in view, so moving up or down scrolls a row at
 /// a time at the list's edges rather than jumping.
@@ -891,6 +1039,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_car_away_from_its_space_is_marked() {
+        assert_eq!(away("Waits in its space  ·  Southside House  ·  02"), None);
+        assert_eq!(away("Impounded  ·  Impound lot"), Some("Impounded"));
+        assert_eq!(away(super::super::FREE_HELP), None);
+        assert_eq!(away(""), None);
+    }
 
     #[test]
     fn hints_are_the_pad_s_and_section_only_where_offered() {

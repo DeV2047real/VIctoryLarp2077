@@ -201,6 +201,8 @@ pub fn run(
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
+    // A finding aid: the game's own sounds told in the log, for the Homestead menu's.
+    crate::mods::classic::sound::watch::install(&hash, image.base());
     crate::hooks::pause_menu(&hash, image.base());
     crate::hooks::file_log(&hash, image.base());
     crate::hooks::district_logos(&hash, image.base());
