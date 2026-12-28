@@ -360,6 +360,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "larp-luau"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "larp-opus"
 version = "0.1.0"
 dependencies = [

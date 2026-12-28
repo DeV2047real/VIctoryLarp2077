@@ -6,6 +6,14 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Replaced far models keep their textures, and Luau.** A mod's model dictionaries and fragments (`.zdd`,
+  `.zft`: Real Florida Overhaul's far `slod` models and its signs) now keep the stock file's texture links, as single
+  models (`.zdr`) did: the loose file the mount registers in their place has none, so the title never asked for their
+  textures and drew them white until the near model came in (VISE's vise-vfs keeps them for drawables only). A file
+  swapped in late keeps them too. Luau 0.748 (Roblox, MIT; the commit VISE pins, its tarball's SHA-256 checked) is in
+  `third-party/luau-0.748`, built by the new `larp-luau` crate (compiler and VM), for running mods' Luau scripts such
+  as Florida's The Big W; nothing runs scripts with it yet.
+
 * **Mod models, added textures and the phone's square focus.** A mod's `mods\stream` folder (Real Florida
   Overhaul's 3D models: `.zdr`, `.zdd`, `.zft`, `.ztyp`) is streamed the way VISE's vise-vfs does it, without VISE:
   the title's streaming registration (1.0.2.1, its bytes checked) takes the loose file in place of the archive's entry
