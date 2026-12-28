@@ -53,6 +53,8 @@ const WALK_SETTLE: Duration = Duration::from_millis(140);
 const MOST_STEPS: u32 = 8;
 /// The most presses made to take 0.4.0 to one space, and to learn the grid while on the homes.
 const MOST_WALK: u32 = 40;
+/// How long a press made while 0.4.0 is taken to the card chosen waits for it to get there.
+const HELD_PRESS: Duration = Duration::from_millis(1500);
 const MOST_LEARN: u32 = 120;
 /// A stick pushed this far is a D-pad press.
 const STICK: i16 = 16_000;
@@ -99,6 +101,8 @@ pub struct Pad {
     /// The tab L1 or R1 is taking the page to, and how many presses it has made.
     target: Option<(usize, u32)>,
     step: Option<Step>,
+    /// Presses of ours held a moment, then let go: a section's (L1, R1), or one held while 0.4.0
+    /// was taken to its card (`held_press`).
     sections: Vec<(Instant, u16)>,
     /// Where the page put its choices as buttons (`paint::buttons`): line and middle across, each.
     pub layout: Vec<(usize, f32)>,
@@ -114,6 +118,12 @@ pub struct Pad {
     walk: Option<(Goal, u32)>,
     walk_step: Option<WalkStep>,
     learnt: u32,
+    /// The ways learnt on each page left (Vehicles, 0.4.0's page of spaces for a car it moves), for
+    /// when it is back.
+    ways_kept: HashMap<String, (HashMap<(Pick, u16), Option<Pick>>, u32)>,
+    /// A press of A, X or Y made while 0.4.0 was being taken to the card drawn chosen: given it
+    /// once it is there (`HELD_PRESS`), when.
+    held_press: Option<(Instant, u16)>,
     /// Buttons kept from 0.4.0 until let go (a press that was taken as another).
     mask: u16,
     /// What the last read's press did, for its sound (`take_cue`): sure where the pad itself moved
@@ -414,14 +424,20 @@ impl Pad {
             let back = was.is_some_and(|c| c.carried.is_some()) && page.title == "Vehicles";
             let (group, row) = chosen_block(page, kind).unwrap_or((0, 0));
             let carried = moving(page).map(str::to_string);
+            let left = self.cols.as_ref().map(|c| c.page.clone());
             self.cols = Some(if carried.is_some() || back {
                 Cols { page: page.title.clone(), left: false, group, row, kind, carried }
             } else {
                 Cols { page: page.title.clone(), left: true, ..Default::default() }
             });
-            self.ways.clear();
+            // The ways of the page left kept, and this one's taken up where it was learnt before.
+            let (ways, learnt) = self.ways_kept.remove(&page.title).unwrap_or_default();
+            let was = (std::mem::replace(&mut self.ways, ways), std::mem::replace(&mut self.learnt, learnt));
+            if let Some(left) = left.filter(|_| !was.0.is_empty()) {
+                self.ways_kept.insert(left, was);
+            }
             self.walk = None;
-            self.learnt = 0;
+            self.held_press = None;
         }
         let groups = page.tabs.len();
         let Some(c) = self.cols.as_mut() else { return };
@@ -493,14 +509,24 @@ impl Pad {
                 if let Some((b, r)) = stack_move(&lens, (c.group, c.row), pressed).filter(|&(b, r)| !carried || blocks.get(b).and_then(|k| k.slots.get(r)).is_some_and(|s| s.to.is_some())) {
                     (c.group, c.row) = (b, r);
                     self.cue = Some((Cue::Move, true));
+                    self.held_press = None;
                     // A mooring is not 0.4.0's: it stays where it was.
                     if let Some(to) = blocks.get(b).and_then(|k| k.slots.get(r)).and_then(|s| s.to.clone()) {
                         self.walk = Some((to, 0));
                     }
                 }
-                // 0.4.0's buttons act on its own choice: they wait until it is the one drawn.
+                // 0.4.0's buttons act on its own choice: one pressed meanwhile waits until it is the
+                // one drawn, and is given it then.
                 if self.walk.is_some() {
+                    if pressed & (A | X | Y) != 0 {
+                        self.held_press = Some((now, pressed & (A | X | Y)));
+                    }
                     out.buttons &= !(A | X | Y);
+                } else if let Some((at, buttons)) = self.held_press.take() {
+                    let there = blocks.get(c.group).and_then(|k| k.slots.get(c.row)).and_then(|s| s.to.as_ref()).is_some_and(|to| at_goal(page, to));
+                    if there && now.saturating_duration_since(at) < HELD_PRESS {
+                        self.sections.push((now, buttons));
+                    }
                 }
             }
         }
@@ -1008,6 +1034,37 @@ mod tests {
         grid.play(&mut pad, &mut t, 300, B, 30);
         assert_eq!(grid.moving, None);
         assert_eq!(pad.cols().map(|c| (c.left, c.carried.clone())), Some((false, None)));
+    }
+
+    #[test]
+    fn a_press_made_on_the_way_to_a_card_is_given_once_0_4_0_is_there() {
+        use super::super::Group;
+        let (a, b, c) = (120, 121, 122);
+        let mut grid = Grid {
+            at: a,
+            last: 0,
+            moves: HashMap::from([((a, RIGHT), b), ((b, LEFT), a), ((b, RIGHT), c), ((c, LEFT), b)]),
+            names: HashMap::from([(a, "Held Car A"), (b, "Held Car B"), (c, "Held Car C")]),
+            groups: vec![Group { name: "Held Elsewhere".into(), count: "3".into(), cars: vec![("Held Car A".into(), "Impounded".into()), ("Held Car B".into(), "Impounded".into()), ("Held Car C".into(), "Impounded".into())] }],
+            moving: None,
+            moves_on_a: true,
+            last_a: 0,
+        };
+        let mut pad = Pad::default();
+        let mut t = Instant::now();
+        grid.play(&mut pad, &mut t, 3000, 0, 0);
+        grid.play(&mut pad, &mut t, 600, A, 30);
+        // Back on the first car, then right twice and A at once: 0.4.0 is still on its way.
+        while pad.cols().is_some_and(|c| c.row > 0) {
+            grid.play(&mut pad, &mut t, 1500, LEFT, 30);
+        }
+        assert_eq!(pad.cols().map(|c| (c.left, c.row)), Some((false, 0)));
+        assert_eq!(grid.at, a);
+        grid.play(&mut pad, &mut t, 60, RIGHT, 30);
+        grid.play(&mut pad, &mut t, 60, RIGHT, 30);
+        grid.play(&mut pad, &mut t, 1500, A, 30);
+        assert_eq!(pad.cols().map(|c| c.row), Some(2));
+        assert_eq!(grid.moving, Some("Held Car C"), "A given on the card drawn chosen");
     }
 
     #[test]
