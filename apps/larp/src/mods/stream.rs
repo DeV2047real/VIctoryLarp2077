@@ -9,8 +9,10 @@
 //! - **Replace at mount.** `strPackfileManager::RegisterStreamingFile` (title+0x258E220) registers
 //!   each archive entry; where an archive's entry has the type and hash of a bound file, the loose
 //!   file's entry is registered in its place. A model must match the stock one's hash and resource
-//!   version, and keeps the stock entry's texture dependencies (title+0x518C3E0, and the lookup
-//!   at title+0x528F310 answered with the stock handle).
+//!   version. Every replaced asset keeps the stock entry's texture dependencies (title+0x518C3E0,
+//!   and the lookup at title+0x528F310 answered with the stock handle): VISE does this for
+//!   drawables only, which left model dictionaries (far `slod` models) and fragments white
+//!   until the near model's textures came in. A late swap keeps them too.
 //! - **Replace late, or add.** On the script tick, a bound file whose asset is already registered
 //!   and not loaded gets its object handle swapped (title+0x5561790, +0x55AEC40); one that names
 //!   no registered asset is registered as an add-on, and an added `.ztyp` gets a permanent
@@ -529,6 +531,17 @@ fn reconcile(base: usize, original: RegisterFn, early: bool) -> Summary {
         } else if early || str_index == NO_STR {
             continue;
         } else if at::<IsLoadedFn>(base, IS_LOADED)(str_index) == 0 {
+            // Its texture links stay the stock file's: the lookup is answered with that handle.
+            let lookup = ORIGINAL_HANDLE.load(Ordering::Acquire);
+            if lookup != 0 && usize::from(e.raw) < STOCK.len() {
+                let mut stock = u32::MAX;
+                // SAFETY: the title's handle lookup, its address read from the patched call.
+                let get = unsafe { std::mem::transmute::<usize, GetHandleFn>(lookup) };
+                get(&mut stock, str_index);
+                if stock >> 16 != 0 && stock != u32::MAX {
+                    STOCK[usize::from(e.raw)].store((u64::from(str_index) << 32) | u64::from(stock), Ordering::Release);
+                }
+            }
             let mut copy = str_index;
             at::<SetObjectHandleFn>(base, SET_OBJECT_HANDLE)(&mut copy, u32::from(e.raw));
             at::<SetResourceFlagFn>(base, SET_RESOURCE_FLAG)(str_index, u8::from(e.resource));
@@ -634,6 +647,9 @@ extern "C" fn register(out: *mut u32, handle: u32) -> *mut u32 {
                 set_state(i, State::Failed, NO_STR);
                 tracing::warn!(path, "mod stream: the stock asset is a resource and this file does not read as one");
             } else if meta.kind != DRAWABLE && !mount_only(meta.kind) {
+                // Model dictionaries (the far `slod` ones too) and fragments name textures
+                // outside themselves as a drawable does: they keep the stock file's links.
+                stock_col = stock.map_or(0, |(_, col)| col);
                 matched = Some((i, raw, meta.kind, path));
             } else if let (Some((s, col)), Some((l, _))) = (stock, collection_meta(base, u32::from(raw), true))
                 && same_model(&s, &l)
@@ -650,7 +666,7 @@ extern "C" fn register(out: *mut u32, handle: u32) -> *mut u32 {
         effective = u32::from(*raw);
     }
     let result = original(out, effective);
-    if let Some((i, raw, kind, path)) = matched {
+    if let Some((i, raw, _, path)) = matched {
         let at_ptr = if out.is_null() { result } else { out };
         let assigned = if at_ptr.is_null() { NO_STR } else { read::<u32>(at_ptr as usize) };
         if assigned >= GAME_NO_STR {
@@ -658,7 +674,10 @@ extern "C" fn register(out: *mut u32, handle: u32) -> *mut u32 {
             tracing::warn!(path, "mod stream: the mount gave the replacement an invalid streaming index");
             return result;
         }
-        if kind == DRAWABLE && stock_col != 0 {
+        // The mount gives a loose file no texture links (its collection is not a packfile's),
+        // so the title would never ask for the textures a replaced model draws with: it showed
+        // them white until the near model's set came in. The stock file's links stand for it.
+        if stock_col != 0 {
             STOCK[usize::from(raw)].store((u64::from(assigned) << 32) | u64::from(handle), Ordering::Release);
             at::<RegisterDependenciesFn>(base, REGISTER_DEPENDENCIES)(assigned, handle, stock_col);
         }
