@@ -64,8 +64,17 @@ pub fn is_list(p: &Page) -> bool {
     matches!(p.title.as_str(), "Properties" | "Nearby" | "Vehicles" | "Settings")
 }
 
+/// The car 0.4.0 is moving, on its page of spaces for it ("Move '72 XL250 01"): drawn as Vehicles
+/// with the car's tile carried over the space chosen.
+pub fn moving(p: &Page) -> Option<&str> {
+    p.title.strip_prefix("Move ").filter(|name| !name.is_empty() && matches!(p.body, Body::Vehicles(_)))
+}
+
 /// Where a page belongs among rc25's tabs.
 pub fn top_tab(p: &Page) -> Option<usize> {
+    if moving(p).is_some() {
+        return Some(3);
+    }
     let t = match p.title.as_str() {
         "Properties" | "Nearby" => match p.tab.and_then(|t| p.tabs.get(t)).map(String::as_str) {
             Some("Owned") => 1,
@@ -353,8 +362,8 @@ pub struct Cols {
     pub row: usize,
     /// On Vehicles, the kind chosen on the left (`KINDS`).
     pub kind: usize,
-    /// On Vehicles, the car picked up to be moved (its name): 0.4.0 is moving it, its tile is
-    /// carried over the space chosen, and A puts it down there (B leaves it where it was).
+    /// The car 0.4.0 is moving (`moving`): its tile is carried over the space chosen, A puts it
+    /// down there and B leaves it where it was (0.4.0's own Put it here and Cancel).
     pub carried: Option<String>,
 }
 

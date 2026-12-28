@@ -22,7 +22,7 @@
 //! - The left stick acts as the D-pad, so it cannot take 0.4.0 elsewhere.
 
 use super::sound::Cue;
-use super::{at_goal, blocks, came_from_list, chosen_block, forget_list, goal_pick, is_grid, is_list, note, top_tab, Body, Cols, Goal, Page, Pick, KINDS, TABS};
+use super::{at_goal, blocks, came_from_list, chosen_block, forget_list, goal_pick, is_grid, is_list, moving, note, top_tab, Body, Cols, Goal, Page, Pick, KINDS, TABS};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -92,9 +92,6 @@ struct WalkStep {
 
 #[derive(Debug, Default)]
 pub struct Pad {
-    /// When the car being moved was picked up (`Cols::carried`), and whether 0.4.0 has been seen
-    /// moving it since (its Back and Close gone).
-    carry: Option<(Instant, bool)>,
     held: u16,
     triggers: (bool, bool),
     /// The order button has the focus (on the listing cards).
@@ -147,9 +144,6 @@ pub fn two_columns(page: &Page) -> bool {
 /// `lens` (`GRID_ACROSS` a line): left and right along the line, stopping at its ends; up and down
 /// a line, on into the block above or below (empty ones passed by), to the line's last card where
 /// it is shorter. `None`: nowhere.
-/// How long after A on a car 0.4.0 is waited on to start moving it before the tile is let go.
-const CARRY_START: std::time::Duration = std::time::Duration::from_millis(1000);
-
 fn stack_move(lens: &[usize], (block, at): (usize, usize), pressed: u16) -> Option<(usize, usize)> {
     let across = super::paint::GRID_ACROSS;
     let len = *lens.get(block)?;
@@ -411,8 +405,20 @@ impl Pad {
     fn columns(&mut self, page: &Page, pressed: u16, out: &mut State, now: Instant) {
         let vehicles = matches!(page.body, Body::Vehicles(_));
         if self.cols.as_ref().is_none_or(|c| c.page != page.title) {
-            // A page come up: the left column has the focus (on Vehicles, All).
-            self.cols = Some(Cols { page: page.title.clone(), left: true, ..Default::default() });
+            // A page come up: the left column has the focus (on Vehicles, All). 0.4.0's page of
+            // spaces for a car it moves keeps the kind and has the spaces focused, on its choice,
+            // with the car carried.
+            // Back on Vehicles from it, the spaces keep the focus, on where the car went.
+            let was = self.cols.as_ref().filter(|c| c.page == "Vehicles" || c.carried.is_some());
+            let kind = was.map_or(0, |c| c.kind);
+            let back = was.is_some_and(|c| c.carried.is_some()) && page.title == "Vehicles";
+            let (group, row) = chosen_block(page, kind).unwrap_or((0, 0));
+            let carried = moving(page).map(str::to_string);
+            self.cols = Some(if carried.is_some() || back {
+                Cols { page: page.title.clone(), left: false, group, row, kind, carried }
+            } else {
+                Cols { page: page.title.clone(), left: true, ..Default::default() }
+            });
             self.ways.clear();
             self.walk = None;
             self.learnt = 0;
@@ -462,10 +468,6 @@ impl Pad {
             // B goes back to the left column, unless 0.4.0 has something of its own under way
             // (no Back or Close among its actions: a car being moved).
             let own = page.actions.iter().any(|a| matches!(a.label.as_str(), "Back" | "Close"));
-            if vehicles {
-                self.carrying(page, own, pressed, now);
-            }
-            let Some(c) = self.cols.as_mut() else { return };
             if pressed & B != 0 && own {
                 c.left = true;
                 self.mask |= B;
@@ -479,8 +481,8 @@ impl Pad {
                 let lens: Vec<usize> = blocks.iter().map(|b| b.slots.len()).collect();
                 c.group = c.group.min(lens.len().saturating_sub(1));
                 c.row = c.row.min(lens.get(c.group).map_or(0, |l| l.saturating_sub(1)));
-                if pressed & LEFT != 0 && c.row % super::paint::GRID_ACROSS == 0 {
-                    // Left at a line's start: back to the kinds.
+                if pressed & LEFT != 0 && c.row % super::paint::GRID_ACROSS == 0 && c.carried.is_none() {
+                    // Left at a line's start: back to the kinds (not with a car carried).
                     c.left = true;
                     self.walk = None;
                     self.cue = Some((Cue::Back, true));
@@ -501,34 +503,6 @@ impl Pad {
                     out.buttons &= !(A | X | Y);
                 }
             }
-        }
-    }
-
-    /// On Vehicles, with the list focused: A on a car 0.4.0 offers to move picks it up (its tile
-    /// carried from then on), and it is put down when 0.4.0's move is over (its Back and Close
-    /// back), or let go where 0.4.0 did not start one.
-    fn carrying(&mut self, page: &Page, own: bool, pressed: u16, now: Instant) {
-        let Some(c) = self.cols.as_mut() else { return };
-        match (&c.carried, self.carry) {
-            (None, _) => {
-                let movable = page.actions.iter().any(|a| a.label == "Move");
-                let car = blocks(page, c.kind).get(c.group).and_then(|k| k.slots.get(c.row)).filter(|s| matches!(s.to, Some(Goal::Car(_))) && self.walk.is_none()).map(|s| s.label.clone());
-                if pressed & A != 0 && movable && let Some(name) = car {
-                    c.carried = Some(name);
-                    self.carry = Some((now, false));
-                }
-            }
-            (Some(_), Some((since, seen))) => {
-                let seen = seen || !own;
-                let over = if seen { own } else { now.saturating_duration_since(since) >= CARRY_START };
-                if over {
-                    c.carried = None;
-                    self.carry = None;
-                } else {
-                    self.carry = Some((since, seen));
-                }
-            }
-            (Some(_), None) => c.carried = None,
         }
     }
 
@@ -940,8 +914,9 @@ mod tests {
         moves: HashMap<(u64, u16), u64>,
         names: HashMap<u64, &'static str>,
         groups: Vec<super::super::Group>,
-        /// 0.4.0 moving a car (its Back gone, A puts it down): started by A when `moves_on_a`.
-        moving: bool,
+        /// 0.4.0 moving a car, on its page of spaces for it ("Move <car>", A puts it down there, B
+        /// cancels): started by A when `moves_on_a`.
+        moving: Option<&'static str>,
         moves_on_a: bool,
         last_a: u16,
     }
@@ -949,12 +924,12 @@ mod tests {
     impl Grid {
         fn page(&self) -> Page {
             Page {
-                title: "Vehicles".into(),
+                title: self.moving.map_or("Vehicles".into(), |name| format!("Move {name}")),
                 chosen: self.names[&self.at].into(),
                 help: "Impounded".into(),
                 pick: Some(Pick::Car(self.at)),
-                actions: if self.moving {
-                    vec![super::super::Action { label: "Put down".into(), key: "A".into() }]
+                actions: if self.moving.is_some() {
+                    vec![super::super::Action { label: "Put it here".into(), key: "A".into() }, super::super::Action { label: "Cancel".into(), key: "B".into() }]
                 } else {
                     vec![super::super::Action { label: "Move".into(), key: "A".into() }, super::super::Action { label: "Back".into(), key: "B".into() }]
                 },
@@ -975,9 +950,15 @@ mod tests {
                 if new != 0 && let Some(to) = self.moves.get(&(self.at, new)) {
                     self.at = *to;
                 }
-                // A reaching 0.4.0 starts its move, or puts the car down.
-                if out.buttons & !self.last_a & A != 0 && self.moves_on_a {
-                    self.moving = !self.moving;
+                // A reaching 0.4.0 starts its move, or puts the car down; B cancels it.
+                let new = out.buttons & !self.last_a;
+                if new & A != 0 && self.moves_on_a {
+                    self.moving = match self.moving {
+                        None => Some(self.names[&self.at]),
+                        Some(_) => None,
+                    };
+                } else if new & B != 0 {
+                    self.moving = None;
                 }
                 self.last_a = out.buttons;
                 *t += Duration::from_millis(10);
@@ -987,7 +968,7 @@ mod tests {
     }
 
     #[test]
-    fn a_car_is_picked_up_carried_and_put_down_as_0_4_0_moves_it() {
+    fn a_car_is_carried_on_0_4_0_s_page_of_spaces_and_put_down_or_left() {
         use super::super::Group;
         let (a, b) = (110, 111);
         let mut grid = Grid {
@@ -996,7 +977,7 @@ mod tests {
             moves: HashMap::from([((a, DOWN), b), ((b, UP), a)]),
             names: HashMap::from([(a, "Carry Car A"), (b, "Carry Car B")]),
             groups: vec![Group { name: "Carry Elsewhere".into(), count: "2".into(), cars: vec![("Carry Car A".into(), "Impounded".into()), ("Carry Car B".into(), "Impounded".into())] }],
-            moving: false,
+            moving: None,
             moves_on_a: true,
             last_a: 0,
         };
@@ -1004,24 +985,29 @@ mod tests {
         let mut t = Instant::now();
         grid.play(&mut pad, &mut t, 3000, 0, 0);
         grid.play(&mut pad, &mut t, 600, A, 30);
-        assert_eq!(pad.cols().map(|c| c.left), Some(false));
+        assert_eq!(pad.cols().map(|c| (c.left, c.carried.clone())), Some((false, None)));
         let picked = grid.names[&grid.at];
-        // A on the car: 0.4.0 moves it, and its tile is carried.
+        // A on the car: 0.4.0's page of spaces for it, the spaces focused and the car carried.
         grid.play(&mut pad, &mut t, 300, A, 30);
-        assert!(grid.moving);
-        assert_eq!(pad.cols().and_then(|c| c.carried.clone()).as_deref(), Some(picked));
-        // Carried on while 0.4.0 moves it; put down with A: let go once its Back is back.
-        grid.play(&mut pad, &mut t, 1500, 0, 0);
-        assert_eq!(pad.cols().and_then(|c| c.carried.clone()).as_deref(), Some(picked));
+        assert_eq!(grid.moving, Some(picked));
+        assert_eq!(pad.cols().map(|c| (c.left, c.carried.clone())), Some((false, Some(picked.to_string()))));
+        // Left takes it along the line (0.4.0's choice walked there), and at the line's start it
+        // stays on the spaces, carried.
+        grid.play(&mut pad, &mut t, 1500, LEFT, 30);
+        assert_eq!(pad.cols().map(|c| (c.left, c.row)), Some((false, 0)));
+        assert_eq!(grid.at, a);
+        grid.play(&mut pad, &mut t, 300, LEFT, 30);
+        assert_eq!(pad.cols().map(|c| (c.left, c.carried.clone())), Some((false, Some(picked.to_string()))));
+        // A puts it down: Vehicles again, its spaces still focused.
         grid.play(&mut pad, &mut t, 300, A, 30);
-        assert!(!grid.moving);
-        assert_eq!(pad.cols().and_then(|c| c.carried.clone()), None);
-        // Where 0.4.0 starts no move, the tile is let go after a while.
-        grid.moves_on_a = false;
-        grid.play(&mut pad, &mut t, 100, A, 30);
-        assert!(pad.cols().is_some_and(|c| c.carried.is_some()));
-        grid.play(&mut pad, &mut t, 1200, 0, 0);
-        assert_eq!(pad.cols().and_then(|c| c.carried.clone()), None);
+        assert_eq!(grid.moving, None);
+        assert_eq!(pad.cols().map(|c| (c.page.clone(), c.left, c.carried.clone())), Some(("Vehicles".to_string(), false, None)));
+        // Picked up again, B is 0.4.0's Cancel: it is left where it was.
+        grid.play(&mut pad, &mut t, 300, A, 30);
+        assert!(grid.moving.is_some());
+        grid.play(&mut pad, &mut t, 300, B, 30);
+        assert_eq!(grid.moving, None);
+        assert_eq!(pad.cols().map(|c| (c.left, c.carried.clone())), Some((false, None)));
     }
 
     #[test]
@@ -1044,7 +1030,7 @@ mod tests {
                 Group { name: "Pad Elsewhere".into(), count: "2".into(), cars: vec![("Pad Car A".into(), "Impounded".into()), ("Pad Car B".into(), "Impounded".into())] },
                 Group { name: "Pad Nowhere".into(), count: "1".into(), cars: vec![("Pad Car C".into(), "Impounded".into())] },
             ],
-            moving: false,
+            moving: None,
             moves_on_a: false,
             last_a: 0,
         };
