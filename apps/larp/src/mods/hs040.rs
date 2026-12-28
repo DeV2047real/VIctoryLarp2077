@@ -138,7 +138,7 @@ fn plausible(v: usize) -> bool {
 }
 
 #[cfg(windows)]
-pub use hooks::install;
+pub use hooks::{install, rc25_look};
 
 #[cfg(windows)]
 mod hooks {
@@ -169,6 +169,11 @@ mod hooks {
     /// Whether the page is drawn with rc25's look.
     static CLASSIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+    /// Whether Homestead 0.4.0 is loaded with rc25's look (its page is not rc25's own).
+    pub fn rc25_look() -> bool {
+        CLASSIC.load(Ordering::Relaxed)
+    }
+
     /// The painter of the 0.4.0 Homestead at `base` hooked: its page shown with rc25's look, and
     /// recorded while drawing is.
     ///
@@ -178,6 +183,7 @@ mod hooks {
         let classic = !mods.is_some_and(|m| m.join("larp-homestead-040-look").exists());
         if let Some(m) = mods {
             crate::mods::classic::paint::logo_at(m.join("larp-homestead-logo.png"));
+            crate::mods::classic::homes_from(&m.join("Homestead").join("listings.tsv"));
         }
         CLASSIC.store(classic, Ordering::Relaxed);
         if !classic && !super::super::record::on() {
@@ -195,6 +201,15 @@ mod hooks {
         if classic {
             PADS_AT.store(base + GAME_PADS, Ordering::Relaxed);
             FLAGS_AT.store(base + FLAGS, Ordering::Relaxed);
+            // Its load tip ("H to open Homestead"): built as with Key prompts off.
+            let at = base + TIP;
+            if read(at, PROLOGUE.len()).as_deref() == Some(&PROLOGUE[..]) {
+                // SAFETY: the tip's first instructions, five bytes of pushes (as the painter's), which no branch targets.
+                match unsafe { larp_loader::detour(at, &PROLOGUE, &[], tip as *const () as usize, &TIP_ORIGINAL) } {
+                    Ok(()) => tracing::info!("homestead 0.4.0: its load tip is not shown (the pause menu's row opens it)"),
+                    Err(e) => tracing::warn!(%e, "homestead 0.4.0: its load tip could not be hooked"),
+                }
+            }
             // The pause menu's Homestead row opens its menu (`classic::live::open`), which 0.4.0
             // does only where it takes the game as not paused (`invoke`).
             let at = base + INVOKE;
@@ -234,36 +249,38 @@ mod hooks {
     /// The last answer logged for each of `WATCHED` (u64::MAX: none yet).
     static ANSWERS: [AtomicUsize; 8] = [const { AtomicUsize::new(usize::MAX) }; 8];
     static INVOKE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
-    /// 0.4.0's settings flags (`DAT_1822b201c`, a u32 in its data). Bit 0x20 is its Key prompts
-    /// setting turned off: the HUD tip ("H to open Homestead", "Hold LS + RS to open Homestead",
-    /// `FUN_180168550`) is not shown while it is set. The pause menu's row is the way in now, so
-    /// the bit is kept set; 0.4.0 saves it with its other settings.
+    /// 0.4.0's settings flags (`DAT_1822b201c`, a u32 in its data, under its settings' lock).
+    /// Bit 0x20 is its Key prompts setting turned off: the HUD tip ("H to open Homestead", "Hold LS
+    /// + RS to open Homestead", `FUN_180168550`, `TIP`) returns at once while it is set. The bit is
+    /// set only while the tip is built (`tip`): kept set, it went into the settings 0.4.0 compares
+    /// with its file, and it refused every later save ("Settings changed on disk").
     const FLAGS: usize = 0x22B_201C;
     const NO_KEY_PROMPTS: u32 = 0x20;
     static FLAGS_AT: AtomicUsize = AtomicUsize::new(0);
+    /// 0.4.0's load tip (`FUN_180168550`, no arguments of its own).
+    const TIP: usize = 0x16_8550;
+    static TIP_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+    type Tip = unsafe extern "system" fn(usize, usize, usize, usize) -> usize;
 
-    /// Keeps 0.4.0's Key prompts off (`FLAGS`), from its first native call on.
-    fn key_prompts_off() {
+    /// 0.4.0's load tip, built with its Key prompts off: none is shown. The bit is as it was after.
+    unsafe extern "system" fn tip(a: usize, b: usize, c: usize, d: usize) -> usize {
         let at = FLAGS_AT.load(Ordering::Relaxed);
-        if at == 0 {
-            return;
-        }
         // SAFETY: a 4-byte-aligned u32 in the loaded 0.4.0's data, which lives as long as the game.
-        let flags = unsafe { &*(at as *const std::sync::atomic::AtomicU32) };
-        if flags.load(Ordering::Relaxed) & NO_KEY_PROMPTS == 0 {
-            flags.fetch_or(NO_KEY_PROMPTS, Ordering::Relaxed);
-            static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if !TOLD.swap(true, Ordering::Relaxed) {
-                tracing::info!("homestead 0.4.0: its key prompts are off (the pause menu's row opens it)");
-            }
+        let flags = (at != 0).then(|| unsafe { &*(at as *const std::sync::atomic::AtomicU32) });
+        let had = flags.is_none_or(|f| f.fetch_or(NO_KEY_PROMPTS, Ordering::AcqRel) & NO_KEY_PROMPTS != 0);
+        // SAFETY: the tip as it was, with whatever its caller passed.
+        let original: Tip = unsafe { std::mem::transmute(TIP_ORIGINAL.load(Ordering::Relaxed)) };
+        let r = unsafe { original(a, b, c, d) };
+        if !had && let Some(f) = flags {
+            f.fetch_and(!NO_KEY_PROMPTS, Ordering::AcqRel);
         }
+        r
     }
     type Invoke = unsafe extern "system" fn(*mut i64, u64, usize, usize, *mut u8, usize) -> *mut i64;
 
     /// 0.4.0's natives: while the pause menu's row has its menu open (`classic::live::from_pause`),
     /// the game is not paused to it, so it opens the menu and keeps it.
     unsafe extern "system" fn invoke(result: *mut i64, hash: u64, args: usize, count: usize, out: *mut u8, words: usize) -> *mut i64 {
-        key_prompts_off();
         if NOT_NOW.contains(&hash) && !result.is_null() && !out.is_null() && (1..=32).contains(&words) && crate::mods::classic::live::from_pause() {
             // SAFETY: the caller's answer, `words` words, and its result.
             unsafe {

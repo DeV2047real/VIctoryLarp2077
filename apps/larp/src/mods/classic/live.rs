@@ -21,6 +21,8 @@ struct Shown {
     page: Option<Page>,
     drawn: Option<Page>,
     order: bool,
+    /// The tab lit in the header ahead of 0.4.0's page (L1 or R1 on the way), as drawn.
+    heading: Option<usize>,
     picture: Vec<u32>,
     size: (usize, usize),
     pad: Pad,
@@ -119,19 +121,26 @@ pub unsafe fn over_canvas(page: Option<Page>, pixels: *mut u32, len: usize, widt
         let page = page.or_else(|| s.page.clone());
         let Some(page) = page else { return };
         s.page = Some(page.clone());
-        // On the way to the tab L1 or R1 chose, or to the button the D-pad chose, the pages 0.4.0 passes are not shown: the last stands.
+        // On the way to the tab L1 or R1 chose, or to the choice the D-pad chose, the pages 0.4.0
+        // passes are not shown: the last stands, with the tab on the way lit at once.
         let passing = s.pad.heading().is_some_and(|to| super::top_tab(&page) != Some(to)) || s.pad.passing_button(&page);
+        let shown = match (&s.drawn, passing) {
+            (Some(d), true) => d.clone(),
+            _ => page,
+        };
+        let heading = s.pad.heading().filter(|to| super::top_tab(&shown) != Some(*to));
         let order = s.pad.order_focused();
-        let stale = s.drawn.as_ref() != Some(&page) || s.order != order;
+        let stale = s.drawn.as_ref() != Some(&shown) || s.order != order || s.heading != heading;
         let fits = s.size == (width, height) && s.picture.len() == len;
-        if !fits || (stale && !(passing && s.drawn.is_some())) {
+        if !fits || stale {
             s.picture.resize(len, 0);
-            if !draw(&page, &mut s.picture, width, height, &mut s.pictures, order) {
+            if !draw(&shown, &mut s.picture, width, height, &mut s.pictures, order, heading) {
                 return;
             }
             s.size = (width, height);
-            s.drawn = Some(page);
+            s.drawn = Some(shown);
             s.order = order;
+            s.heading = heading;
         }
         // SAFETY: the caller's canvas, `len` pixels.
         unsafe { std::ptr::copy_nonoverlapping(s.picture.as_ptr(), pixels, len) };
@@ -185,10 +194,11 @@ pub unsafe fn pad(out: *mut u8) -> bool {
     };
     let (state, refocused) = shown(|s| {
         let page = window.and(s.page.clone());
-        let before = s.pad.order_focused();
+        let before = (s.pad.order_focused(), s.pad.heading());
         s.pad.layout = super::paint::buttons();
         let state = s.pad.state(real, page.as_ref(), Instant::now());
-        (state, before != s.pad.order_focused())
+        // Our own change (the order button's focus, a tab chosen with L1 or R1) is shown at once.
+        (state, before != (s.pad.order_focused(), s.pad.heading()))
     });
     if window.is_none() {
         // The menu closed: both sticks only from the pause menu's row, so the game keeps L3+R3 (Focus).
@@ -230,11 +240,13 @@ fn redraw(window: HWND) {
             return;
         }
         let order = s.pad.order_focused();
+        let heading = s.pad.heading().filter(|to| super::top_tab(&page) != Some(*to));
         s.picture.resize(w * h, 0);
-        if !draw(&page, &mut s.picture, w, h, &mut s.pictures, order) {
+        if !draw(&page, &mut s.picture, w, h, &mut s.pictures, order, heading) {
             return;
         }
         s.order = order;
+        s.heading = heading;
         // SAFETY: GDI objects made and freed here; a top-down 32-bit DIB of the picture's size.
         unsafe {
             let screen = GetDC(std::ptr::null_mut());

@@ -334,8 +334,9 @@ impl Pictures {
 }
 
 /// `p` drawn with rc25's look into `pixels` (`width` x `height`, premultiplied BGRA, rows of
-/// `width`). `pictures` keeps loaded pictures between calls. False where GDI+ refused the picture.
-pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures: &mut Pictures, order: bool) -> bool {
+/// `width`). `pictures` keeps loaded pictures between calls. `heading`: the tab L1 or R1 is on the
+/// way to, lit in the header before 0.4.0 has its page. False where GDI+ refused the picture.
+pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures: &mut Pictures, order: bool, heading: Option<usize>) -> bool {
     if pixels.len() < width * height || width == 0 || height == 0 {
         return false;
     }
@@ -354,7 +355,7 @@ pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures:
         GdipGraphicsClear(g, 0);
         let mut c = Canvas::new(g, width as f32, height as f32);
         set_buttons(Vec::new());
-        page(&mut c, p, pictures, order);
+        page(&mut c, p, pictures, order, heading);
         drop(c);
         GdipDeleteGraphics(g);
         GdipDisposeImage(bitmap as *mut GpImage);
@@ -362,7 +363,7 @@ pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures:
     true
 }
 
-fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures, order: bool) {
+fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures, order: bool, heading: Option<usize>) {
     // A choice of a home's page (Parking) shows its own card in 0.4.0: the home's stays in rc25's.
     let stood;
     let p = match home_card(p) {
@@ -382,25 +383,28 @@ fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures, order: bool) {
     } else {
         backdrop(c, picture.as_deref().map(|s| pictures.blurred(s)).unwrap_or(std::ptr::null_mut()));
     }
-    header(c, p, pictures);
+    header(c, p, pictures, heading);
     match &p.body {
         Body::List { rows, chosen, .. } if is_grid(p) => grid(c, p, rows, *chosen, pictures, order),
         Body::List { .. } if home => home_page(c, p),
         Body::List { notes, rows, chosen } => list(c, p, rows, *chosen, notes, pictures),
         Body::Vehicles(groups) => {
-            let chosen_group = groups.iter().position(|g| g.cars.iter().any(|(n, _)| !n.is_empty() && *n == p.chosen)).unwrap_or(0);
+            // The homes down the left, the chosen one's cars and free space on the right.
+            let spots = super::vehicle_spots(p);
+            let at = super::vehicle_chosen(p, &spots);
+            let group = at.map(|i| spots[i].group);
             let sections: Vec<(String, String)> = groups.iter().map(|g| (g.name.clone(), g.count.clone())).collect();
-            let rows: Vec<Row> = groups
-                .get(chosen_group)
-                .map(|g| {
-                    g.cars
-                        .iter()
-                        .map(|(n, s)| Row { label: if n.is_empty() { "Empty space".into() } else { n.clone() }, line: s.clone(), ..Row::default() })
-                        .collect()
+            let here: Vec<(usize, &super::Spot)> = spots.iter().enumerate().filter(|(_, s)| Some(s.group) == group).collect();
+            let rows: Vec<Row> = here
+                .iter()
+                .map(|(i, s)| match &s.car {
+                    Some(name) => Row { label: name.clone(), line: s.line.clone(), ..Row::default() },
+                    // 0.4.0 names the free space it has chosen ("Space 1 is free").
+                    None => Row { label: if at == Some(*i) && !p.chosen.is_empty() { p.chosen.clone() } else { "Empty space".into() }, ..Row::default() },
                 })
-                .unwrap_or_default();
-            let chosen = rows.iter().position(|r| r.label == p.chosen);
-            settings_like(c, p, &sections, Some(chosen_group), &rows, chosen, &[]);
+                .collect();
+            let chosen = here.iter().position(|(i, _)| at == Some(*i));
+            settings_like(c, p, &sections, group, &rows, chosen, &[]);
         }
         Body::Wheel(choices) => settings_like(c, p, &[], None, choices, None, &[]),
         Body::Unknown => {}
@@ -471,14 +475,14 @@ pub fn logo_at(path: std::path::PathBuf) {
     let _ = LOGO.set(path);
 }
 
-fn header(c: &mut Canvas, p: &Page, pictures: &mut Pictures) {
+fn header(c: &mut Canvas, p: &Page, pictures: &mut Pictures, heading: Option<usize>) {
     let logo = LOGO.get().map(|l| pictures.get(&l.to_string_lossy())).unwrap_or(std::ptr::null_mut());
     if logo.is_null() {
         c.text("HOMESTEAD", 126.7, 80.0, 400.0, 114.7, IMPACT, 66.7, CREAM, Align::Left);
     } else {
         c.picture(logo, 130.0, 78.0, 360.0, 120.0);
     }
-    let on = top_tab(p);
+    let on = heading.or_else(|| top_tab(p));
     // Five tabs where rc25 had four: the same width, the row centred where rc25's was, with the
     // pad's L1 and R1 at its ends (the prompts draw them as icons).
     let step = 250.67;
@@ -515,17 +519,20 @@ fn footer(c: &mut Canvas, p: &Page) {
         c.text(&format!("{count}  {noun}"), 509.3, 1285.3, 466.7, 80.0, UI, 32.0, MUTED, Align::Left);
         c.text(&hints, 1533.3, 1285.3, 898.7, 80.0, UI, 30.7, CREAM, Align::Right);
     } else {
-        c.text(&p.help, 450.7, 1286.7, 1453.3, 77.3, UI, 32.0, CREAM, Align::Left);
-        c.text(&hints, 1933.3, 1286.7, 498.7, 77.3, UI, 30.7, CREAM, Align::Right);
+        // The hints as wide as they are, the help in the rest.
+        let wide = (c.measure(&hints, UI, 30.7) + 24.0).clamp(498.7, 1300.0);
+        c.text(&p.help, 450.7, 1286.7, 2432.0 - wide - 40.0 - 450.7, 77.3, UI, 32.0, CREAM, Align::Left);
+        c.text(&hints, 2432.0 - wide, 1286.7, wide, 77.3, UI, 30.7, CREAM, Align::Right);
     }
 }
 
 /// The page's actions as the footer's hints, for the pad whichever device 0.4.0 wrote them for.
 /// Its section switch (LB / RB on the pad, Tab on the keyboard) is the pad's LT / RT here
-/// (`pad`), and is shown only where 0.4.0 offers it on a page of rows: elsewhere the triggers do
-/// nothing.
+/// (`pad`), shown on a page of rows with sections (Settings' own does not offer it) and nowhere
+/// else: elsewhere the triggers do nothing.
 fn hints(p: &Page) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let sections = p.tabs.len() > 1 && !is_grid(p) && matches!(p.body, Body::List { .. });
     for a in &p.actions {
         if a.label.is_empty() || matches!(a.label.as_str(), "Close" | "Back") {
             continue;
@@ -547,6 +554,10 @@ fn hints(p: &Page) -> Vec<String> {
         if !out.contains(&hint) {
             out.push(hint);
         }
+    }
+    let section = "LT / RT   Section".to_string();
+    if sections && !out.contains(&section) {
+        out.push(section);
     }
     out
 }
@@ -678,9 +689,13 @@ fn home_page(c: &mut Canvas, p: &Page) {
     }
     // The choices as rc25's buttons, rows of them from the bottom up.
     let Body::List { rows, chosen, .. } = &p.body else { return };
+    // 0.4.0's "Go back" is Back's own (to the list): not a button of rc25's.
     let mut placed: Vec<(usize, f32, f32)> = Vec::new();
     let (mut x, mut line) = (153.3f32, 0usize);
     for (i, r) in rows.iter().enumerate() {
+        if r.label == super::GO_BACK {
+            continue;
+        }
         let label = button_label(r);
         let w = (c.measure(&label, SEMI, 36.0) + 90.0).max(240.0);
         if x + w > 1500.0 && x > 153.3 {
@@ -692,11 +707,12 @@ fn home_page(c: &mut Canvas, p: &Page) {
         let _ = w;
     }
     let lines_used = placed.last().map(|p| p.2 as usize + 1).unwrap_or(0);
-    let mut laid = Vec::new();
+    // Each choice's place, in the order of the choices; one not drawn is on no line.
+    let mut laid = vec![(usize::MAX, 0.0f32); rows.len()];
     for (i, x, l) in placed {
         let label = button_label(&rows[i]);
         let w = (c.measure(&label, SEMI, 36.0) + 90.0).max(240.0);
-        laid.push((l as usize, x + w / 2.0));
+        laid[i] = (l as usize, x + w / 2.0);
         let y = 1078.7 - (lines_used as f32 - 1.0 - l) * 118.0;
         button(c, &label, x, y, w, 94.7, 36.0, *chosen == Some(i));
     }
@@ -833,11 +849,14 @@ mod tests {
         // Written for the pad: the same.
         let pad = page(vec![act("D-pad", "Navigate and adjust"), act("A", "Select"), act("LB / RB", "Section")]);
         assert_eq!(hints(&pad), ["D-pad   Navigate and adjust", "A   Select", "LT / RT   Section"]);
-        // No section switch offered: no R2 shown, whatever the tabs.
+        // Sections without 0.4.0 offering the switch (Settings): the triggers' hint all the same.
         let none = page(vec![act("A", "Select"), act("← →", "Adjust")]);
-        assert_eq!(hints(&none), ["A   Select", "D-pad   Adjust"]);
+        assert_eq!(hints(&none), ["A   Select", "D-pad   Adjust", "LT / RT   Section"]);
+        // No sections: none.
+        let flat = Page { tabs: vec![], ..none };
+        assert_eq!(hints(&flat), ["A   Select", "D-pad   Adjust"]);
         // A keyboard letter with nothing on the pad is left out.
-        assert_eq!(hints(&page(vec![act("H", "Homestead key")])), Vec::<String>::new());
+        assert_eq!(hints(&page(vec![act("H", "Homestead key")])), ["LT / RT   Section"]);
     }
 
     #[test]
@@ -871,6 +890,9 @@ mod tests {
         if let std::result::Result::Ok(logo) = std::env::var("HS040_LOGO") {
             logo_at(logo.into());
         }
+        if let std::result::Result::Ok(listings) = std::env::var("HS040_LISTINGS") {
+            super::super::homes_from(std::path::Path::new(&listings));
+        }
         let mut pictures = Pictures::default();
         let (w, h) = (2560usize, 1440usize);
         let mut pixels = vec![0u32; w * h];
@@ -886,7 +908,7 @@ mod tests {
             if p.title.is_empty() {
                 continue;
             }
-            assert!(draw(&p, &mut pixels, w, h, &mut pictures, false));
+            assert!(draw(&p, &mut pixels, w, h, &mut pictures, false, None));
             let out = dir.join(format!("classic-{}.png", bin.file_stem().unwrap().to_string_lossy().trim_start_matches("state-")));
             save(&mut pixels, w, h, &out);
         }

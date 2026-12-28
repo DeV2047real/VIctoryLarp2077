@@ -12,6 +12,11 @@
 //!   as rows); else a list: notes at +0x1b0, rows at +0x1c8 (0xd0 each: label, line at +0x18, picture
 //!   at +0x38, value at +0x68 or, behind a tag there, at +0x70) in the order shown; the chosen row is
 //!   the one labelled as +0x68 or as the card, else +0x1e8 (Settings); +0x248 the chosen tab.
+//! - On Vehicles, what is chosen (+0x1e0): its first byte 0x23 for a car (0.4.0's own index at
+//!   +0x1e8), 0x24 or 0x25 for a home's free space (the home's id, a u32 at +0x1e8, the space at
+//!   +0x1f0). A home's cars are not in its group (their list holds something else): the chosen
+//!   car's help names its home ("Waits in its space  ·  Southside House  ·  02"), and the ones
+//!   seen are kept (`parked`).
 
 #[cfg(windows)]
 pub mod paint;
@@ -23,17 +28,27 @@ pub mod live;
 /// The rc25 tabs across the top, and which 0.4.0 page each stands for.
 pub const TABS: [&str; 5] = ["Listings", "My homes", "Garages", "Vehicles", "Settings"];
 
+/// The list of things for sale shown last (Listings 0 or Garages 2): a page of one of them is
+/// under it.
+static FOR_SALE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Where a page belongs among rc25's tabs.
 pub fn top_tab(p: &Page) -> Option<usize> {
     match p.title.as_str() {
-        "Properties" | "Nearby" => match p.tab.and_then(|t| p.tabs.get(t)).map(String::as_str) {
-            Some("Owned") => Some(1),
-            Some("Garages") => Some(2),
-            _ => Some(0),
-        },
+        "Properties" | "Nearby" => {
+            let t = match p.tab.and_then(|t| p.tabs.get(t)).map(String::as_str) {
+                Some("Owned") => 1,
+                Some("Garages") => 2,
+                _ => 0,
+            };
+            if t != 1 {
+                FOR_SALE.store(t, std::sync::atomic::Ordering::Relaxed);
+            }
+            Some(t)
+        }
         "Vehicles" => Some(3),
         "Settings" => Some(4),
-        _ if p.status == "For sale" => Some(0),
+        _ if p.status == "For sale" => Some(FOR_SALE.load(std::sync::atomic::Ordering::Relaxed)),
         _ if p.card.is_some() => Some(1),
         _ => None,
     }
@@ -62,6 +77,101 @@ pub struct Page {
     pub money: String,
     pub card: Option<Card>,
     pub body: Body,
+    /// What is chosen on Vehicles.
+    pub pick: Option<Pick>,
+}
+
+/// What 0.4.0 has chosen on its Vehicles page.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pick {
+    /// A car, by 0.4.0's own index.
+    Car(u64),
+    /// A free space of the home with this id.
+    Space { home: u32, space: u32 },
+}
+
+/// The homes' names by id (`listings.tsv` beside 0.4.0: id first, name last).
+static HOMES: std::sync::OnceLock<std::collections::HashMap<u32, String>> = std::sync::OnceLock::new();
+
+/// Reads the homes' names from `listings` (once).
+pub fn homes_from(listings: &std::path::Path) {
+    let text = std::fs::read_to_string(listings).unwrap_or_default();
+    let _ = HOMES.set(homes(&text));
+}
+
+fn homes(text: &str) -> std::collections::HashMap<u32, String> {
+    text.lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let id = u32::from_str_radix(f.next()?.trim(), 16).ok()?;
+            let name = f.next_back()?.trim();
+            (!name.is_empty()).then(|| (id, name.to_string()))
+        })
+        .collect()
+}
+
+/// One choice of the Vehicles page as drawn: its home (group) and what it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spot {
+    pub group: usize,
+    /// The car's name, or `None` for the home's free space.
+    pub car: Option<String>,
+    pub line: String,
+}
+
+/// The cars seen parked at a home (home, car, their line), as the chosen car's help names it.
+static PARKED: std::sync::Mutex<Vec<(String, String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// The home a car's help names (its middle part), where it is one of `groups`.
+fn home_in_help(help: &str, groups: &[Group]) -> Option<usize> {
+    help.split('·').map(str::trim).find_map(|part| groups.iter().position(|g| g.name == part))
+}
+
+/// The Vehicles page's choices in the order drawn: by home, each one's cars, then its free space.
+/// The chosen car's home is noted (`PARKED`).
+pub fn vehicle_spots(p: &Page) -> Vec<Spot> {
+    let Body::Vehicles(groups) = &p.body else { return Vec::new() };
+    let mut parked = PARKED.lock().unwrap_or_else(|e| e.into_inner());
+    if matches!(p.pick, Some(Pick::Car(_))) && !p.chosen.is_empty() {
+        parked.retain(|(_, car, _)| *car != p.chosen);
+        if let Some(g) = home_in_help(&p.help, groups) {
+            parked.push((groups[g].name.clone(), p.chosen.clone(), p.help.clone()));
+        }
+    }
+    let mut out = Vec::new();
+    for (g, group) in groups.iter().enumerate() {
+        let mut cars: Vec<(String, String)> = group.cars.iter().filter(|(n, _)| !n.is_empty()).cloned().collect();
+        for (_, car, line) in parked.iter().filter(|(home, _, _)| *home == group.name) {
+            if !cars.iter().any(|(n, _)| n == car) {
+                cars.push((car.clone(), line.clone()));
+            }
+        }
+        let free = match group.count.split_once('/') {
+            Some((a, b)) => a.trim().parse::<u32>().ok() < b.trim().parse::<u32>().ok(),
+            None => false,
+        };
+        let picked_here = matches!(&p.pick, Some(Pick::Space { home, .. }) if HOMES.get().and_then(|h| h.get(home)) == Some(&group.name));
+        out.extend(cars.into_iter().map(|(name, line)| Spot { group: g, car: Some(name), line }));
+        if free || picked_here {
+            out.push(Spot { group: g, car: None, line: String::new() });
+        }
+    }
+    out
+}
+
+/// Which of `spots` 0.4.0 has chosen.
+pub fn vehicle_chosen(p: &Page, spots: &[Spot]) -> Option<usize> {
+    let Body::Vehicles(groups) = &p.body else { return None };
+    match &p.pick {
+        Some(Pick::Space { home, .. }) => {
+            let name = HOMES.get().and_then(|h| h.get(home))?;
+            let g = groups.iter().position(|g| g.name == *name)?;
+            spots.iter().position(|s| s.group == g && s.car.is_none())
+        }
+        _ if !p.chosen.is_empty() => spots.iter().position(|s| s.car.as_deref() == Some(p.chosen.as_str())),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -104,6 +214,8 @@ pub enum Body {
 }
 
 const VEHICLES: u64 = 0x8000_0000_0000_0000;
+/// 0.4.0's choice that goes back to the list a home's page came from (Back does the same).
+pub const GO_BACK: &str = "Go back";
 const BORROWED: u64 = 0x8000_0000_0000_0000;
 const WHEEL: u64 = 0x8000_0000_0000_0001;
 /// The most elements a list of the page is read with.
@@ -196,6 +308,14 @@ pub fn page(read: Read, at: usize) -> Page {
         Some(WHEEL) => p.body = Body::Wheel(rows(read, at + 0x1b8)),
         Some(VEHICLES) => {
             p.card = Some(card());
+            p.pick = match q(read, at + 0x1e0).map(|t| t as u8) {
+                Some(0x23) => q(read, at + 0x1e8).map(Pick::Car),
+                Some(0x24 | 0x25) => match (q(read, at + 0x1e8), q(read, at + 0x1f0)) {
+                    (Some(home), Some(space)) => Some(Pick::Space { home: home as u32, space: space as u32 }),
+                    _ => None,
+                },
+                _ => None,
+            };
             p.body = Body::Vehicles(
                 elements(read, at + 0x1b8, 0x50)
                     .into_iter()
@@ -218,7 +338,9 @@ pub fn page(read: Read, at: usize) -> Page {
                     let name = p.card.as_ref().map(|k| k.name.as_str()).unwrap_or("");
                     rows.iter().position(|r| !name.is_empty() && r.label == name)
                 })
-                .or_else(|| q(read, at + 0x1e8).map(|i| i as usize).filter(|i| *i < rows.len()));
+                .or_else(|| q(read, at + 0x1e8).map(|i| i as usize).filter(|i| *i < rows.len()))
+                // Its "Go back" (to the list) is chosen with no label or help of its own.
+                .or_else(|| (p.chosen.is_empty() && p.help.is_empty()).then(|| rows.iter().position(|r| r.label == GO_BACK)).flatten());
             p.body = Body::List { notes: texts(read, at + 0x1b0), rows, chosen };
             if !p.tabs.is_empty() {
                 p.tab = q(read, at + 0x248).map(|t| t as usize).filter(|t| *t < p.tabs.len());
@@ -374,6 +496,39 @@ mod tests {
         assert_eq!(read(0x1001, 3).as_deref(), Some(&b"ell"[..]));
         assert_eq!(read(0x2000, 5).as_deref(), Some(&b"world"[..]));
         assert_eq!(read(0x1003, 5), None);
+    }
+
+    #[test]
+    fn the_homes_names_read_by_id() {
+        let h = homes("# homestead listings 1\n28f9b969\t5\t00000000\t-1874.5\t-2074.7\t5.8\t40000\tSouthside House\nbad\n");
+        assert_eq!(h.get(&0x28f9_b969).map(String::as_str), Some("Southside House"));
+        assert_eq!(h.len(), 1);
+    }
+
+    #[test]
+    fn vehicles_go_by_home_with_the_car_s_home_from_its_help() {
+        let group = |name: &str, count: &str, cars: Vec<(String, String)>| Group { name: name.into(), count: count.into(), cars };
+        let p = Page {
+            title: "Vehicles".into(),
+            chosen: "'72 XL250 01".into(),
+            help: "Waits in its space  ·  Southside House  ·  02".into(),
+            pick: Some(Pick::Car(0)),
+            body: Body::Vehicles(vec![
+                group("Southside House", "1 / 2", vec![(String::new(), String::new()); 2]),
+                group("Elsewhere", "1", vec![("'70 Ganado".into(), "Impounded".into())]),
+                group("Hamlet Cottage", "0 / 1", vec![(String::new(), String::new())]),
+            ]),
+            ..Page::default()
+        };
+        let spots = vehicle_spots(&p);
+        let shown: Vec<(usize, Option<&str>)> = spots.iter().map(|s| (s.group, s.car.as_deref())).collect();
+        assert_eq!(shown, [(0, Some("'72 XL250 01")), (0, None), (1, Some("'70 Ganado")), (2, None)]);
+        assert_eq!(vehicle_chosen(&p, &spots), Some(0));
+        let ganado = Page { chosen: "'70 Ganado".into(), help: "Impounded  ·  Impound lot".into(), pick: Some(Pick::Car(1)), ..p.clone() };
+        // The XL250 stays at Southside once seen there.
+        let spots = vehicle_spots(&ganado);
+        assert_eq!(spots.len(), 4);
+        assert_eq!(vehicle_chosen(&ganado, &spots), Some(2));
     }
 
     /// The pages of a recorded run, printed: `HS040_SNAPS=<larp-draws run folder>`.

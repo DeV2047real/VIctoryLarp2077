@@ -173,7 +173,9 @@ mod hooks {
         if len > 200 {
             return None;
         }
-        let (line, icons) = with_icons(text, homestead::page_open())?;
+        // R2 is the tabs' only on rc25's own page; 0.4.0's X (its Waypoint) stays Square.
+        let tabs_on_r2 = homestead::page_open() && !crate::mods::hs040::rc25_look();
+        let (line, icons) = with_icons(text, tabs_on_r2)?;
         let icons: Vec<(usize, usize)> = icons.into_iter().map(|(at, name)| (at, image(name))).collect();
         icons.iter().all(|&(_, img)| img != 0).then_some((line, icons))
     }
