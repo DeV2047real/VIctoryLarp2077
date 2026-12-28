@@ -24,6 +24,7 @@ pub mod paint;
 pub mod pad;
 #[cfg(windows)]
 pub mod live;
+pub mod sound;
 
 /// The rc25 tabs across the top, and which 0.4.0 page each stands for.
 pub const TABS: [&str; 5] = ["Listings", "My Homes", "Garages", "Vehicles", "Settings"];

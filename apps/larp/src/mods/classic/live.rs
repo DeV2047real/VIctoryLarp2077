@@ -6,6 +6,7 @@
 
 use super::pad::{Pad, State};
 use super::paint::{draw, Pictures};
+use super::sound::{play, Cue};
 use super::{Cols, Page};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -28,6 +29,26 @@ struct Shown {
     picture: Vec<u32>,
     size: (usize, usize),
     pad: Pad,
+    /// A press 0.4.0 was given, its cue, when, and the page as it was: the cue is played once the
+    /// page shows a change (`over_canvas`), or dropped after `CUE_WAIT`.
+    cue: Option<(Cue, Instant, Page)>,
+}
+
+/// How long a press's cue waits for 0.4.0's page to change.
+const CUE_WAIT: std::time::Duration = std::time::Duration::from_millis(600);
+/// The help 0.4.0 shows once a property is bought.
+const BOUGHT: &str = "The keys are yours";
+
+/// `page` as far as a sound goes: what 0.4.0 has chosen on Vehicles (and its label and help) moves
+/// as the pad learns its grid, unseen.
+fn heard(page: &Page) -> Page {
+    let vehicles = matches!(page.body, super::Body::Vehicles(_));
+    Page {
+        pick: None,
+        chosen: if vehicles { String::new() } else { page.chosen.clone() },
+        help: if vehicles { String::new() } else { page.help.clone() },
+        ..page.clone()
+    }
 }
 
 // SAFETY: GDI+ images kept by address, used only under the lock.
@@ -122,6 +143,18 @@ pub unsafe fn over_canvas(page: Option<Page>, pixels: *mut u32, len: usize, widt
     shown(|s| {
         let page = page.or_else(|| s.page.clone());
         let Some(page) = page else { return };
+        let bought = page.help.starts_with(BOUGHT) && s.page.as_ref().is_none_or(|p| !p.help.starts_with(BOUGHT));
+        if bought {
+            s.cue = None;
+            play(Cue::Buy);
+        } else if let Some((cue, at, was)) = &s.cue {
+            if at.elapsed() >= CUE_WAIT {
+                s.cue = None;
+            } else if heard(&page) != *was {
+                play(*cue);
+                s.cue = None;
+            }
+        }
         s.page = Some(page.clone());
         // On the way to the tab L1 or R1 chose, or to the choice the D-pad chose, the pages 0.4.0
         // passes are not shown: the last stands, with the tab on the way lit at once.
@@ -200,7 +233,13 @@ pub unsafe fn pad(out: *mut u8) -> bool {
         let page = window.and(s.page.clone());
         let before = (s.pad.order_focused(), s.pad.heading(), s.pad.cols());
         s.pad.layout = super::paint::buttons();
-        let state = s.pad.state(real, page.as_ref(), Instant::now());
+        let now = Instant::now();
+        let state = s.pad.state(real, page.as_ref(), now);
+        match (s.pad.take_cue(), &page) {
+            (Some((cue, true)), Some(_)) => play(cue),
+            (Some((cue, false)), Some(p)) => s.cue = Some((cue, now, heard(p))),
+            _ => {}
+        }
         // Our own change (the order button's focus, a tab chosen with L1 or R1) is shown at once.
         (state, before != (s.pad.order_focused(), s.pad.heading(), s.pad.cols()))
     });

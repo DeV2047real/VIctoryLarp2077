@@ -213,6 +213,7 @@ mod hooks {
             // The pause menu's Homestead row opens its menu (`classic::live::open`), which 0.4.0
             // does only where it takes the game as not paused (`invoke`).
             let at = base + INVOKE;
+            BASE.store(base, Ordering::Relaxed);
             if read(at, INVOKE_PROLOGUE.len()).as_deref() == Some(&INVOKE_PROLOGUE[..]) {
                 // SAFETY: the 0.4.0 native invoker's first instructions, six bytes of pushes, which no branch targets.
                 match unsafe { larp_loader::detour(at, &INVOKE_PROLOGUE, &[], invoke as *const () as usize, &INVOKE_ORIGINAL) } {
@@ -223,6 +224,10 @@ mod hooks {
             // SAFETY: the loaded Homestead's own import table.
             if unsafe { import(base, b"kernel32.dll", b"ReadProcessMemory", read_memory as *const () as usize, &REAL_READ) } {
                 tracing::info!("homestead 0.4.0: its read of the game's pad is ours (none while its menu is up)");
+            }
+            // SAFETY: the loaded Homestead's own import table.
+            if !unsafe { import(base, b"user32.dll", b"UpdateLayeredWindowIndirect", update_window as *const () as usize, &REAL_UPDATE) } {
+                tracing::warn!("homestead 0.4.0: its window updates could not be made whole; parts of a page may stay behind");
             }
         }
     }
@@ -249,6 +254,30 @@ mod hooks {
     /// The last answer logged for each of `WATCHED` (u64::MAX: none yet).
     static ANSWERS: [AtomicUsize; 8] = [const { AtomicUsize::new(usize::MAX) }; 8];
     static INVOKE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+    /// The loaded 0.4.0's base.
+    static BASE: AtomicUsize = AtomicUsize::new(0);
+    /// The game's "in any vehicle" native, as 0.4.0's on-foot check (`FUN_1801c01f0`) asks it.
+    const IN_VEHICLE: u64 = 0x7736_AFC7_CCE8_2124;
+    /// Where the menu's own on-foot check returns to in its tick (`FUN_18034c250`, after its call
+    /// of `FUN_1801c01f0`): in a vehicle the menu does not open there, or closes ("play
+    /// interrupted"). Its warps ask through `FUN_1800f1d50` instead and are not answered.
+    const MENU_ON_FOOT: usize = 0x34_D58D;
+    /// Whether the menu's on-foot answer was given this run (said once).
+    static ON_FOOT_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Whether this native call was made by the menu's own on-foot check: its return into the
+    /// menu's tick is on the stack within a few frames.
+    fn asked_by_menu() -> bool {
+        use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
+        let base = BASE.load(Ordering::Relaxed);
+        if base == 0 {
+            return false;
+        }
+        let mut frames = [std::ptr::null_mut(); 8];
+        // SAFETY: into our array of that many frames.
+        let n = unsafe { RtlCaptureStackBackTrace(0, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+        frames[..n.min(frames.len())].iter().any(|&f| f as usize == base + MENU_ON_FOOT)
+    }
     /// 0.4.0's settings flags (`DAT_1822b201c`, a u32 in its data, under its settings' lock).
     /// Bit 0x20 is its Key prompts setting turned off: the HUD tip ("H to open Homestead", "Hold LS
     /// + RS to open Homestead", `FUN_180168550`, `TIP`) returns at once while it is set. The bit is
@@ -279,9 +308,20 @@ mod hooks {
     type Invoke = unsafe extern "system" fn(*mut i64, u64, usize, usize, *mut u8, usize) -> *mut i64;
 
     /// 0.4.0's natives: while the pause menu's row has its menu open (`classic::live::from_pause`),
-    /// the game is not paused to it, so it opens the menu and keeps it.
+    /// the game is not paused to it, and the menu's own check takes the character as on foot (a
+    /// vehicle too), so it opens the menu and keeps it.
     unsafe extern "system" fn invoke(result: *mut i64, hash: u64, args: usize, count: usize, out: *mut u8, words: usize) -> *mut i64 {
-        if NOT_NOW.contains(&hash) && !result.is_null() && !out.is_null() && (1..=32).contains(&words) && crate::mods::classic::live::from_pause() {
+        if (NOT_NOW.contains(&hash) || hash == IN_VEHICLE)
+            && !result.is_null()
+            && !out.is_null()
+            && (1..=32).contains(&words)
+            && crate::mods::classic::live::from_pause()
+            // The stack is walked only for this native, and only while the row's menu is open.
+            && (hash != IN_VEHICLE || asked_by_menu())
+        {
+            if hash == IN_VEHICLE && !ON_FOOT_SAID.swap(true, Ordering::Relaxed) {
+                tracing::info!("homestead 0.4.0: its menu opens in a vehicle from the pause menu's row (its warps still ask on foot)");
+            }
             // SAFETY: the caller's answer, `words` words, and its result.
             unsafe {
                 out.write_bytes(0, words * 8);
@@ -343,6 +383,29 @@ mod hooks {
             }
         }
         ok
+    }
+
+    static REAL_UPDATE: AtomicUsize = AtomicUsize::new(0);
+    type UpdateWindow = unsafe extern "system" fn(usize, *const u8) -> i32;
+    /// `UPDATELAYEREDWINDOWINFO::prcDirty`, the last field of the 0x50-byte struct.
+    const DIRTY: usize = 0x48;
+    const UPDATE_INFO_LEN: usize = 0x50;
+
+    /// 0.4.0's `UpdateLayeredWindowIndirect`, always of the whole window: it passes only the part it
+    /// changed in its own picture, and rc25's page changes elsewhere (a row lit, a list scrolled),
+    /// which would stay as it was.
+    unsafe extern "system" fn update_window(window: usize, info: *const u8) -> i32 {
+        // SAFETY: user32's, with the caller's window and a copy of its info.
+        let real: UpdateWindow = unsafe { std::mem::transmute(REAL_UPDATE.load(Ordering::Relaxed)) };
+        if info.is_null() || unsafe { info.cast::<u32>().read_unaligned() } as usize != UPDATE_INFO_LEN {
+            return unsafe { real(window, info) };
+        }
+        let mut whole = [0u8; UPDATE_INFO_LEN];
+        // SAFETY: the caller's info, `cbSize` bytes, as just read.
+        unsafe { std::ptr::copy_nonoverlapping(info, whole.as_mut_ptr(), UPDATE_INFO_LEN) };
+        whole[DIRTY..DIRTY + 8].fill(0);
+        // SAFETY: our copy, laid out as the caller's.
+        unsafe { real(window, whole.as_ptr()) }
     }
 
     /// Both sticks' buttons in the game's pad as 0.4.0 reads it.
