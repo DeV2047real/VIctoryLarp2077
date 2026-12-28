@@ -138,6 +138,25 @@ pub fn two_columns(page: &Page) -> bool {
     }
 }
 
+/// The card a D-pad press goes to on the Vehicles grid (`len` cards, `GRID_ACROSS` a line) from
+/// `at`: left and right along the line, stopping at its ends; up and down a line, to the last card
+/// where the line below is shorter. `None`: nowhere.
+fn grid_move(at: usize, len: usize, pressed: u16) -> Option<usize> {
+    let across = super::paint::GRID_ACROSS;
+    let to = if pressed & LEFT != 0 {
+        (at % across > 0).then(|| at - 1)
+    } else if pressed & RIGHT != 0 {
+        (at % across + 1 < across && at + 1 < len).then_some(at + 1)
+    } else if pressed & UP != 0 {
+        at.checked_sub(across)
+    } else if pressed & DOWN != 0 {
+        (at / across + 1 < len.div_ceil(across)).then(|| (at + across).min(len - 1))
+    } else {
+        None
+    };
+    to.filter(|t| *t < len && *t != at)
+}
+
 fn opposite(way: u16) -> u16 {
     match way {
         UP => DOWN,
@@ -437,14 +456,7 @@ impl Pad {
             }
             if vehicles {
                 out.buttons &= !DPAD;
-                let rows = slots(page, c.group).len();
-                let to = if pressed & UP != 0 {
-                    c.row.checked_sub(1)
-                } else if pressed & DOWN != 0 {
-                    Some(c.row + 1).filter(|r| *r < rows)
-                } else {
-                    None
-                };
+                let to = grid_move(c.row, slots(page, c.group).len(), pressed);
                 if let Some(r) = to {
                     c.row = r;
                     self.cue = Some((Cue::Move, true));
@@ -735,6 +747,22 @@ mod tests {
     }
 
     #[test]
+    fn the_vehicles_grid_goes_along_its_lines_and_down_to_shorter_ones() {
+        // Six cards, four a line: 0 1 2 3 / 4 5.
+        assert_eq!(grid_move(0, 6, RIGHT), Some(1));
+        assert_eq!(grid_move(3, 6, RIGHT), None);
+        assert_eq!(grid_move(0, 6, LEFT), None);
+        assert_eq!(grid_move(4, 6, LEFT), None);
+        assert_eq!(grid_move(1, 6, DOWN), Some(5));
+        assert_eq!(grid_move(3, 6, DOWN), Some(5));
+        assert_eq!(grid_move(5, 6, DOWN), None);
+        assert_eq!(grid_move(5, 6, UP), Some(1));
+        assert_eq!(grid_move(2, 6, UP), None);
+        assert_eq!(grid_move(5, 6, RIGHT), None);
+        assert_eq!(grid_move(0, 1, DOWN), None);
+    }
+
+    #[test]
     fn left_and_right_stay_on_their_row_and_go_back_is_no_button() {
         let mut pad = Pad::default();
         // Claim keys and Set as waypoint on the top row, 0.4.0's Go back not drawn.
@@ -923,8 +951,8 @@ mod tests {
         grid.play(&mut pad, &mut t, 60, UP, 30);
         grid.play(&mut pad, &mut t, 600, A, 30);
         assert_eq!(grid.at, a);
-        // Down to its second car, B: 0.4.0 goes by C.
-        grid.play(&mut pad, &mut t, 600, DOWN, 30);
+        // Right to its second card, B: 0.4.0 goes by C.
+        grid.play(&mut pad, &mut t, 600, RIGHT, 30);
         assert_eq!(pad.cols().map(|c| c.row), Some(1));
         assert_eq!(grid.at, b);
     }
