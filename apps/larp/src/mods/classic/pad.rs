@@ -92,6 +92,9 @@ struct WalkStep {
 
 #[derive(Debug, Default)]
 pub struct Pad {
+    /// When the car being moved was picked up (`Cols::carried`), and whether 0.4.0 has been seen
+    /// moving it since (its Back and Close gone).
+    carry: Option<(Instant, bool)>,
     held: u16,
     triggers: (bool, bool),
     /// The order button has the focus (on the listing cards).
@@ -144,6 +147,9 @@ pub fn two_columns(page: &Page) -> bool {
 /// `lens` (`GRID_ACROSS` a line): left and right along the line, stopping at its ends; up and down
 /// a line, on into the block above or below (empty ones passed by), to the line's last card where
 /// it is shorter. `None`: nowhere.
+/// How long after A on a car 0.4.0 is waited on to start moving it before the tile is let go.
+const CARRY_START: std::time::Duration = std::time::Duration::from_millis(1000);
+
 fn stack_move(lens: &[usize], (block, at): (usize, usize), pressed: u16) -> Option<(usize, usize)> {
     let across = super::paint::GRID_ACROSS;
     let len = *lens.get(block)?;
@@ -456,6 +462,10 @@ impl Pad {
             // B goes back to the left column, unless 0.4.0 has something of its own under way
             // (no Back or Close among its actions: a car being moved).
             let own = page.actions.iter().any(|a| matches!(a.label.as_str(), "Back" | "Close"));
+            if vehicles {
+                self.carrying(page, own, pressed, now);
+            }
+            let Some(c) = self.cols.as_mut() else { return };
             if pressed & B != 0 && own {
                 c.left = true;
                 self.mask |= B;
@@ -476,7 +486,9 @@ impl Pad {
                     self.cue = Some((Cue::Back, true));
                     return;
                 }
-                if let Some((b, r)) = stack_move(&lens, (c.group, c.row), pressed) {
+                // A car carried goes to 0.4.0's spaces only (not a mooring).
+                let carried = c.carried.is_some();
+                if let Some((b, r)) = stack_move(&lens, (c.group, c.row), pressed).filter(|&(b, r)| !carried || blocks.get(b).and_then(|k| k.slots.get(r)).is_some_and(|s| s.to.is_some())) {
                     (c.group, c.row) = (b, r);
                     self.cue = Some((Cue::Move, true));
                     // A mooring is not 0.4.0's: it stays where it was.
@@ -489,6 +501,34 @@ impl Pad {
                     out.buttons &= !(A | X | Y);
                 }
             }
+        }
+    }
+
+    /// On Vehicles, with the list focused: A on a car 0.4.0 offers to move picks it up (its tile
+    /// carried from then on), and it is put down when 0.4.0's move is over (its Back and Close
+    /// back), or let go where 0.4.0 did not start one.
+    fn carrying(&mut self, page: &Page, own: bool, pressed: u16, now: Instant) {
+        let Some(c) = self.cols.as_mut() else { return };
+        match (&c.carried, self.carry) {
+            (None, _) => {
+                let movable = page.actions.iter().any(|a| a.label == "Move");
+                let car = blocks(page, c.kind).get(c.group).and_then(|k| k.slots.get(c.row)).filter(|s| matches!(s.to, Some(Goal::Car(_))) && self.walk.is_none()).map(|s| s.label.clone());
+                if pressed & A != 0 && movable && let Some(name) = car {
+                    c.carried = Some(name);
+                    self.carry = Some((now, false));
+                }
+            }
+            (Some(_), Some((since, seen))) => {
+                let seen = seen || !own;
+                let over = if seen { own } else { now.saturating_duration_since(since) >= CARRY_START };
+                if over {
+                    c.carried = None;
+                    self.carry = None;
+                } else {
+                    self.carry = Some((since, seen));
+                }
+            }
+            (Some(_), None) => c.carried = None,
         }
     }
 
@@ -900,6 +940,10 @@ mod tests {
         moves: HashMap<(u64, u16), u64>,
         names: HashMap<u64, &'static str>,
         groups: Vec<super::super::Group>,
+        /// 0.4.0 moving a car (its Back gone, A puts it down): started by A when `moves_on_a`.
+        moving: bool,
+        moves_on_a: bool,
+        last_a: u16,
     }
 
     impl Grid {
@@ -909,7 +953,11 @@ mod tests {
                 chosen: self.names[&self.at].into(),
                 help: "Impounded".into(),
                 pick: Some(Pick::Car(self.at)),
-                actions: vec![super::super::Action { label: "Back".into(), key: "B".into() }],
+                actions: if self.moving {
+                    vec![super::super::Action { label: "Put down".into(), key: "A".into() }]
+                } else {
+                    vec![super::super::Action { label: "Move".into(), key: "A".into() }, super::super::Action { label: "Back".into(), key: "B".into() }]
+                },
                 body: Body::Vehicles(self.groups.clone()),
                 ..Page::default()
             }
@@ -927,10 +975,53 @@ mod tests {
                 if new != 0 && let Some(to) = self.moves.get(&(self.at, new)) {
                     self.at = *to;
                 }
+                // A reaching 0.4.0 starts its move, or puts the car down.
+                if out.buttons & !self.last_a & A != 0 && self.moves_on_a {
+                    self.moving = !self.moving;
+                }
+                self.last_a = out.buttons;
                 *t += Duration::from_millis(10);
             }
             seen
         }
+    }
+
+    #[test]
+    fn a_car_is_picked_up_carried_and_put_down_as_0_4_0_moves_it() {
+        use super::super::Group;
+        let (a, b) = (110, 111);
+        let mut grid = Grid {
+            at: a,
+            last: 0,
+            moves: HashMap::from([((a, DOWN), b), ((b, UP), a)]),
+            names: HashMap::from([(a, "Carry Car A"), (b, "Carry Car B")]),
+            groups: vec![Group { name: "Carry Elsewhere".into(), count: "2".into(), cars: vec![("Carry Car A".into(), "Impounded".into()), ("Carry Car B".into(), "Impounded".into())] }],
+            moving: false,
+            moves_on_a: true,
+            last_a: 0,
+        };
+        let mut pad = Pad::default();
+        let mut t = Instant::now();
+        grid.play(&mut pad, &mut t, 3000, 0, 0);
+        grid.play(&mut pad, &mut t, 600, A, 30);
+        assert_eq!(pad.cols().map(|c| c.left), Some(false));
+        let picked = grid.names[&grid.at];
+        // A on the car: 0.4.0 moves it, and its tile is carried.
+        grid.play(&mut pad, &mut t, 300, A, 30);
+        assert!(grid.moving);
+        assert_eq!(pad.cols().and_then(|c| c.carried.clone()).as_deref(), Some(picked));
+        // Carried on while 0.4.0 moves it; put down with A: let go once its Back is back.
+        grid.play(&mut pad, &mut t, 1500, 0, 0);
+        assert_eq!(pad.cols().and_then(|c| c.carried.clone()).as_deref(), Some(picked));
+        grid.play(&mut pad, &mut t, 300, A, 30);
+        assert!(!grid.moving);
+        assert_eq!(pad.cols().and_then(|c| c.carried.clone()), None);
+        // Where 0.4.0 starts no move, the tile is let go after a while.
+        grid.moves_on_a = false;
+        grid.play(&mut pad, &mut t, 100, A, 30);
+        assert!(pad.cols().is_some_and(|c| c.carried.is_some()));
+        grid.play(&mut pad, &mut t, 1200, 0, 0);
+        assert_eq!(pad.cols().and_then(|c| c.carried.clone()), None);
     }
 
     #[test]
@@ -953,6 +1044,9 @@ mod tests {
                 Group { name: "Pad Elsewhere".into(), count: "2".into(), cars: vec![("Pad Car A".into(), "Impounded".into()), ("Pad Car B".into(), "Impounded".into())] },
                 Group { name: "Pad Nowhere".into(), count: "1".into(), cars: vec![("Pad Car C".into(), "Impounded".into())] },
             ],
+            moving: false,
+            moves_on_a: false,
+            last_a: 0,
         };
         let mut pad = Pad::default();
         let mut t = Instant::now();
