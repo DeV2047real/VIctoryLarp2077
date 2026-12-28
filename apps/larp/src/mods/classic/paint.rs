@@ -8,6 +8,8 @@ use windows_sys::Win32::Graphics::GdiPlus::*;
 
 /// GDI+'s 32-bit premultiplied ARGB pixels (`PixelFormat32bppPARGB`).
 const PARGB: i32 = 0xE200B;
+/// GDI+'s 32-bit ARGB pixels, not premultiplied (`PixelFormat32bppARGB`), as 0.4.0's photos.
+const ARGB: i32 = 0x26200A;
 
 /// The size rc25's layout was recorded at.
 const W: f32 = 2560.0;
@@ -287,6 +289,8 @@ impl Drop for Canvas {
 pub struct Pictures {
     loaded: HashMap<String, usize>,
     blurred: HashMap<String, usize>,
+    /// The pixels of the photos made pictures (`photo`), for as long as they are.
+    photos: Vec<Box<[u32]>>,
 }
 
 impl Pictures {
@@ -303,6 +307,25 @@ impl Pictures {
             }
             image as usize
         }) as *mut GpImage
+    }
+
+    /// The photo 0.4.0 read of the car `name` (`photos`), made a picture once.
+    fn photo(&mut self, name: &str) -> Option<*mut GpImage> {
+        let key = format!("photo:{name}");
+        if let Some(i) = self.loaded.get(&key) {
+            return Some(*i as *mut GpImage);
+        }
+        let pixels = super::photos::get(name)?;
+        let mut own: Box<[u32]> = pixels.as_slice().into();
+        let mut image = std::ptr::null_mut();
+        // SAFETY: a bitmap over our own pixels, which are kept with it (`photos`).
+        let made = unsafe { GdipCreateBitmapFromScan0(super::photos::WIDTH as i32, super::photos::HEIGHT as i32, (super::photos::WIDTH * 4) as i32, ARGB, own.as_mut_ptr().cast(), &mut image) };
+        if made != 0 || image.is_null() {
+            return None;
+        }
+        self.photos.push(own);
+        self.loaded.insert(key, image as usize);
+        Some(image as *mut GpImage)
     }
 
     /// The picture made small (48 x 27) so that drawn large it is a soft blur, as rc25's backdrop.
@@ -836,7 +859,8 @@ fn settings_like(c: &mut Canvas, p: &Page, sections: &[(String, String)], sectio
 pub const GRID_ACROSS: usize = 4;
 const GRID_LINES: usize = 2;
 
-/// Pictures of the cars, where the player put them (`cars_at`): `<name>.png` or `.jpg`.
+/// Pictures of the cars, where the player put them (`cars_at`): `<name>.png` or `.jpg`; else the
+/// photo 0.4.0 read of it (`photos`).
 static CARS_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// Pictures of the cars are looked for in `dir`, each by the car's name.
@@ -917,8 +941,9 @@ fn slot_card(c: &mut Canvas, s: &super::Slot, space: Option<usize>, on: bool, x:
         c.fill(x, y + 8.0, w, h, 16.0, SHADOW);
         c.fill(x, y, w, h, 16.0, if on { CARD_ON } else { CARD });
         c.fill(px, py, pw, ph, 10.0, 0xFF1A_1121);
-        match car_picture(&s.label) {
-            Some(path) => c.image(pictures.get(&path), px, py, pw, ph, 10.0),
+        let photo = car_picture(&s.label).map(|path| pictures.get(&path)).or_else(|| pictures.photo(&s.label)).filter(|i| !i.is_null());
+        match photo {
+            Some(image) => c.image(image, px, py, pw, ph, 10.0),
             None => side_car(c, px + pw / 2.0, py + ph / 2.0 + 6.0, 0.78 * (pw / 300.0).min(ph / 130.0), if on { CREAM } else { MUTED }),
         }
         c.stroke(x + 0.7, y + 0.7, w - 1.3, h - 1.3, 15.3, 1.3, HAIR);

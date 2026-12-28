@@ -222,6 +222,15 @@ mod hooks {
                     Err(e) => tracing::warn!(%e, "homestead 0.4.0: its native invoker could not be hooked; no pause menu row"),
                 }
             }
+            // The cars' photos it reads from the game, kept for the Vehicles grid (`photos`).
+            let at = base + PHOTOS;
+            if read(at, PROLOGUE.len()).as_deref() == Some(&PROLOGUE[..]) {
+                // SAFETY: the photo request's first instructions, five bytes of pushes (as the painter's), which no branch targets.
+                match unsafe { larp_loader::detour(at, &PROLOGUE, &[], photos as *const () as usize, &PHOTOS_ORIGINAL) } {
+                    Ok(()) => tracing::info!("homestead 0.4.0: the cars' photos it reads are kept for the Vehicles grid"),
+                    Err(e) => tracing::warn!(%e, "homestead 0.4.0: its photo request could not be hooked; the grid draws its own cars"),
+                }
+            }
             // SAFETY: the loaded Homestead's own import table.
             if unsafe { import(base, b"kernel32.dll", b"ReadProcessMemory", read_memory as *const () as usize, &REAL_READ) } {
                 tracing::info!("homestead 0.4.0: its read of the game's pad is ours (none while its menu is up)");
@@ -229,6 +238,98 @@ mod hooks {
             // SAFETY: the loaded Homestead's own import table.
             if !unsafe { import(base, b"user32.dll", b"UpdateLayeredWindowIndirect", update_window as *const () as usize, &REAL_UPDATE) } {
                 tracing::warn!("homestead 0.4.0: its window updates could not be made whole; parts of a page may stay behind");
+            }
+        }
+    }
+
+    /// 0.4.0's photo request (`FUN_180305c70`: out, keys, their count, and two more): the photos
+    /// of `keys` it has, as a `Vec` (capacity, pointer, length) of `Arc<[u8]>` (pointer, length),
+    /// each 512 x 256 ARGB, in the keys' order where it has them all; the rest it reads meanwhile.
+    const PHOTOS: usize = 0x30_5C70;
+    static PHOTOS_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+    type Photos = unsafe extern "system" fn(usize, usize, usize, usize, usize) -> usize;
+    /// Where its Vehicles page (`FUN_18021fc60`) asks for its cars' photos returns to; there the
+    /// out `Vec` is at +0x590 of its frame, and the cars' records (0x70 each, the key at +0x60) at
+    /// +0x238 with their count at +0x240.
+    const VEHICLES_ASK: usize = 0x22_0B9A;
+    const OUT_IN_FRAME: usize = 0x590;
+    const RECORDS_IN_FRAME: usize = 0x238;
+    const RECORD: usize = 0x70;
+    const KEY_IN_RECORD: usize = 0x60;
+    /// Whether a car's record was told in the log (once, to check what it holds).
+    static RECORD_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    unsafe extern "system" fn photos(out: usize, keys: usize, count: usize, d: usize, e: usize) -> usize {
+        // SAFETY: the request as it was, with its own arguments.
+        let original: Photos = unsafe { std::mem::transmute(PHOTOS_ORIGINAL.load(Ordering::Relaxed)) };
+        let r = unsafe { original(out, keys, count, d, e) };
+        keep_photos(out, keys, count);
+        r
+    }
+
+    /// The u64 at `at`, read through the kernel.
+    fn word(at: usize) -> Option<usize> {
+        read(at, 8).map(|b| usize::from_le_bytes(b.try_into().unwrap_or([0; 8])))
+    }
+
+    /// The photos handed out for `keys` kept, and, asked by the Vehicles page, its cars' names.
+    fn keep_photos(out: usize, keys: usize, count: usize) {
+        use crate::mods::classic::photos;
+        if count == 0 || count > 512 || !plausible(keys) {
+            return;
+        }
+        let Some(keys) = read(keys, count * 8).map(|b| b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8]))).collect::<Vec<_>>()) else { return };
+        let (Some(ptr), Some(len)) = (word(out + 8), word(out + 16)) else { return };
+        // Only a whole answer is in the keys' order.
+        if len == count && plausible(ptr) {
+            for (i, key) in keys.iter().enumerate() {
+                if photos::has(*key) {
+                    continue;
+                }
+                let (Some(arc), Some(bytes)) = (word(ptr + i * 16), word(ptr + i * 16 + 8)) else { continue };
+                if bytes != photos::WIDTH * photos::HEIGHT * 4 || !plausible(arc) {
+                    continue;
+                }
+                // The `Arc`'s two counts, then the picture.
+                if let Some(px) = read(arc + 16, bytes) {
+                    photos::put(*key, px.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect());
+                }
+            }
+        }
+        // Asked by the Vehicles page: its frame holds the cars' records, with their names.
+        use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
+        let base = BASE.load(Ordering::Relaxed);
+        let mut frames = [std::ptr::null_mut(); 4];
+        // SAFETY: into our array of that many frames.
+        let n = unsafe { RtlCaptureStackBackTrace(0, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+        if base == 0 || !frames[..n.min(4)].iter().any(|&f| f as usize == base + VEHICLES_ASK) {
+            return;
+        }
+        let frame = out.wrapping_sub(OUT_IN_FRAME);
+        let (Some(records), Some(many)) = (word(frame + RECORDS_IN_FRAME), word(frame + RECORDS_IN_FRAME + 8)) else { return };
+        if many != count || !plausible(records) {
+            return;
+        }
+        let Some(all) = read(records, many * RECORD) else { return };
+        for (i, rec) in all.chunks_exact(RECORD).enumerate() {
+            let w = |o: usize| usize::from_le_bytes(rec[o..o + 8].try_into().unwrap_or([0; 8]));
+            let key = w(KEY_IN_RECORD) as u64;
+            if key != keys[i] {
+                return;
+            }
+            // Its texts: each a `String` (capacity, pointer, length) somewhere in the record.
+            let mut names = Vec::new();
+            for o in (0..=RECORD - 24).step_by(8) {
+                let (cap, p, l) = (w(o), w(o + 8), w(o + 16));
+                if (1..=96).contains(&l) && cap >= l && cap < 1 << 20 && plausible(p) {
+                    if let Some(t) = read(p, l).and_then(|b| String::from_utf8(b).ok()).filter(|t| t.chars().all(|c| !c.is_control())) {
+                        photos::name(key, &t);
+                        names.push((o, t));
+                    }
+                }
+            }
+            if !RECORD_SAID.swap(true, Ordering::Relaxed) {
+                tracing::info!(cars = many, key = %format!("{key:#x}"), texts = ?names, "homestead 0.4.0: its Vehicles page asked for its cars' photos");
             }
         }
     }
