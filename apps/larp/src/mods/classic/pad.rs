@@ -1,22 +1,26 @@
 //! rc25's pad, over 0.4.0's menu. While 0.4.0's menu is up, what its XInput reads is reshaped so
 //! that the page drawn with rc25's look (`paint`) answers the pad the way rc25's did:
-//! - L1 and R1 go along rc25's tabs (Listings, My homes, Garages, Vehicles, Settings, and round): the
+//! - L1 and R1 go along rc25's tabs (Listings, My Homes, Garages, Vehicles, Settings, and round): the
 //!   presses 0.4.0 needs to get there (LB/RB for the tabs of Properties, LT/RT for its icons) are made
-//!   one at a time, each after the page shows the last one's effect.
+//!   one at a time, each after the page shows the last one's effect. From a page of one home, car or
+//!   listing, B back to its list first.
 //! - On the listing cards the D-pad goes along the row (left and right, which 0.4.0 has as up and
 //!   down); up leaves the cards for the order button, where A sorts (0.4.0's Y), and down comes back.
-//! - Elsewhere L2 and R2 change the section (0.4.0's LB and RB): Settings' tabs, a pet's Indoors/Yard.
-//!   Down from a section's last row goes on to the next section, and up from its first to the one
-//!   before.
+//! - Pages of two columns (Vehicles, Settings, any page of sections): the D-pad goes down the left
+//!   column (the homes, the sections), A goes into the right one (the spaces, the settings) and B
+//!   back out to the left; B on the left is 0.4.0's own (back, close). L2 and R2 change the section
+//!   too (0.4.0's LB and RB).
+//! - On Vehicles the right column is a home's spaces (or the cars kept elsewhere). 0.4.0's grid goes
+//!   its own ways, so the pad learns where each of its presses leads and takes it to the space
+//!   chosen by the shortest way known, trying presses not made yet where none is; while the homes
+//!   have the focus, it learns them all, so that every home's cars are known.
 //! - On a home's page, whose choices are rows of rc25's buttons, left and right go along their row
 //!   (0.4.0's up and down) and stop at its ends, and up and down go to the nearest button of the row
 //!   above or below, a press of 0.4.0's at a time.
-//! - On Vehicles, up and down go along the cars and free spaces in the order drawn (home by home);
-//!   0.4.0's own order differs, so its presses are made until it has the one chosen.
-//! - L1 and R1 from a page of one home or listing go back to its list first (B).
 //! - The left stick acts as the D-pad, so it cannot take 0.4.0 elsewhere.
 
-use super::{is_grid, top_tab, vehicle_chosen, vehicle_spots, Body, Page, Spot, TABS};
+use super::{at_goal, came_from_list, chosen_slot, forget_list, goal_pick, is_grid, is_list, note, slots, top_tab, Body, Cols, Goal, Page, Pick, TABS};
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 pub const UP: u16 = 0x0001;
@@ -27,8 +31,11 @@ pub const LB: u16 = 0x0100;
 pub const RB: u16 = 0x0200;
 pub const A: u16 = 0x1000;
 pub const B: u16 = 0x2000;
+pub const X: u16 = 0x4000;
 pub const Y: u16 = 0x8000;
 const DPAD: u16 = UP | DOWN | LEFT | RIGHT;
+/// The presses tried on 0.4.0's Vehicles grid, in the order tried.
+const WAYS: [u16; 4] = [DOWN, RIGHT, UP, LEFT];
 
 /// How long a press made for the page is held, and the gap after it: 0.4.0's menu reads the pad
 /// once a frame of its own and takes a press only as the one new button of a read.
@@ -36,10 +43,14 @@ const PRESS: Duration = Duration::from_millis(30);
 const GAP: Duration = Duration::from_millis(15);
 /// How long a step waits for the page to change before the next is tried.
 const SETTLE: Duration = Duration::from_millis(300);
+/// How long a press on Vehicles waits for 0.4.0's choice to change before it is taken as leading
+/// nowhere (an edge of its grid).
+const WALK_SETTLE: Duration = Duration::from_millis(140);
 /// The most presses one L1 or R1 makes.
 const MOST_STEPS: u32 = 8;
-/// The most presses one up or down on Vehicles makes, through 0.4.0's order to the one chosen.
-const MOST_SEEK: u32 = 24;
+/// The most presses made to take 0.4.0 to one space, and to learn the grid while on the homes.
+const MOST_WALK: u32 = 40;
+const MOST_LEARN: u32 = 120;
 /// A stick pushed this far is a D-pad press.
 const STICK: i16 = 16_000;
 /// A trigger pulled this far is pressed.
@@ -66,6 +77,16 @@ struct Step {
     was: Option<usize>,
 }
 
+/// A press made on Vehicles: which, when, from which of 0.4.0's choices, and whether where it led
+/// has been noted.
+#[derive(Clone, Copy, Debug)]
+struct WalkStep {
+    way: u16,
+    from: Instant,
+    at: Option<Pick>,
+    noted: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Pad {
     held: u16,
@@ -81,25 +102,17 @@ pub struct Pad {
     /// The button up or down is taking the choice to, how many presses it has made, and the last.
     aim: Option<(usize, u32)>,
     aim_step: Option<Step>,
-    /// The car or free space up or down chose on Vehicles, and the last press made for it.
-    seek: Option<Seek>,
-    seek_step: Option<Step>,
+    /// The two columns' focus, on a page of two.
+    cols: Option<Cols>,
+    /// On Vehicles: where each press leads from each of 0.4.0's choices (`None`: off its grid), the
+    /// space 0.4.0 is being taken to with the presses made, the last press, and the presses made
+    /// learning the grid.
+    ways: HashMap<(Pick, u16), Option<Pick>>,
+    walk: Option<(Goal, u32)>,
+    walk_step: Option<WalkStep>,
+    learnt: u32,
     /// Buttons kept from 0.4.0 until let go (a press that was taken as another).
     mask: u16,
-}
-
-/// On Vehicles: where 0.4.0 is being taken, which way it is pressed, how many presses, and
-/// whether it has turned round at an end of its list.
-#[derive(Clone, Debug)]
-struct Seek {
-    to: Spot,
-    down: bool,
-    made: u32,
-    turned: bool,
-}
-
-fn same_spot(a: &Spot, b: &Spot) -> bool {
-    a.group == b.group && a.car == b.car
 }
 
 /// 0.4.0's tab of Properties for each of rc25's first three: For sale is its second, Owned its first.
@@ -108,6 +121,25 @@ fn properties_tab(ours: usize) -> usize {
         0 => 1,
         1 => 0,
         _ => 2,
+    }
+}
+
+/// Whether `page` is drawn as two columns: Vehicles, and a page of rows with sections down the left
+/// (not a home's buttons, not the listing cards).
+pub fn two_columns(page: &Page) -> bool {
+    match &page.body {
+        Body::Vehicles(groups) => !groups.is_empty(),
+        Body::List { .. } => page.tabs.len() > 1 && !is_grid(page),
+        _ => false,
+    }
+}
+
+fn opposite(way: u16) -> u16 {
+    match way {
+        UP => DOWN,
+        DOWN => UP,
+        LEFT => RIGHT,
+        _ => LEFT,
     }
 }
 
@@ -122,14 +154,15 @@ impl Pad {
         self.target.map(|t| t.0)
     }
 
-    /// Whether `page` is one 0.4.0 passes on the way to the choice the D-pad chose (not the one
-    /// chosen): drawn, it would show the light running through the list.
+    /// The two columns' focus, as drawn.
+    pub fn cols(&self) -> Option<Cols> {
+        self.cols.clone()
+    }
+
+    /// Whether `page` is one 0.4.0 passes on the way to the button the D-pad chose (not the one
+    /// chosen): drawn, it would show the light running through the row.
     pub fn passing_button(&self, page: &Page) -> bool {
         self.aim.is_some_and(|(to, _)| self.as_buttons(page).map(|b| b.0) != Some(to))
-            || self.seek.as_ref().is_some_and(|k| {
-                let spots = vehicle_spots(page);
-                vehicle_chosen(page, &spots).is_none_or(|i| !same_spot(&spots[i], &k.to))
-            })
     }
 
     /// What 0.4.0 reads for `real`, with `page` the page it shows (`None`: its menu is not up).
@@ -137,6 +170,7 @@ impl Pad {
         // The quick wheel is pointed at with the stick: 0.4.0's own.
         let page = page.filter(|p| !matches!(p.body, Body::Wheel(_)));
         let Some(page) = page else {
+            forget_list();
             *self = Pad { held: real.buttons, triggers: (real.lt >= TRIGGER, real.rt >= TRIGGER), layout: std::mem::take(&mut self.layout), ..Pad::default() };
             return real;
         };
@@ -160,7 +194,7 @@ impl Pad {
 
         let tab = top_tab(page);
         // Where the page is for L1 and R1's presses: its tab, and whether it is the list itself.
-        let place = tab.map(|t| t * 2 + usize::from(is_grid(page)));
+        let place = tab.map(|t| t * 2 + usize::from(is_list(page)));
         if pressed & (LB | RB) != 0 {
             let n = TABS.len();
             let to = match (tab, pressed & RB != 0) {
@@ -174,7 +208,12 @@ impl Pad {
         }
 
         let mut out = State { buttons: buttons & !(LB | RB), lt: 0, rt: 0, lx: 0, ly: 0 };
+        let vehicles = matches!(page.body, Body::Vehicles(_));
+        if vehicles {
+            note(page);
+        }
         if is_grid(page) {
+            self.cols = None;
             out.buttons &= !DPAD;
             if self.order {
                 if pressed & DOWN != 0 {
@@ -194,8 +233,19 @@ impl Pad {
                     out.buttons |= DOWN;
                 }
             }
+        } else if two_columns(page) && self.as_buttons(page).is_none() {
+            self.order = false;
+            self.aim = None;
+            self.columns(page, pressed, &mut out, now);
+            if pulled.0 {
+                self.sections.push((now, LB));
+            }
+            if pulled.1 {
+                self.sections.push((now, RB));
+            }
         } else {
             self.order = false;
+            self.cols = None;
             if let Some((at, rows)) = self.as_buttons(page) {
                 out.buttons &= !DPAD;
                 let layout = &self.layout[..rows];
@@ -220,43 +270,16 @@ impl Pad {
             } else {
                 self.aim = None;
             }
-            if matches!(page.body, Body::Vehicles(_)) {
-                let spots = vehicle_spots(page);
-                if let Some(at) = vehicle_chosen(page, &spots) {
-                    out.buttons &= !DPAD;
-                    let to = if pressed & UP != 0 {
-                        at.checked_sub(1)
-                    } else if pressed & DOWN != 0 {
-                        Some(at + 1).filter(|i| *i < spots.len())
-                    } else {
-                        None
-                    };
-                    if let Some(i) = to {
-                        self.seek = Some(Seek { to: spots[i].clone(), down: pressed & DOWN != 0, made: 0, turned: false });
-                    }
-                }
-            } else {
-                self.seek = None;
-            }
-            // A section's ends lead on to the next section and back to the one before.
-            if let Body::List { rows, chosen: Some(c), .. } = &page.body
-                && page.tabs.len() > 1
-                && self.as_buttons(page).is_none()
-            {
-                if pressed & DOWN != 0 && *c + 1 == rows.len() && page.tab.is_some_and(|t| t + 1 < page.tabs.len()) {
-                    self.sections.push((now, RB));
-                    self.mask |= DOWN;
-                } else if pressed & UP != 0 && *c == 0 && page.tab.is_some_and(|t| t > 0) {
-                    self.sections.push((now, LB));
-                    self.mask |= UP;
-                }
-            }
             if pulled.0 {
                 self.sections.push((now, LB));
             }
             if pulled.1 {
                 self.sections.push((now, RB));
             }
+        }
+        if !vehicles {
+            self.walk = None;
+            self.walk_step = None;
         }
 
         self.mask &= buttons;
@@ -272,12 +295,11 @@ impl Pad {
             if tab == Some(to) || made >= MOST_STEPS {
                 self.target = None;
                 self.step = None;
-            } else {
-                if due(self.step, place, now) {
-                    let (buttons, lt, rt) = toward(tab, to, is_grid(page));
-                    self.step = Some(Step { buttons, lt, rt, from: now, was: place });
-                    self.target = Some((to, made + 1));
-                }
+            } else if due(self.step, place, now) {
+                // A page of one home opened from the wheel has no list to go back to.
+                let (buttons, lt, rt) = toward(tab, to, is_list(page) || !came_from_list());
+                self.step = Some(Step { buttons, lt, rt, from: now, was: place });
+                self.target = Some((to, made + 1));
             }
         }
         // Up and down on the buttons: one press for 0.4.0 at a time towards the button.
@@ -291,39 +313,18 @@ impl Pad {
                 self.aim = Some((to, made + 1));
             }
         }
-        // Up and down on Vehicles: 0.4.0's presses, one at a time, until it has the one chosen; at an
-        // end of its list (a press that changed nothing) it is pressed the other way.
-        if let Some(mut k) = self.seek.take() {
-            let spots = vehicle_spots(page);
-            let at = vehicle_chosen(page, &spots);
-            let there = at.is_some_and(|i| same_spot(&spots[i], &k.to));
-            if !(there || k.made >= MOST_SEEK || self.target.is_some()) {
-                let mut going = true;
-                if due(self.seek_step, at, now) {
-                    if let Some(s) = self.seek_step
-                        && s.was == at
-                    {
-                        going = !k.turned;
-                        k.down = !k.down;
-                        k.turned = true;
-                    }
-                    if going {
-                        self.seek_step = Some(Step { buttons: if k.down { DOWN } else { UP }, lt: false, rt: false, from: now, was: at });
-                        k.made += 1;
-                    }
-                }
-                if going {
-                    self.seek = Some(k);
-                }
-            }
-            if self.seek.is_none() {
-                self.seek_step = self.seek_step.filter(|s| now.saturating_duration_since(s.from) < PRESS);
-            }
+        if vehicles && self.target.is_none() {
+            self.walk(page, now);
         }
-        for s in [self.aim_step, self.seek_step].into_iter().flatten() {
-            if now.saturating_duration_since(s.from) < PRESS {
-                out.buttons |= s.buttons;
-            }
+        if let Some(s) = self.aim_step
+            && now.saturating_duration_since(s.from) < PRESS
+        {
+            out.buttons |= s.buttons;
+        }
+        if let Some(s) = self.walk_step
+            && now.saturating_duration_since(s.from) < PRESS
+        {
+            out.buttons |= s.way;
         }
         if let Some(s) = self.step
             && now.saturating_duration_since(s.from) < PRESS
@@ -337,6 +338,174 @@ impl Pad {
             }
         }
         out
+    }
+
+    /// A page of two columns: the D-pad down the left one, A into the right one, B back out.
+    fn columns(&mut self, page: &Page, pressed: u16, out: &mut State, now: Instant) {
+        let vehicles = matches!(page.body, Body::Vehicles(_));
+        if self.cols.as_ref().is_none_or(|c| c.page != page.title) {
+            // A page come up: the left column has the focus, on the home of 0.4.0's choice.
+            let group = if vehicles { chosen_slot(page).map(|s| s.0).unwrap_or(0) } else { 0 };
+            self.cols = Some(Cols { page: page.title.clone(), left: true, group, row: 0 });
+            self.ways.clear();
+            self.walk = None;
+            self.learnt = 0;
+        }
+        let groups = match &page.body {
+            Body::Vehicles(g) => g.len(),
+            _ => page.tabs.len(),
+        };
+        let Some(c) = self.cols.as_mut() else { return };
+        if c.left {
+            out.buttons &= !DPAD;
+            if vehicles {
+                c.group = c.group.min(groups.saturating_sub(1));
+                if pressed & UP != 0 {
+                    c.group = c.group.saturating_sub(1);
+                } else if pressed & DOWN != 0 && c.group + 1 < groups {
+                    c.group += 1;
+                }
+                // What 0.4.0 has chosen is anywhere while it is learnt: its own buttons wait.
+                out.buttons &= !(A | X | Y);
+            } else {
+                let at = page.tab.unwrap_or(0);
+                if pressed & UP != 0 && at > 0 {
+                    self.sections.push((now, LB));
+                } else if pressed & DOWN != 0 && at + 1 < groups {
+                    self.sections.push((now, RB));
+                }
+                out.buttons &= !A;
+            }
+            if pressed & A != 0 {
+                c.left = false;
+                c.row = 0;
+                self.mask |= A;
+                if vehicles {
+                    let g = c.group;
+                    // Into a home: on 0.4.0's choice where it is in that home, else its first space.
+                    c.row = chosen_slot(page).filter(|s| s.0 == g).map(|s| s.1).unwrap_or(0);
+                    self.walk = slots(page, g).get(c.row).and_then(|s| s.to.clone()).map(|to| (to, 0));
+                }
+            }
+        } else {
+            // B goes back to the left column, unless 0.4.0 has something of its own under way
+            // (no Back or Close among its actions: a car being moved).
+            let own = page.actions.iter().any(|a| matches!(a.label.as_str(), "Back" | "Close"));
+            if pressed & B != 0 && own {
+                c.left = true;
+                self.mask |= B;
+                self.walk = None;
+                return;
+            }
+            if vehicles {
+                out.buttons &= !DPAD;
+                let rows = slots(page, c.group).len();
+                let to = if pressed & UP != 0 {
+                    c.row.checked_sub(1)
+                } else if pressed & DOWN != 0 {
+                    Some(c.row + 1).filter(|r| *r < rows)
+                } else {
+                    None
+                };
+                if let Some(r) = to {
+                    c.row = r;
+                    self.walk = slots(page, c.group).get(r).and_then(|s| s.to.clone()).map(|to| (to, 0));
+                }
+                // 0.4.0's buttons act on its own choice: they wait until it is the one drawn.
+                if self.walk.is_some() {
+                    out.buttons &= !(A | X | Y);
+                }
+            }
+        }
+    }
+
+    /// On Vehicles: 0.4.0 taken a press at a time to the space chosen (or, with the homes focused,
+    /// round its grid to learn it), noting where each press led.
+    fn walk(&mut self, page: &Page, now: Instant) {
+        let at = page.pick;
+        if let Some(s) = self.walk_step.as_mut()
+            && !s.noted
+        {
+            let age = now.saturating_duration_since(s.from);
+            if age < PRESS + GAP || (at == s.at && age < WALK_SETTLE) {
+                return;
+            }
+            s.noted = true;
+            if let Some(from) = s.at {
+                self.ways.insert((from, s.way), at);
+            }
+        }
+        if let Some((goal, made)) = &self.walk
+            && (at_goal(page, goal) || *made >= MOST_WALK)
+        {
+            self.walk = None;
+        }
+        let way = match at {
+            // Off the grid (a press led out of it): straight back.
+            None => match self.walk_step {
+                Some(WalkStep { at: Some(_), way, .. }) => Some(opposite(way)),
+                _ => None,
+            },
+            Some(at) => {
+                if let Some((goal, _)) = &self.walk {
+                    let goal = goal.clone();
+                    let way = self.route(at, |p| goal_pick(&goal) == Some(p)).or_else(|| self.unknown(at));
+                    if way.is_none() {
+                        self.walk = None;
+                    }
+                    way
+                } else if self.cols.as_ref().is_some_and(|c| c.left) && self.learnt < MOST_LEARN {
+                    self.unknown(at)
+                } else {
+                    None
+                }
+            }
+        };
+        let Some(way) = way else { return };
+        if self.walk_step.is_some_and(|s| s.at.is_none() && at.is_none()) {
+            // Back from off the grid made once already.
+            return;
+        }
+        match &mut self.walk {
+            Some((_, made)) => *made += 1,
+            None => self.learnt += 1,
+        }
+        self.walk_step = Some(WalkStep { way, from: now, at, noted: false });
+    }
+
+    /// The first press of the shortest way known from `from` to a choice `is`.
+    fn route(&self, from: Pick, is: impl Fn(Pick) -> bool) -> Option<u16> {
+        if is(from) {
+            return None;
+        }
+        let mut first: HashMap<Pick, u16> = HashMap::new();
+        let mut queue = VecDeque::from([from]);
+        first.insert(from, 0);
+        while let Some(p) = queue.pop_front() {
+            for way in WAYS {
+                let Some(Some(next)) = self.ways.get(&(p, way)) else { continue };
+                if first.contains_key(next) {
+                    continue;
+                }
+                let w = if p == from { way } else { first[&p] };
+                if is(*next) {
+                    return Some(w);
+                }
+                first.insert(*next, w);
+                queue.push_back(*next);
+            }
+        }
+        None
+    }
+
+    /// The first press towards the nearest press not made yet (from `from` itself, or from a
+    /// choice reached by the ways known).
+    fn unknown(&self, from: Pick) -> Option<u16> {
+        let open = |p: Pick| WAYS.into_iter().find(|w| !self.ways.contains_key(&(p, *w)));
+        if let Some(w) = open(from) {
+            return Some(w);
+        }
+        self.route(from, |p| open(p).is_some())
     }
 
     /// The chosen button and how many there are, where the page shows its choices as buttons.
@@ -368,9 +537,9 @@ fn nearest(layout: &[(usize, f32)], line: usize, x: f32) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-/// The press that takes 0.4.0 from tab `from` towards `to`: LB/RB within Properties, LT/RT between
-/// its icons (where you are, Properties, Vehicles, Settings). From a page of one home or listing
-/// (not the `list` itself) within Properties, B back to the list first: its LB and RB do nothing.
+/// The press that takes 0.4.0 from tab `from` towards `to`: from a page of one home, car or listing
+/// (not the `list` itself), B back to its list first (its LB, RB and triggers do nothing there);
+/// LB/RB within Properties, LT/RT between its icons (where you are, Properties, Vehicles, Settings).
 fn toward(from: Option<usize>, to: usize, list: bool) -> (u16, bool, bool) {
     // The icon each of rc25's tabs is under.
     let icon = |t: usize| match t {
@@ -379,7 +548,7 @@ fn toward(from: Option<usize>, to: usize, list: bool) -> (u16, bool, bool) {
         _ => 3,
     };
     match from {
-        Some(f) if icon(f) == icon(to) && !list => (B, false, false),
+        Some(_) if !list => (B, false, false),
         Some(f) if icon(f) == icon(to) => {
             if properties_tab(to) > properties_tab(f) { (RB, false, false) } else { (LB, false, false) }
         }
@@ -394,6 +563,7 @@ fn toward(from: Option<usize>, to: usize, list: bool) -> (u16, bool, bool) {
 mod tests {
     use super::super::Card;
     use super::*;
+    use std::collections::HashMap;
 
     fn properties(tab: usize) -> Page {
         Page {
@@ -555,6 +725,8 @@ mod tests {
         let t = Instant::now();
         let card = super::super::Card { name: "Hamlet Cottage".into(), ..Default::default() };
         let home = Page { title: "Hamlet Cottage".into(), card: Some(card), body: Body::List { notes: vec![], rows: vec![], chosen: None }, ..Page::default() };
+        // Come from the list (Owned).
+        pad.state(press(0), Some(&properties(0)), t);
         let out = pad.state(press(RB), Some(&home), t);
         assert_eq!(out.buttons & (B | LB | RB), B);
         // Back on the list (Owned), RB on to Garages, without waiting out the settle time.
@@ -562,47 +734,136 @@ mod tests {
         assert_eq!(out.buttons & (B | LB | RB), RB);
     }
 
-    #[test]
-    fn down_from_a_section_s_last_row_goes_on_to_the_next_section() {
-        let mut pad = Pad::default();
-        let t = Instant::now();
+    fn settings(tab: usize, c: usize) -> Page {
         let row = super::super::Row::default();
-        let settings = |c| Page {
+        Page {
             title: "Settings".into(),
-            tabs: vec!["General".into(), "Parking".into()],
-            tab: Some(0),
+            tabs: vec!["General".into(), "Parking".into(), "Economy".into()],
+            tab: Some(tab),
+            actions: vec![super::super::Action { label: "Back".into(), key: "B".into() }],
             body: Body::List { notes: vec![], rows: vec![row.clone(), row.clone()], chosen: Some(c) },
             ..Page::default()
-        };
-        assert_eq!(pad.state(press(DOWN), Some(&settings(0)), t).buttons & (DOWN | RB), DOWN);
-        pad.state(press(0), Some(&settings(1)), t + Duration::from_millis(50));
-        let out = pad.state(press(DOWN), Some(&settings(1)), t + Duration::from_millis(100));
-        assert_eq!(out.buttons & (DOWN | RB), RB);
-        // Held, the down stays ours.
-        let out = pad.state(press(DOWN), Some(&settings(1)), t + Duration::from_millis(200));
-        assert_eq!(out.buttons & DOWN, 0);
+        }
     }
 
     #[test]
-    fn vehicles_go_in_the_order_drawn_whatever_0_4_0_s_order() {
-        use super::super::{Group, Pick};
+    fn settings_go_down_the_sections_then_into_one_and_back_out() {
         let mut pad = Pad::default();
         let t = Instant::now();
         let ms = |m| t + Duration::from_millis(m);
-        let groups = vec![
-            Group { name: "Elsewhere".into(), count: "2".into(), cars: vec![("Car A".into(), "Impounded".into()), ("Car B".into(), "Impounded".into())] },
-            Group { name: "Nowhere".into(), count: "1".into(), cars: vec![("Car C".into(), "Impounded".into())] },
-        ];
-        let on = |car: &str, i| Page { title: "Vehicles".into(), chosen: car.into(), pick: Some(Pick::Car(i)), body: Body::Vehicles(groups.clone()), ..Page::default() };
-        // Down from Car A: to Car B. 0.4.0 has Car C next, then is at its end: pressed back up.
-        assert_eq!(pad.state(press(DOWN), Some(&on("Car A", 0)), t).buttons & DPAD, DOWN);
-        assert!(pad.passing_button(&on("Car C", 2)));
-        assert_eq!(pad.state(press(0), Some(&on("Car C", 2)), ms(50)).buttons & DPAD, DOWN);
-        // The press changed nothing (its end): the other way.
-        assert_eq!(pad.state(press(0), Some(&on("Car C", 2)), ms(400)).buttons & DPAD, UP);
-        assert_eq!(pad.state(press(0), Some(&on("Car B", 1)), ms(450)).buttons & DPAD, 0);
-        assert!(pad.seek.is_none());
-        assert!(!pad.passing_button(&on("Car B", 1)));
+        // The sections have the focus: down is the next section (0.4.0's RB), not a row.
+        let out = pad.state(press(DOWN), Some(&settings(0, 0)), t);
+        assert_eq!(out.buttons & (DOWN | RB), RB);
+        assert!(pad.cols().is_some_and(|c| c.left));
+        // Up on the first section: nothing.
+        pad.state(press(0), Some(&settings(0, 0)), ms(40));
+        assert_eq!(pad.state(press(UP), Some(&settings(0, 0)), ms(80)).buttons & (UP | LB), 0);
+        // A goes into the section; 0.4.0 has none of it.
+        pad.state(press(0), Some(&settings(1, 0)), ms(120));
+        assert_eq!(pad.state(press(A), Some(&settings(1, 0)), ms(160)).buttons & A, 0);
+        assert!(pad.cols().is_some_and(|c| !c.left));
+        // The rows are 0.4.0's: down and A are its own.
+        pad.state(press(0), Some(&settings(1, 0)), ms(200));
+        assert_eq!(pad.state(press(DOWN), Some(&settings(1, 0)), ms(240)).buttons & (DOWN | RB), DOWN);
+        pad.state(press(0), Some(&settings(1, 1)), ms(280));
+        assert_eq!(pad.state(press(A), Some(&settings(1, 1)), ms(320)).buttons & A, A);
+        // B back out to the sections, kept from 0.4.0 while held; then B is 0.4.0's.
+        pad.state(press(0), Some(&settings(1, 1)), ms(360));
+        assert_eq!(pad.state(press(B), Some(&settings(1, 1)), ms(400)).buttons & B, 0);
+        assert_eq!(pad.state(press(B), Some(&settings(1, 1)), ms(440)).buttons & B, 0);
+        assert!(pad.cols().is_some_and(|c| c.left));
+        pad.state(press(0), Some(&settings(1, 1)), ms(480));
+        assert_eq!(pad.state(press(B), Some(&settings(1, 1)), ms(520)).buttons & B, B);
+    }
+
+    /// 0.4.0's Vehicles, played: its choice moves with each new direction pressed, by `moves`.
+    struct Grid {
+        at: u64,
+        last: u16,
+        moves: HashMap<(u64, u16), u64>,
+        names: HashMap<u64, &'static str>,
+        groups: Vec<super::super::Group>,
+    }
+
+    impl Grid {
+        fn page(&self) -> Page {
+            Page {
+                title: "Vehicles".into(),
+                chosen: self.names[&self.at].into(),
+                help: "Impounded".into(),
+                pick: Some(Pick::Car(self.at)),
+                actions: vec![super::super::Action { label: "Back".into(), key: "B".into() }],
+                body: Body::Vehicles(self.groups.clone()),
+                ..Page::default()
+            }
+        }
+
+        /// The pad over `ms` milliseconds a frame each 10, `input` held the first `held` of them.
+        fn play(&mut self, pad: &mut Pad, t: &mut Instant, ms: u64, input: u16, held: u64) -> u16 {
+            let mut seen = 0;
+            for f in 0..ms / 10 {
+                let b = if f * 10 < held { input } else { 0 };
+                let out = pad.state(press(b), Some(&self.page()), *t);
+                let new = out.buttons & !self.last & DPAD;
+                self.last = out.buttons;
+                seen |= out.buttons;
+                if new != 0 && let Some(to) = self.moves.get(&(self.at, new)) {
+                    self.at = *to;
+                }
+                *t += Duration::from_millis(10);
+            }
+            seen
+        }
+    }
+
+    #[test]
+    fn vehicles_go_home_by_home_then_into_one_and_find_its_cars_in_0_4_0_s_grid() {
+        use super::super::Group;
+        // Indices of these tests' own (the model's tests note others).
+        let (a, b, c) = (100, 101, 102);
+        let mut moves = HashMap::new();
+        // 0.4.0 goes A, C, B down and back up; left and right go nowhere.
+        moves.insert((a, DOWN), c);
+        moves.insert((c, DOWN), b);
+        moves.insert((b, UP), c);
+        moves.insert((c, UP), a);
+        let mut grid = Grid {
+            at: a,
+            last: 0,
+            moves,
+            names: HashMap::from([(a, "Pad Car A"), (b, "Pad Car B"), (c, "Pad Car C")]),
+            groups: vec![
+                Group { name: "Pad Elsewhere".into(), count: "2".into(), cars: vec![("Pad Car A".into(), "Impounded".into()), ("Pad Car B".into(), "Impounded".into())] },
+                Group { name: "Pad Nowhere".into(), count: "1".into(), cars: vec![("Pad Car C".into(), "Impounded".into())] },
+            ],
+        };
+        let mut pad = Pad::default();
+        let mut t = Instant::now();
+        // On the homes: 0.4.0's own buttons wait, and its grid is learnt meanwhile.
+        let seen = grid.play(&mut pad, &mut t, 100, A | X, 0);
+        assert_eq!(seen & (A | X), 0);
+        grid.play(&mut pad, &mut t, 3000, 0, 0);
+        assert!(pad.learnt > 0 && pad.learnt <= MOST_LEARN);
+        assert_eq!(pad.ways.len(), 12, "every way from every car learnt");
+        // Down to the second home, A into it: 0.4.0 taken to its car.
+        grid.play(&mut pad, &mut t, 60, DOWN, 30);
+        assert_eq!(pad.cols().map(|c| (c.left, c.group)), Some((true, 1)));
+        grid.play(&mut pad, &mut t, 600, A, 30);
+        assert_eq!(pad.cols().map(|c| (c.left, c.group, c.row)), Some((false, 1, 0)));
+        assert_eq!(grid.at, c);
+        assert!(pad.walk.is_none());
+        // B back to the homes, kept from 0.4.0.
+        let seen = grid.play(&mut pad, &mut t, 60, B, 30);
+        assert_eq!(seen & B, 0);
+        assert!(pad.cols().is_some_and(|c| c.left));
+        // Up to the first home and into it: its first car, A, two of 0.4.0's ups away.
+        grid.play(&mut pad, &mut t, 60, UP, 30);
+        grid.play(&mut pad, &mut t, 600, A, 30);
+        assert_eq!(grid.at, a);
+        // Down to its second car, B: 0.4.0 goes by C.
+        grid.play(&mut pad, &mut t, 600, DOWN, 30);
+        assert_eq!(pad.cols().map(|c| c.row), Some(1));
+        assert_eq!(grid.at, b);
     }
 
     #[test]

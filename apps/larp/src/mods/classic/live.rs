@@ -1,12 +1,12 @@
 //! The classic page in the game: what the painter hook (`hs040`) and the pad (`mods::xinput`) share.
 //! The page 0.4.0 last drew, its picture with rc25's look, and 0.4.0's window, found as the
 //! painter's thread's visible window the size of its canvas; while that window is up, the pad is
-//! rc25's (`pad`). A change of ours alone (the order button's focus) is drawn and shown in the window
+//! rc25's (`pad`). A change of ours alone (the order button's focus, a column's) is drawn and shown in the window
 //! at once, as 0.4.0 has nothing new to draw.
 
 use super::pad::{Pad, State};
 use super::paint::{draw, Pictures};
-use super::Page;
+use super::{Cols, Page};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -21,6 +21,8 @@ struct Shown {
     page: Option<Page>,
     drawn: Option<Page>,
     order: bool,
+    /// The pad's two columns' focus, as drawn.
+    cols: Option<Cols>,
     /// The tab lit in the header ahead of 0.4.0's page (L1 or R1 on the way), as drawn.
     heading: Option<usize>,
     picture: Vec<u32>,
@@ -130,16 +132,18 @@ pub unsafe fn over_canvas(page: Option<Page>, pixels: *mut u32, len: usize, widt
         };
         let heading = s.pad.heading().filter(|to| super::top_tab(&shown) != Some(*to));
         let order = s.pad.order_focused();
-        let stale = s.drawn.as_ref() != Some(&shown) || s.order != order || s.heading != heading;
+        let cols = s.pad.cols();
+        let stale = s.drawn.as_ref() != Some(&shown) || s.order != order || s.heading != heading || s.cols != cols;
         let fits = s.size == (width, height) && s.picture.len() == len;
         if !fits || stale {
             s.picture.resize(len, 0);
-            if !draw(&shown, &mut s.picture, width, height, &mut s.pictures, order, heading) {
+            if !draw(&shown, &mut s.picture, width, height, &mut s.pictures, order, heading, cols.as_ref()) {
                 return;
             }
             s.size = (width, height);
             s.drawn = Some(shown);
             s.order = order;
+            s.cols = cols;
             s.heading = heading;
         }
         // SAFETY: the caller's canvas, `len` pixels.
@@ -194,11 +198,11 @@ pub unsafe fn pad(out: *mut u8) -> bool {
     };
     let (state, refocused) = shown(|s| {
         let page = window.and(s.page.clone());
-        let before = (s.pad.order_focused(), s.pad.heading());
+        let before = (s.pad.order_focused(), s.pad.heading(), s.pad.cols());
         s.pad.layout = super::paint::buttons();
         let state = s.pad.state(real, page.as_ref(), Instant::now());
         // Our own change (the order button's focus, a tab chosen with L1 or R1) is shown at once.
-        (state, before != (s.pad.order_focused(), s.pad.heading()))
+        (state, before != (s.pad.order_focused(), s.pad.heading(), s.pad.cols()))
     });
     if window.is_none() {
         // The menu closed: both sticks only from the pause menu's row, so the game keeps L3+R3 (Focus).
@@ -240,12 +244,14 @@ fn redraw(window: HWND) {
             return;
         }
         let order = s.pad.order_focused();
+        let cols = s.pad.cols();
         let heading = s.pad.heading().filter(|to| super::top_tab(&page) != Some(*to));
         s.picture.resize(w * h, 0);
-        if !draw(&page, &mut s.picture, w, h, &mut s.pictures, order, heading) {
+        if !draw(&page, &mut s.picture, w, h, &mut s.pictures, order, heading, cols.as_ref()) {
             return;
         }
         s.order = order;
+        s.cols = cols;
         s.heading = heading;
         // SAFETY: GDI objects made and freed here; a top-down 32-bit DIB of the picture's size.
         unsafe {

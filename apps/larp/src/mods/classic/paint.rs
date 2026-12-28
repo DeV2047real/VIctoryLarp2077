@@ -2,7 +2,7 @@
 //! own drawing, recorded at 2560 x 1440 (`record`), and scaled to the picture asked for. The page is
 //! drawn with GDI+ straight into the picture's pixels (premultiplied BGRA, as 0.4.0's window takes).
 
-use super::{is_grid, top_tab, Body, Page, Row, TABS};
+use super::{is_grid, top_tab, Body, Cols, Page, Row, TABS};
 use std::collections::HashMap;
 use windows_sys::Win32::Graphics::GdiPlus::*;
 
@@ -335,8 +335,9 @@ impl Pictures {
 
 /// `p` drawn with rc25's look into `pixels` (`width` x `height`, premultiplied BGRA, rows of
 /// `width`). `pictures` keeps loaded pictures between calls. `heading`: the tab L1 or R1 is on the
-/// way to, lit in the header before 0.4.0 has its page. False where GDI+ refused the picture.
-pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures: &mut Pictures, order: bool, heading: Option<usize>) -> bool {
+/// way to, lit in the header before 0.4.0 has its page. `cols`: the pad's two columns' focus (the
+/// group shown on Vehicles). False where GDI+ refused the picture.
+pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures: &mut Pictures, order: bool, heading: Option<usize>, cols: Option<&Cols>) -> bool {
     if pixels.len() < width * height || width == 0 || height == 0 {
         return false;
     }
@@ -355,7 +356,7 @@ pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures:
         GdipGraphicsClear(g, 0);
         let mut c = Canvas::new(g, width as f32, height as f32);
         set_buttons(Vec::new());
-        page(&mut c, p, pictures, order, heading);
+        page(&mut c, p, pictures, order, heading, cols);
         drop(c);
         GdipDeleteGraphics(g);
         GdipDisposeImage(bitmap as *mut GpImage);
@@ -363,7 +364,7 @@ pub fn draw(p: &Page, pixels: &mut [u32], width: usize, height: usize, pictures:
     true
 }
 
-fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures, order: bool, heading: Option<usize>) {
+fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures, order: bool, heading: Option<usize>, cols: Option<&Cols>) {
     // A choice of a home's page (Parking) shows its own card in 0.4.0: the home's stays in rc25's.
     let stood;
     let p = match home_card(p) {
@@ -384,32 +385,42 @@ fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures, order: bool, heading:
         backdrop(c, picture.as_deref().map(|s| pictures.blurred(s)).unwrap_or(std::ptr::null_mut()));
     }
     header(c, p, pictures, heading);
+    // The left column's focus, on a page of two (`pad`): the footer's help and hints follow it.
+    let mut left = None;
+    let mut help = None;
     match &p.body {
         Body::List { rows, chosen, .. } if is_grid(p) => grid(c, p, rows, *chosen, pictures, order),
         Body::List { .. } if home => home_page(c, p),
-        Body::List { notes, rows, chosen } => list(c, p, rows, *chosen, notes, pictures),
-        Body::Vehicles(groups) => {
-            // The homes down the left, the chosen one's cars and free space on the right.
-            let spots = super::vehicle_spots(p);
-            let at = super::vehicle_chosen(p, &spots);
-            let group = at.map(|i| spots[i].group);
-            let sections: Vec<(String, String)> = groups.iter().map(|g| (g.name.clone(), g.count.clone())).collect();
-            let here: Vec<(usize, &super::Spot)> = spots.iter().enumerate().filter(|(_, s)| Some(s.group) == group).collect();
-            let rows: Vec<Row> = here
-                .iter()
-                .map(|(i, s)| match &s.car {
-                    Some(name) => Row { label: name.clone(), line: s.line.clone(), ..Row::default() },
-                    // 0.4.0 names the free space it has chosen ("Space 1 is free").
-                    None => Row { label: if at == Some(*i) && !p.chosen.is_empty() { p.chosen.clone() } else { "Empty space".into() }, ..Row::default() },
-                })
-                .collect();
-            let chosen = here.iter().position(|(i, _)| at == Some(*i));
-            settings_like(c, p, &sections, group, &rows, chosen, &[]);
+        Body::List { notes, rows, chosen } => {
+            left = cols.filter(|_| p.tabs.len() > 1).map(|f| f.left);
+            let chosen = if left == Some(true) { None } else { *chosen };
+            if left == Some(true) {
+                help = Some(String::new());
+            }
+            list(c, p, rows, chosen, notes, left);
         }
-        Body::Wheel(choices) => settings_like(c, p, &[], None, choices, None, &[]),
+        Body::Vehicles(groups) => {
+            // The homes down the left, the spaces of the one chosen on the right (each its car or
+            // free), or the cars kept elsewhere.
+            let (group, row) = match cols {
+                Some(f) => {
+                    left = Some(f.left);
+                    (f.group, (!f.left).then_some(f.row))
+                }
+                None => super::chosen_slot(p).map_or((0, None), |(g, r)| (g, Some(r))),
+            };
+            let slots = super::slots(p, group);
+            let sections: Vec<(String, String)> = groups.iter().map(|g| (g.name.clone(), g.count.clone())).collect();
+            let rows: Vec<Row> = slots.iter().map(|s| Row { label: s.label.clone(), line: s.line.clone(), ..Row::default() }).collect();
+            // Each row with its own line, whatever 0.4.0 has chosen on the way.
+            let shown = Page { help: String::new(), ..p.clone() };
+            settings_like(c, &shown, &sections, Some(group), &rows, row, &[], left);
+            help = Some(row.and_then(|r| slots.get(r)).map(|s| s.line.clone()).unwrap_or_default());
+        }
+        Body::Wheel(choices) => settings_like(c, p, &[], None, choices, None, &[], None),
         Body::Unknown => {}
     }
-    footer(c, p);
+    footer(c, p, help.as_deref(), left);
 }
 
 
@@ -501,14 +512,14 @@ fn header(c: &mut Canvas, p: &Page, pictures: &mut Pictures, heading: Option<usi
 }
 
 /// The footer: Back, a note, and the page's actions as rc25's key hints.
-fn footer(c: &mut Canvas, p: &Page) {
+fn footer(c: &mut Canvas, p: &Page, help: Option<&str>, left: Option<bool>) {
     c.fill(128.0, 1278.7, 274.7, 93.3, 13.3, CARD);
     c.stroke(129.3, 1280.0, 272.0, 90.7, 12.0, 2.7, HAIR);
     c.lines(&[(176.0, 1312.0), (162.7, 1325.3), (176.0, 1338.7)], 4.7, CREAM);
     c.text("Back", 196.0, 1278.7, 113.3, 93.3, SEMI, 36.0, CREAM, Align::Left);
     c.stroke(314.3, 1299.7, 54.0, 51.3, 7.0, 2.0, MUTED);
     c.text("B", 313.3, 1298.7, 56.0, 53.3, SEMI, 28.0, CREAM, Align::Centre);
-    let hints = hints(p).join("      ");
+    let hints = hints(p, left).join("      ");
     if is_grid(p) {
         let count = match &p.body {
             Body::List { rows, .. } => rows.len(),
@@ -521,7 +532,7 @@ fn footer(c: &mut Canvas, p: &Page) {
     } else {
         // The hints as wide as they are, the help in the rest.
         let wide = (c.measure(&hints, UI, 30.7) + 24.0).clamp(498.7, 1300.0);
-        c.text(&p.help, 450.7, 1286.7, 2432.0 - wide - 40.0 - 450.7, 77.3, UI, 32.0, CREAM, Align::Left);
+        c.text(help.unwrap_or(&p.help), 450.7, 1286.7, 2432.0 - wide - 40.0 - 450.7, 77.3, UI, 32.0, CREAM, Align::Left);
         c.text(&hints, 2432.0 - wide, 1286.7, wide, 77.3, UI, 30.7, CREAM, Align::Right);
     }
 }
@@ -529,17 +540,21 @@ fn footer(c: &mut Canvas, p: &Page) {
 /// The page's actions as the footer's hints, for the pad whichever device 0.4.0 wrote them for.
 /// Its section switch (LB / RB on the pad, Tab on the keyboard) is the pad's LT / RT here
 /// (`pad`), shown on a page of rows with sections (Settings' own does not offer it) and nowhere
-/// else: elsewhere the triggers do nothing.
-fn hints(p: &Page) -> Vec<String> {
+/// else: elsewhere the triggers do nothing. On a page of two columns (`left` the left one's focus)
+/// the sections are gone down with the D-pad: the left one shows A, the right one the actions.
+fn hints(p: &Page, left: Option<bool>) -> Vec<String> {
+    if left == Some(true) {
+        return vec!["A   Select".to_string()];
+    }
     let mut out: Vec<String> = Vec::new();
-    let sections = p.tabs.len() > 1 && !is_grid(p) && matches!(p.body, Body::List { .. });
+    let sections = left.is_none() && p.tabs.len() > 1 && !is_grid(p) && matches!(p.body, Body::List { .. });
     for a in &p.actions {
         if a.label.is_empty() || matches!(a.label.as_str(), "Close" | "Back") {
             continue;
         }
         let hint = if is_section(&a.key) {
             // On the cards the header's L1 and R1 change tabs; the triggers have nothing there.
-            if is_grid(p) {
+            if is_grid(p) || left.is_some() {
                 continue;
             }
             "LT / RT   Section".to_string()
@@ -614,7 +629,7 @@ fn button(c: &mut Canvas, label: &str, x: f32, y: f32, w: f32, h: f32, size: f32
 /// rc25's listing page: three cards a page, the chosen one outlined.
 fn grid(c: &mut Canvas, p: &Page, rows: &[Row], chosen: Option<usize>, pictures: &mut Pictures, order: bool) {
     let tab = p.tab.and_then(|t| p.tabs.get(t)).cloned().unwrap_or_else(|| p.title.clone());
-    heading(c, if p.title == "Nearby" { "Nearby" } else if tab == "For sale" { "For sale" } else if tab == "Owned" { "My homes" } else { &tab });
+    heading(c, if p.title == "Nearby" { "Nearby" } else if tab == "For sale" { "For sale" } else if tab == "Owned" { "My Homes" } else { &tab });
     if let Some(sort) = p.actions.iter().find(|a| a.label.starts_with("Sort")) {
         button(c, &sort.label, 2018.7, 298.7, 413.3, 72.0, 29.3, order);
     }
@@ -736,13 +751,16 @@ fn car(c: &mut Canvas, x: f32, y: f32, colour: u32) {
 }
 
 /// Pages of rows: Settings, a home's own lists, pets. The tabs as rc25's settings sections.
-fn list(c: &mut Canvas, p: &Page, rows: &[Row], chosen: Option<usize>, notes: &[String], _pictures: &mut Pictures) {
+fn list(c: &mut Canvas, p: &Page, rows: &[Row], chosen: Option<usize>, notes: &[String], left: Option<bool>) {
     let sections: Vec<(String, String)> = p.tabs.iter().map(|t| (t.clone(), String::new())).collect();
-    settings_like(c, p, &sections, p.tab, rows, chosen, notes);
+    settings_like(c, p, &sections, p.tab, rows, chosen, notes, left);
 }
 
-/// rc25's settings page: the title, sections down the left, the rows on the right.
-fn settings_like(c: &mut Canvas, p: &Page, sections: &[(String, String)], section: Option<usize>, rows: &[Row], chosen: Option<usize>, notes: &[String]) {
+/// rc25's settings page: the title, sections down the left, the rows on the right. `left`: on a
+/// page of two columns, whether the sections have the focus (else the chosen one is lit, not
+/// outlined).
+#[allow(clippy::too_many_arguments)]
+fn settings_like(c: &mut Canvas, p: &Page, sections: &[(String, String)], section: Option<usize>, rows: &[Row], chosen: Option<usize>, notes: &[String], left: Option<bool>) {
     c.text(&p.title.to_uppercase(), 126.7, 246.7, 640.0, 137.3, IMPACT, 94.7, CREAM, Align::Left);
     let right_heading = section.and_then(|s| sections.get(s)).map(|s| s.0.clone()).or_else(|| p.card.as_ref().map(|k| k.name.clone()).filter(|n| *n != p.title)).unwrap_or_default();
     c.text(&right_heading.to_uppercase(), 796.0, 253.3, 1100.0, 126.7, IMPACT, 62.7, CREAM, Align::Left);
@@ -752,7 +770,12 @@ fn settings_like(c: &mut Canvas, p: &Page, sections: &[(String, String)], sectio
     for (slot, (i, (name, count))) in sections.iter().enumerate().skip(first).take(7).enumerate() {
         let y = 416.0 + 112.0 * slot as f32;
         let on = section == Some(i);
-        if on {
+        if on && left == Some(false) {
+            c.fill(128.0, y, 584.0, 96.0, 13.3, SECTION_ON);
+            c.fill(129.3, y + 14.7, 8.0, 66.6, 4.0, ACCENT);
+            c.text(name, 169.3, y, 434.7, 96.0, SEMI, 36.0, CREAM, Align::Left);
+            c.text(count, 440.0, y, 240.0, 96.0, SEMI, 30.7, MUTED, Align::Right);
+        } else if on {
             c.fill(128.0, y, 584.0, 96.0, 13.3, SECTION_ON);
             c.stroke(130.0, y + 2.0, 580.0, 92.0, 12.0, 4.0, CREAM);
             c.fill(129.3, y + 14.7, 8.0, 66.6, 4.0, ACCENT);
@@ -845,18 +868,21 @@ mod tests {
         let page = |actions| Page { title: "Settings".into(), tabs: vec!["Defaults".into(), "Pets".into()], actions, body: rows.clone(), ..Page::default() };
         // 0.4.0 writing for the keyboard: arrows, Tab and Enter become the pad's.
         let keys = page(vec![act("↑ ↓ ← →", "Browse"), act("Tab", "Switch tabs"), act("Enter", "Select"), act("Esc", "Back")]);
-        assert_eq!(hints(&keys), ["D-pad   Browse", "LT / RT   Section", "A   Select"]);
+        assert_eq!(hints(&keys, None), ["D-pad   Browse", "LT / RT   Section", "A   Select"]);
         // Written for the pad: the same.
         let pad = page(vec![act("D-pad", "Navigate and adjust"), act("A", "Select"), act("LB / RB", "Section")]);
-        assert_eq!(hints(&pad), ["D-pad   Navigate and adjust", "A   Select", "LT / RT   Section"]);
+        assert_eq!(hints(&pad, None), ["D-pad   Navigate and adjust", "A   Select", "LT / RT   Section"]);
         // Sections without 0.4.0 offering the switch (Settings): the triggers' hint all the same.
         let none = page(vec![act("A", "Select"), act("← →", "Adjust")]);
-        assert_eq!(hints(&none), ["A   Select", "D-pad   Adjust", "LT / RT   Section"]);
+        assert_eq!(hints(&none, None), ["A   Select", "D-pad   Adjust", "LT / RT   Section"]);
         // No sections: none.
         let flat = Page { tabs: vec![], ..none };
-        assert_eq!(hints(&flat), ["A   Select", "D-pad   Adjust"]);
+        assert_eq!(hints(&flat, None), ["A   Select", "D-pad   Adjust"]);
         // A keyboard letter with nothing on the pad is left out.
-        assert_eq!(hints(&page(vec![act("H", "Homestead key")])), ["LT / RT   Section"]);
+        assert_eq!(hints(&page(vec![act("H", "Homestead key")]), None), ["LT / RT   Section"]);
+        // Two columns: the sections' focus shows A; the rows' the actions, the sections being the D-pad's.
+        assert_eq!(hints(&pad, Some(true)), ["A   Select"]);
+        assert_eq!(hints(&pad, Some(false)), ["D-pad   Navigate and adjust", "A   Select"]);
     }
 
     #[test]
@@ -908,7 +934,15 @@ mod tests {
             if p.title.is_empty() {
                 continue;
             }
-            assert!(draw(&p, &mut pixels, w, h, &mut pictures, false, None));
+            super::super::note(&p);
+            // As the pad has it when the page comes up: its left column focused, on 0.4.0's home.
+            let cols = super::super::pad::two_columns(&p).then(|| Cols {
+                page: p.title.clone(),
+                left: std::env::var_os("HS040_RIGHT").is_none(),
+                group: super::super::chosen_slot(&p).map_or(0, |s| s.0),
+                row: super::super::chosen_slot(&p).map_or(0, |s| s.1),
+            });
+            assert!(draw(&p, &mut pixels, w, h, &mut pictures, false, None, cols.as_ref()));
             let out = dir.join(format!("classic-{}.png", bin.file_stem().unwrap().to_string_lossy().trim_start_matches("state-")));
             save(&mut pixels, w, h, &out);
         }
