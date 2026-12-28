@@ -1,5 +1,5 @@
-//! The cars' photos 0.4.0 reads from the game's vehicle textures (`game\data\ttdb\vehicles`,
-//! decoded by its "Homestead photos" thread into 512 x 256 pictures, 32-bit ARGB), kept as it
+//! The cars' photos 0.4.0 reads from the game's interface textures (`game\data\ttdb\ui`,
+//! decoded by its "Homestead photos" thread into 512 x 256 pictures, 32-bit RGB), kept as it
 //! hands them out (`hs040`'s hook of its photo request), each under the names 0.4.0's car records
 //! give for it, for the Vehicles grid's cards.
 
@@ -37,9 +37,11 @@ pub fn has(key: u64) -> bool {
     kept(|k| k.by_key.contains_key(&key))
 }
 
-/// The photo for `key` (`WIDTH` x `HEIGHT` pixels), kept.
-pub fn put(key: u64, pixels: Vec<u32>) {
+/// The photo for `key` (`WIDTH` x `HEIGHT` pixels), kept. 0.4.0's pixels are 32-bit RGB, their
+/// top byte unused: they are kept opaque, to be drawn as ARGB.
+pub fn put(key: u64, mut pixels: Vec<u32>) {
     if pixels.len() == WIDTH * HEIGHT {
+        pixels.iter_mut().for_each(|p| *p |= 0xFF00_0000);
         kept(|k| k.by_key.insert(key, Arc::new(pixels)));
         GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
@@ -67,7 +69,7 @@ mod tests {
         super::put(0xABCD_0001, vec![7; super::WIDTH * super::HEIGHT]);
         assert!(super::get("Photo Test Car").is_none());
         super::name(0xABCD_0001, " Photo Test Car ");
-        assert_eq!(super::get("Photo Test Car").map(|p| p[0]), Some(7));
+        assert_eq!(super::get("Photo Test Car").map(|p| p[0]), Some(0xFF00_0007));
         // A picture of another size is not one.
         super::put(0xABCD_0002, vec![1; 10]);
         assert!(!super::has(0xABCD_0002));

@@ -138,7 +138,7 @@ fn plausible(v: usize) -> bool {
 }
 
 #[cfg(windows)]
-pub use hooks::{install, rc25_look};
+pub use hooks::{install, quick_hold, rc25_look};
 
 #[cfg(windows)]
 mod hooks {
@@ -216,6 +216,11 @@ mod hooks {
             // does only where it takes the game as not paused (`invoke`).
             let at = base + INVOKE;
             BASE.store(base, Ordering::Relaxed);
+            let found = HOLD_WAITS.iter().all(|(at, own)| read(base + at, 2).as_deref() == Some(&own[..]));
+            HOLD_FOUND.store(found, Ordering::Relaxed);
+            if !found {
+                tracing::warn!("homestead 0.4.0: its sticks shortcut is not as expected; the pause menu's row opens it after its 650 ms hold");
+            }
             if read(at, INVOKE_PROLOGUE.len()).as_deref() == Some(&INVOKE_PROLOGUE[..]) {
                 // SAFETY: the 0.4.0 native invoker's first instructions, six bytes of pushes, which no branch targets.
                 match unsafe { larp_loader::detour(at, &INVOKE_PROLOGUE, &[], invoke as *const () as usize, &INVOKE_ORIGINAL) } {
@@ -244,18 +249,21 @@ mod hooks {
     }
 
     /// 0.4.0's photo request (`FUN_180305c70`: out, keys, their count, and two more): the photos
-    /// of `keys` it has, as a `Vec` (capacity, pointer, length) of `Arc<[u8]>` (pointer, length),
-    /// each 512 x 256 ARGB, in the keys' order where it has them all; the rest it reads meanwhile.
+    /// of `keys` it has, as a `Vec` (capacity, pointer, length) of `Arc<[u32]>` (pointer, pixel
+    /// count), each 512 x 256 pixels it draws as GDI+'s 32-bit RGB (`FUN_18006d260`), in the keys'
+    /// order where it has them all; the rest it reads meanwhile.
     const PHOTOS: usize = 0x30_5C70;
     static PHOTOS_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
     type Photos = unsafe extern "system" fn(usize, usize, usize, usize, usize) -> usize;
     /// The cars' records its Vehicles page (`FUN_18021fc60`) asks for their photos from: 0x70
-    /// bytes each, the photo's key at +0x60 and the car's name a `String` among the rest, in its
-    /// frame on the stack above ours. 0.4.0 does not say where (its frame differs by caller), so
-    /// they are found by their keys.
+    /// bytes each, the photo's key at +0x60 and the car's name a `String` among the rest. Its
+    /// `out` is `RBP + 0x590` of that frame and the records' pointer is at `RBP + 0x238`
+    /// (0x180220aae), so 0x358 below `out`; their keys are checked before they are believed.
     const RECORD: usize = 0x70;
     const KEY_IN_RECORD: usize = 0x60;
-    /// How far up the stack the records' pointer is looked for.
+    const RECORDS_BELOW_OUT: usize = 0x358;
+    /// How far up the stack the records' pointer is looked for, a page at a time, where they are
+    /// not where the Vehicles page keeps them.
     const STACK_LOOKED: usize = 0x4000;
     /// Calls told in the log (the first few, to check what 0.4.0 hands out).
     static CALLS_SAID: AtomicUsize = AtomicUsize::new(0);
@@ -288,7 +296,8 @@ mod hooks {
             let first = (plausible(ptr) && len > 0).then(|| (word(ptr), word(ptr + 8)));
             tracing::info!(count, len, keys = ?keys.iter().take(4).map(|k| format!("{k:#x}")).collect::<Vec<_>>(), first = ?first, "homestead 0.4.0: its photos asked for");
         }
-        // Each photo in the keys' order, as an `Arc` of its pixels (two counts, then the picture).
+        // Each photo in the keys' order, as an `Arc` of its pixels (two counts, then the picture)
+        // and its pixel count.
         let mut kept = 0;
         if len == count && plausible(ptr) {
             for (i, key) in keys.iter().enumerate() {
@@ -296,7 +305,8 @@ mod hooks {
                     continue;
                 }
                 let Some(arc) = word(ptr + i * 16).filter(|a| plausible(*a)) else { continue };
-                if !word(arc).is_some_and(|strong| (1..1 << 20).contains(&strong)) {
+                let pixels = word(ptr + i * 16 + 8);
+                if !word(arc).is_some_and(|strong| (1..1 << 20).contains(&strong)) || pixels != Some(photos::WIDTH * photos::HEIGHT) {
                     continue;
                 }
                 if let Some(px) = read(arc + 16, photos::WIDTH * photos::HEIGHT * 4) {
@@ -305,18 +315,23 @@ mod hooks {
                 }
             }
         }
-        // The records: a pointer above us on the stack to `count` of them with these keys.
-        let Some(stack) = read(sp, STACK_LOOKED) else { return };
-        let records = stack.chunks_exact(8).map(|c| usize::from_le_bytes(c.try_into().unwrap_or([0; 8]))).find(|&at| {
-            plausible(at) && (0..count.min(3)).all(|i| word(at + i * RECORD + KEY_IN_RECORD) == Some(keys[i] as usize))
+        // The records: where the Vehicles page keeps them, else a pointer above us on the stack.
+        let theirs = |at: usize| plausible(at) && (0..count.min(3)).all(|i| word(at + i * RECORD + KEY_IN_RECORD) == Some(keys[i] as usize));
+        let records = word(out.wrapping_sub(RECORDS_BELOW_OUT)).filter(|&at| theirs(at)).or_else(|| {
+            (0..STACK_LOOKED / 0x1000).map_while(|page| read(sp + page * 0x1000, 0x1000)).flatten().collect::<Vec<u8>>().chunks_exact(8).map(|c| usize::from_le_bytes(c.try_into().unwrap_or([0; 8]))).find(|&at| theirs(at))
         });
         let Some(records) = records else {
             if said {
-                tracing::info!(kept, "homestead 0.4.0: its photos' cars not found on the stack");
+                tracing::info!(kept, "homestead 0.4.0: its photos' cars not found");
             }
             return;
         };
-        let Some(all) = read(records, count * RECORD) else { return };
+        let Some(all) = read(records, count * RECORD) else {
+            if said {
+                tracing::info!(kept, "homestead 0.4.0: its photos' cars not read");
+            }
+            return;
+        };
         let mut names = Vec::new();
         for (i, rec) in all.chunks_exact(RECORD).enumerate() {
             let w = |o: usize| usize::from_le_bytes(rec[o..o + 8].try_into().unwrap_or([0; 8]));
@@ -337,6 +352,42 @@ mod hooks {
         }
         if said {
             tracing::info!(kept, names = ?names, "homestead 0.4.0: its photos' cars named");
+        }
+    }
+
+    /// Where 0.4.0's sticks shortcut (`FUN_180344e70`) waits for both to be held 650 ms (the hold's
+    /// start at +0xA30 of its state, its elapsed time compared with 650,000,000 ns): the `JC` that
+    /// skips the opening while the hold is shorter, at its two checks, with its own bytes.
+    const HOLD_WAITS: [(usize, [u8; 2]); 2] = [(0x34_6403, [0x72, 0x0B]), (0x34_5CE5, [0x72, 0x07])];
+    /// Whether the hold's wait is skipped now (`quick_hold`).
+    static QUICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Whether 0.4.0's sticks shortcut was found as expected (its bytes checked at install).
+    static HOLD_FOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// The pause menu's row is opening 0.4.0's menu (`on`), or not: while it is, 0.4.0 opens it on
+    /// the first tick both sticks are held instead of after 650 ms. A hold of the player's own
+    /// (Focus, off the pause menu) keeps its wait.
+    pub fn quick_hold(on: bool) {
+        use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+        use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let base = BASE.load(Ordering::Relaxed);
+        if base == 0 || !HOLD_FOUND.load(Ordering::Relaxed) || QUICK.swap(on, Ordering::AcqRel) == on {
+            return;
+        }
+        for (at, own) in HOLD_WAITS {
+            let at = base + at;
+            let bytes = if on { [0x90, 0x90] } else { own };
+            let mut old = 0;
+            // SAFETY: two bytes of 0.4.0's code, checked at install; each write is one aligned-enough
+            // store within a cache line, so its tick sees either the old branch or the new one.
+            unsafe {
+                if VirtualProtect(at as *const _, 2, PAGE_EXECUTE_READWRITE, &mut old) != 0 {
+                    (at as *mut [u8; 2]).write_volatile(bytes);
+                    VirtualProtect(at as *const _, 2, old, &mut old);
+                    FlushInstructionCache(GetCurrentProcess(), at as *const _, 2);
+                }
+            }
         }
     }
 

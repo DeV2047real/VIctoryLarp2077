@@ -46,7 +46,18 @@ struct Canvas {
     g: *mut GpGraphics,
     fonts: HashMap<(&'static str, u32), *mut GpFont>,
     families: HashMap<&'static str, *mut GpFontFamily>,
+    /// Pixels per rc25 unit, across and down (`new`'s world transform); 0 where pictures are drawn
+    /// as they are (not through `SIZED`).
+    scale: (f32, f32),
 }
+
+/// Pictures as drawn before, each at the size in pixels it took (its source, its box's width and
+/// height in pixels, and its crop), oldest first: scaling a large picture with GDI+'s bicubic
+/// filter takes tens of milliseconds, a copy of one already scaled very little.
+static SIZED: std::sync::Mutex<Vec<(SizedKey, usize)>> = std::sync::Mutex::new(Vec::new());
+type SizedKey = (usize, u32, u32, [u32; 4]);
+/// How many pixels `SIZED` keeps at most (about 200 MB): the oldest go first.
+const SIZED_PIXELS: usize = 50_000_000;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
@@ -68,7 +79,7 @@ impl Canvas {
             GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
             GdipScaleWorldTransform(g, width / W, height / H, MatrixOrderPrepend);
         }
-        Self { g, fonts: HashMap::new(), families: HashMap::new() }
+        Self { g, fonts: HashMap::new(), families: HashMap::new(), scale: (width / W, height / H) }
     }
 
     fn font(&mut self, family: &'static str, size: f32) -> *mut GpFont {
@@ -221,18 +232,70 @@ impl Canvas {
         // Cover: the largest part of the picture with the box's proportions, from its centre.
         let (sw, sh) = if iw / ih > w / h { (ih * w / h, ih) } else { (iw, iw * h / w) };
         let (sx, sy) = ((iw - sw) / 2.0, (ih - sh) / 2.0);
+        // The picture scaled to the box's pixels once, then copied (`SIZED`).
+        let sized = self.sized(image, w, h, [sx, sy, sw, sh]);
         // SAFETY: GDI+ objects made and freed here; the caller's image.
         unsafe {
             let path = if r > 0.0 { Self::rounded(x, y, w, h, r) } else { std::ptr::null_mut() };
             if !path.is_null() {
                 GdipSetClipPath(self.g, path, CombineModeReplace);
             }
-            GdipDrawImageRectRect(self.g, image, x, y, w, h, sx, sy, sw, sh, UnitPixel, std::ptr::null(), 0, std::ptr::null_mut());
+            match sized {
+                Some((s, pw, ph)) => {
+                    GdipSetInterpolationMode(self.g, InterpolationModeNearestNeighbor);
+                    GdipDrawImageRectRect(self.g, s, x, y, w, h, 0.0, 0.0, pw as f32, ph as f32, UnitPixel, std::ptr::null(), 0, std::ptr::null_mut());
+                    GdipSetInterpolationMode(self.g, InterpolationModeHighQualityBicubic);
+                }
+                None => {
+                    GdipDrawImageRectRect(self.g, image, x, y, w, h, sx, sy, sw, sh, UnitPixel, std::ptr::null(), 0, std::ptr::null_mut());
+                }
+            }
             if !path.is_null() {
                 GdipResetClip(self.g);
                 GdipDeletePath(path);
             }
         }
+    }
+
+    /// `image`'s part `crop` (x, y, width, height in its pixels) scaled to the box `w` x `h` in
+    /// pixels, as drawn before or made now: the bitmap and its width and height.
+    fn sized(&self, image: *mut GpImage, w: f32, h: f32, crop: [f32; 4]) -> Option<(*mut GpImage, u32, u32)> {
+        let (kx, ky) = self.scale;
+        let (pw, ph) = ((w * kx).round() as u32, (h * ky).round() as u32);
+        if kx <= 0.0 || pw == 0 || ph == 0 || (pw as usize) * (ph as usize) > SIZED_PIXELS / 2 {
+            return None;
+        }
+        let key: SizedKey = (image as usize, pw, ph, crop.map(f32::to_bits));
+        let mut all = SIZED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, b)) = all.iter().find(|(k, _)| *k == key) {
+            return Some((*b as *mut GpImage, pw, ph));
+        }
+        let mut made = std::ptr::null_mut();
+        // SAFETY: GDI+ objects made here; the bitmap is kept in `SIZED` until it is let go below.
+        unsafe {
+            if GdipCreateBitmapFromScan0(pw as i32, ph as i32, 0, PARGB, std::ptr::null(), &mut made) != 0 || made.is_null() {
+                return None;
+            }
+            let mut g = std::ptr::null_mut();
+            GdipGetImageGraphicsContext(made as *mut GpImage, &mut g);
+            if g.is_null() {
+                GdipDisposeImage(made as *mut GpImage);
+                return None;
+            }
+            GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+            GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+            let [sx, sy, sw, sh] = crop;
+            GdipDrawImageRectRect(g, image, 0.0, 0.0, pw as f32, ph as f32, sx, sy, sw, sh, UnitPixel, std::ptr::null(), 0, std::ptr::null_mut());
+            GdipDeleteGraphics(g);
+        }
+        all.push((key, made as usize));
+        // The oldest let go while all of them are more than `SIZED_PIXELS`.
+        while all.iter().map(|((_, w, h, _), _)| *w as usize * *h as usize).sum::<usize>() > SIZED_PIXELS && all.len() > 1 {
+            let (_, old) = all.remove(0);
+            // SAFETY: a bitmap of ours, no longer drawn (this thread draws them, under this lock).
+            unsafe { GdipDisposeImage(old as *mut GpImage) };
+        }
+        Some((made as *mut GpImage, pw, ph))
     }
 
     /// A whole picture fitted in a box, keeping its proportions, centred.
@@ -343,7 +406,7 @@ impl Pictures {
                     GdipGetImageGraphicsContext(small as *mut GpImage, &mut g);
                     if !g.is_null() {
                         GdipSetInterpolationMode(g, InterpolationModeHighQualityBilinear);
-                        let mut c = Canvas { g, fonts: HashMap::new(), families: HashMap::new() };
+                        let mut c = Canvas { g, fonts: HashMap::new(), families: HashMap::new(), scale: (0.0, 0.0) };
                         c.image(image, 0.0, 0.0, 48.0, 27.0, 0.0);
                         drop(c);
                         GdipDeleteGraphics(g);
@@ -1213,7 +1276,12 @@ mod tests {
                 row: at.map_or(0, |s| s.1),
                 kind,
             });
+            let first = std::time::Instant::now();
             assert!(draw(&p, &mut pixels, w, h, &mut pictures, false, None, cols.as_ref()));
+            let first = first.elapsed();
+            let again = std::time::Instant::now();
+            assert!(draw(&p, &mut pixels, w, h, &mut pictures, false, None, cols.as_ref()));
+            eprintln!("{}: {} drawn in {:?}, again in {:?}", bin.display(), p.title, first, again.elapsed());
             let out = dir.join(format!("classic-{}.png", bin.file_stem().unwrap().to_string_lossy().trim_start_matches("state-")));
             save(&mut pixels, w, h, &out);
         }
