@@ -615,9 +615,9 @@ fn screen(doc: &mut rbf::Doc) -> Option<&mut Element> {
 /// Whether the file is the home screen itself: other screens of the phone name it too.
 /// The focus frame of an app's tile: the title draws a circle, ours is a square with rounded
 /// corners like the icons (Real Florida's iPhone icons, and iOS's own): radius over side as iOS
-/// has it (about 0.22), on the frame's 144.
+/// has it (about 0.22), as our dock icons' frame has it ([`FRAME_RADIUS`], on 132 by 128).
 pub const TILE_FOCUS: &[u8] = b"CIRC_App_Highlight";
-const TILE_RADIUS: f64 = 32.0;
+const TILE_RADIUS: f64 = FRAME_RADIUS;
 
 fn corners(radius: f64) -> Node {
     el("RadiusProperties", vec![number("RadiusX", radius), number("RadiusY", radius)])
@@ -670,9 +670,18 @@ fn set(m: [&mut Element; 4], to: [f64; 4]) {
     }
 }
 
-/// In each tile laid out as the Real iPhone's ([`THEIR_PICTURE`], [`THEIR_FRAME`]), the picture
-/// made larger and the frame square around it; how many tiles were changed. A tile laid out
-/// otherwise (the title's own, or one already changed) is left as it is.
+/// Whether an element fills its parent: it has layout, and no margins or size of its own (the
+/// title's own tile has its focus frame so, on the tile's 144).
+fn fills(e: &Element) -> bool {
+    e.child(b"LayoutParams").is_some_and(|p| {
+        !p.kids.iter().any(|k| matches!(k, Node::Element(m) if MARGINS.contains(&&m.name[..]) || m.name == b"width" || m.name == b"height"))
+    })
+}
+
+/// In each tile with its picture 8 in ([`THEIR_PICTURE`]) and its frame on the whole tile (the
+/// title's own tile, the one the game loads) or as the Real iPhone has it ([`THEIR_FRAME`]), the
+/// picture made larger and the frame square around it; how many tiles were changed. A tile laid
+/// out otherwise, or one already changed, is left as it is.
 fn fit_pictures(kids: &mut [Node]) -> usize {
     let mut done = 0;
     for k in kids.iter_mut() {
@@ -692,12 +701,23 @@ fn fit_pictures(kids: &mut [Node]) -> usize {
         let (Node::Element(frame), Node::Element(panel)) = (frame, panel) else { continue };
         let Some(pictures) = child(panel, b"Children") else { continue };
         let Some(Node::Element(picture)) = pictures.kids.iter_mut().find(|g| named_item(g, TILE_PICTURE)) else { continue };
-        let (Some(fm), Some(pm)) = (margins(frame), margins(picture)) else { continue };
-        if read(&fm) != THEIR_FRAME || read(&pm) != THEIR_PICTURE {
+        let Some(pm) = margins(picture) else { continue };
+        let fits = match margins(frame) {
+            Some(fm) => read(&fm) == THEIR_FRAME,
+            None => fills(frame),
+        };
+        if !fits || read(&pm) != THEIR_PICTURE {
             continue;
         }
-        set(fm, OUR_FRAME);
         set(pm, OUR_PICTURE);
+        match margins(frame) {
+            Some(fm) => set(fm, OUR_FRAME),
+            None => {
+                let Some(params) = child(frame, b"LayoutParams") else { continue };
+                let sides = MARGINS.iter().zip(OUR_FRAME).map(|(n, v)| number(std::str::from_utf8(n).unwrap(), v));
+                params.kids.splice(0..0, sides);
+            }
+        }
         done += 1;
     }
     done
@@ -838,6 +858,43 @@ mod tests {
         assert_eq!(margins_of(&out, b"IMG_App_Icon"), OUR_PICTURE);
         // Once is enough.
         assert!(round_tiles(&out).is_none());
+    }
+
+    /// A tile laid out as the title's own: the frame a circle on the whole tile.
+    fn game_tile() -> Vec<u8> {
+        let frame = class("Item", "UICircle", vec![filling(), text("Style", "APP_TILE_FOCUSED"), text("Name", "CIRC_App_Highlight")]);
+        let picture = class("Item", "UIImage", vec![sides(THEIR_PICTURE), text("Name", "IMG_App_Icon")]);
+        let panel = class("Item", "rage__fwuiPanel", vec![filling(), el("Children", vec![picture])]);
+        let badge = class("Item", "UICircle", vec![placed(8.0, 8.0, 24.0, 24.0), text("Name", "PRE_Notification_Badge")]);
+        let tile = class("Item", "rage__fwuiPanel", vec![el("Children", vec![frame, panel, badge])]);
+        rbf::write(&Doc { version: None, kids: vec![tile] }).unwrap()
+    }
+
+    #[test]
+    fn the_game_s_own_tile_gets_the_picture_filling_a_square_frame() {
+        let bytes = game_tile();
+        assert!(is_tile(&bytes));
+        let out = round_tiles(&bytes).unwrap();
+        assert_eq!(margins_of(&out, b"CIRC_App_Highlight"), OUR_FRAME);
+        assert_eq!(margins_of(&out, b"IMG_App_Icon"), OUR_PICTURE);
+        assert!(round_tiles(&out).is_none());
+    }
+
+    /// The title's own tile as the runner's file log kept it (`LARP_GAME_TILE` names it; game
+    /// data, so never in the repository).
+    #[test]
+    #[ignore]
+    fn the_game_s_own_tile() {
+        let bytes = std::fs::read(std::env::var_os("LARP_GAME_TILE").expect("LARP_GAME_TILE")).unwrap();
+        assert!(is_tile(&bytes));
+        let out = round_tiles(&bytes).unwrap();
+        assert_eq!(out.len().to_string().len(), bytes.len().to_string().len());
+        assert_eq!(margins_of(&out, b"CIRC_App_Highlight"), OUR_FRAME);
+        assert_eq!(margins_of(&out, b"IMG_App_Icon"), OUR_PICTURE);
+        assert!(round_tiles(&out).is_none());
+        if let Some(o) = std::env::var_os("LARP_GAME_TILE_OUT") {
+            std::fs::write(o, &out).unwrap();
+        }
     }
 
     /// The Real iPhone's own tile (`LARP_PHONE_TILE` names it; game data, so never in the
