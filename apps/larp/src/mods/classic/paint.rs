@@ -422,23 +422,21 @@ fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures, order: bool, heading:
             }
             list(c, p, rows, chosen, notes, left);
         }
-        Body::Vehicles(groups) => {
-            // The homes down the left; on the right the chosen one's spaces as a grid of cards,
-            // each its car's picture or a free space (or the cars kept elsewhere).
-            let (group, row) = match cols {
+        Body::Vehicles(_) => {
+            // The kinds down the left; on the right every home's spaces under the kind, a block
+            // each, as cards of their cars' photos or free spaces (and the cars kept elsewhere).
+            let (kind, at) = match cols {
                 Some(f) => {
                     left = Some(f.left);
-                    (f.group, (!f.left).then_some(f.row))
+                    (f.kind, (!f.left).then_some((f.group, f.row)))
                 }
-                None => super::chosen_slot(p).map_or((0, None), |(g, r)| (g, Some(r))),
+                None => (0, super::chosen_block(p, 0)),
             };
-            let slots = super::slots(p, group);
-            let sections: Vec<(String, String)> = groups.iter().map(|g| (g.name.clone(), g.count.clone())).collect();
+            let kinds: Vec<(String, String)> = super::KINDS.iter().map(|k| (k.to_string(), String::new())).collect();
             let shown = Page { help: String::new(), ..p.clone() };
-            settings_like(c, &shown, &sections, Some(group), &[], None, &[], left);
-            let count = groups.get(group).map(|g| g.count.clone()).unwrap_or_default();
-            car_grid(c, &sections.get(group).map(|s| s.0.clone()).unwrap_or_default(), &count, &slots, row, pictures);
-            // The chosen one's help is under the grid.
+            settings_like(c, &shown, &kinds, Some(kind), &[], None, &[], left);
+            stacked(c, &super::blocks(p, kind), kind, at, pictures);
+            // The chosen one's help is under the list.
             help = Some(String::new());
         }
         Body::Wheel(choices) => settings_like(c, p, &[], None, choices, None, &[], None),
@@ -855,9 +853,8 @@ fn settings_like(c: &mut Canvas, p: &Page, sections: &[(String, String)], sectio
     }
 }
 
-/// Cards a line on the Vehicles grid, and lines in view.
-pub const GRID_ACROSS: usize = 4;
-const GRID_LINES: usize = 2;
+/// Cards a line on Vehicles.
+pub const GRID_ACROSS: usize = 6;
 
 /// Pictures of the cars, where the player put them (`cars_at`): `<name>.png` or `.jpg`; else the
 /// photo 0.4.0 read of it (`photos`).
@@ -882,92 +879,151 @@ fn away(line: &str) -> Option<&str> {
     (!first.is_empty() && !first.starts_with("Waits in its space") && line != super::FREE_HELP).then_some(first)
 }
 
-/// The Vehicles grid: the home's name and count, its spaces as cards (`GRID_ACROSS` a line, the
-/// chosen one outlined and kept in view), and under them the chosen one's name and help.
-fn car_grid(c: &mut Canvas, home: &str, count: &str, slots: &[super::Slot], chosen: Option<usize>, pictures: &mut Pictures) {
-    let (x0, right) = (790.7f32, 2432.0f32);
-    let name = home.to_uppercase();
-    c.text(&name, x0, 253.3, 1000.0, 126.7, IMPACT, 62.7, CREAM, Align::Left);
-    // A home's count beside its name; its spaces are numbered (the cars elsewhere are not).
-    let spaces = count.contains('/');
-    if spaces {
-        let after = x0 + c.measure(&name, IMPACT, 62.7).min(1000.0) + 28.0;
-        c.text(count, after, 281.3, 300.0, 73.3, SEMI, 33.3, MUTED, Align::Left);
-    }
-    if slots.is_empty() {
-        c.text("No cars here yet.", x0, 416.0, right - x0, 120.0, SEMI, 40.0, MUTED, Align::Left);
+/// Where Vehicles' list is: its left and right, its top and bottom (the chosen one's details are
+/// under it), and its cards' size.
+const LIST: (f32, f32, f32, f32) = (790.7, 2380.0, 372.0, 1090.0);
+const CARD_GAP: f32 = 18.0;
+const HEAD: f32 = 76.0;
+
+/// Vehicles' list under the kind `kind`: every home's block, its name and count over its cards,
+/// scrolled to keep the chosen card (`at`, block and card) in view, with a bar where it does not
+/// all fit; under it the chosen one's name and help.
+fn stacked(c: &mut Canvas, blocks: &[super::Block], kind: usize, at: Option<(usize, usize)>, pictures: &mut Pictures) {
+    let (x0, right, top, bottom) = LIST;
+    if blocks.is_empty() {
+        let none = if kind == 2 { "None of your homes has a mooring." } else { "No cars here yet." };
+        c.text(none, x0, top, right - x0, 120.0, SEMI, 40.0, MUTED, Align::Left);
         return;
     }
-    let gap = 24.0;
-    let w = (right - x0 - gap * (GRID_ACROSS as f32 - 1.0)) / GRID_ACROSS as f32;
-    let h = 318.0;
-    let lines = slots.len().div_ceil(GRID_ACROSS);
-    let first = in_view(&format!("vehicles/{home}"), chosen.map(|i| i / GRID_ACROSS), lines, GRID_LINES);
-    for line in first..lines.min(first + GRID_LINES) {
-        let y = 416.0 + (h + gap) * (line - first) as f32;
-        for col in 0..GRID_ACROSS {
-            let i = line * GRID_ACROSS + col;
-            let Some(s) = slots.get(i) else { break };
-            let x = x0 + (w + gap) * col as f32;
-            slot_card(c, s, spaces.then_some(i + 1), chosen == Some(i), x, y, w, h, pictures);
+    let w = (right - x0 - CARD_GAP * (GRID_ACROSS as f32 - 1.0)) / GRID_ACROSS as f32;
+    let h = (w / 2.0 + 50.0).round();
+    // The list as lines: each block's heading, then its lines of cards.
+    let mut lines: Vec<(usize, Option<usize>, f32)> = Vec::new();
+    for (b, block) in blocks.iter().enumerate() {
+        lines.push((b, None, HEAD));
+        for l in 0..block.slots.len().div_ceil(GRID_ACROSS) {
+            lines.push((b, Some(l), h + CARD_GAP));
         }
     }
-    // More lines above or below: a mark at the grid's edge.
-    if first > 0 {
-        c.lines(&[(x0 + (right - x0) / 2.0 - 18.0, 404.0), (x0 + (right - x0) / 2.0, 392.0), (x0 + (right - x0) / 2.0 + 18.0, 404.0)], 3.6, MUTED);
+    let heights: Vec<f32> = lines.iter().map(|l| l.2).collect();
+    // The chosen card's line, and its block's heading where it is the block's first.
+    let want = at.and_then(|(b, i)| {
+        let line = lines.iter().position(|l| l.0 == b && l.1 == Some(i / GRID_ACROSS))?;
+        Some((if i < GRID_ACROSS { line - 1 } else { line }, line))
+    });
+    let first = lines_in_view(&format!("vehicles/{kind}"), &heights, want, bottom - top);
+    let mut y = top;
+    let mut last = first;
+    for (n, &(b, line, height)) in lines.iter().enumerate().skip(first) {
+        // A line fits where its cards do (the gap under them may not); a heading with its first.
+        let needs = if line.is_none() { height + lines.get(n + 1).map_or(0.0, |l| l.2) } else { height };
+        if y + needs - CARD_GAP > bottom + 0.5 {
+            break;
+        }
+        last = n;
+        let block = &blocks[b];
+        match line {
+            None => {
+                let name = block.name.to_uppercase();
+                c.text(&name, x0, y + 4.0, right - x0 - 300.0, 60.0, IMPACT, 44.0, CREAM, Align::Left);
+                c.text(&block.count, right - 300.0, y + 4.0, 300.0, 60.0, IMPACT, 40.0, CREAM, Align::Right);
+                c.fill(x0, y + HEAD - 10.0, right - x0, 2.0, 0.0, HAIR);
+            }
+            Some(l) => {
+                // A home's spaces numbered, its moorings after them (the cars elsewhere are not).
+                let spaces = block.count.contains('/');
+                let mut berth = 0;
+                for (i, s) in block.slots.iter().enumerate() {
+                    let mooring = s.line == super::MOORING_HELP;
+                    berth += usize::from(mooring);
+                    if i / GRID_ACROSS != l {
+                        continue;
+                    }
+                    let number = if mooring { Some(berth) } else { spaces.then_some(i + 1 - berth) };
+                    let x = x0 + (w + CARD_GAP) * (i % GRID_ACROSS) as f32;
+                    small_card(c, s, number, at == Some((b, i)), x, y, w, h, pictures);
+                }
+            }
+        }
+        y += height;
     }
-    let bottom = 416.0 + (h + gap) * GRID_LINES as f32 - gap;
-    if first + GRID_LINES < lines {
-        let mid = x0 + (right - x0) / 2.0;
-        c.lines(&[(mid - 18.0, bottom + 10.0), (mid, bottom + 22.0), (mid + 18.0, bottom + 10.0)], 3.6, MUTED);
+    // Where not all fits: the bar, its thumb as much of it as is in view.
+    let all: f32 = heights.iter().sum();
+    if all > bottom - top + 0.5 {
+        let bar = right + 22.0;
+        c.fill(bar, top, 8.0, bottom - top, 4.0, 0x3323_182C);
+        let shown: f32 = heights[first..=last].iter().sum();
+        let before: f32 = heights[..first].iter().sum();
+        let span = bottom - top;
+        c.fill(bar, top + span * before / all, 8.0, (span * shown / all).max(40.0), 4.0, MUTED);
     }
-    // The chosen one, under the grid.
-    if let Some(s) = chosen.and_then(|i| slots.get(i)) {
-        let y = bottom + 36.0;
+    // The chosen one, under the list.
+    if let Some(s) = at.and_then(|(b, i)| blocks.get(b)?.slots.get(i)) {
+        let y = bottom + 20.0;
         c.fill(x0, y, right - x0, 2.0, 0.0, HAIR);
-        c.text(&s.label, x0, y + 14.0, right - x0, 70.0, SEMI, 44.0, CREAM, Align::Left);
-        c.text(&s.line, x0, y + 80.0, right - x0, 50.0, UI, 29.3, MUTED, Align::Left);
+        c.text(&s.label.to_uppercase(), x0, y + 12.0, right - x0, 70.0, IMPACT, 50.0, CREAM, Align::Left);
+        c.text(&s.line, x0, y + 82.0, right - x0, 50.0, UI, 29.3, MUTED, Align::Left);
     }
 }
 
-/// One space's card (`space` its number, in a home): its car's picture and name (marked where it
-/// is away), or a free space.
+/// The first of `heights`' lines in view, `view` high, for the list `key`: where it was last
+/// drawn, moved only as far as keeps the lines `want` (first and last) in view.
+fn lines_in_view(key: &str, heights: &[f32], want: Option<(usize, usize)>, view: f32) -> usize {
+    static LAST: std::sync::Mutex<Option<std::collections::HashMap<String, usize>>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let last = last.get_or_insert_with(Default::default);
+    let mut first = last.get(key).copied().unwrap_or(0).min(heights.len().saturating_sub(1));
+    if let Some((from, to)) = want {
+        first = first.min(from);
+        while first < from && heights[first..=to].iter().sum::<f32>() > view {
+            first += 1;
+        }
+    }
+    last.insert(key.to_string(), first);
+    first
+}
+
+/// One card of Vehicles' list (`number` its space's or mooring's): its car's photo over its name,
+/// marked where it is away; or a free space, a dashed box with a plus; or a mooring.
 #[allow(clippy::too_many_arguments)]
-fn slot_card(c: &mut Canvas, s: &super::Slot, space: Option<usize>, on: bool, x: f32, y: f32, w: f32, h: f32, pictures: &mut Pictures) {
+fn small_card(c: &mut Canvas, s: &super::Slot, number: Option<usize>, on: bool, x: f32, y: f32, w: f32, h: f32, pictures: &mut Pictures) {
     let car = matches!(s.to, Some(super::Goal::Car(_)));
-    let number = space.map(|n| format!("{n:02}")).unwrap_or_default();
-    let (px, py, pw, ph) = (x + 14.0, y + 14.0, w - 28.0, h - 104.0);
+    let number = number.map(|n| format!("{n:02}")).unwrap_or_default();
+    let ph = h - 50.0;
     if car {
-        c.fill(x, y + 8.0, w, h, 16.0, SHADOW);
-        c.fill(x, y, w, h, 16.0, if on { CARD_ON } else { CARD });
-        c.fill(px, py, pw, ph, 10.0, 0xFF1A_1121);
+        c.fill(x, y, w, h, 6.0, if on { CARD_ON } else { CARD });
+        c.fill(x, y, w, ph, 6.0, 0xFF1A_1121);
         let photo = car_picture(&s.label).map(|path| pictures.get(&path)).or_else(|| pictures.photo(&s.label)).filter(|i| !i.is_null());
         match photo {
-            Some(image) => c.image(image, px, py, pw, ph, 10.0),
-            None => side_car(c, px + pw / 2.0, py + ph / 2.0 + 6.0, 0.78 * (pw / 300.0).min(ph / 130.0), if on { CREAM } else { MUTED }),
+            Some(image) => c.image(image, x, y, w, ph, 6.0),
+            None => side_car(c, x + w / 2.0, y + ph / 2.0 + 4.0, 0.8 * (w / 300.0).min(ph / 130.0), if on { CREAM } else { MUTED }),
         }
-        c.stroke(x + 0.7, y + 0.7, w - 1.3, h - 1.3, 15.3, 1.3, HAIR);
-        c.text(&s.label, x + 20.0, y + h - 88.0, w - 40.0, 52.0, SEMI, 33.3, CREAM, Align::Left);
-        c.text(&number, x + 20.0, y + h - 42.0, w - 40.0, 34.0, UI, 24.0, MUTED, Align::Left);
+        c.text(&s.label, x + 14.0, y + ph, w - 28.0, 50.0, UI, 27.0, CREAM, Align::Left);
         if let Some(mark) = away(&s.line) {
-            let tw = c.measure(mark, SEMI, 22.7) + 28.0;
-            c.fill(px + pw - tw - 10.0, py + 10.0, tw, 40.0, 20.0, ACCENT);
-            c.text(mark, px + pw - tw - 10.0, py + 10.0, tw, 40.0, SEMI, 22.7, INK, Align::Centre);
+            let tw = c.measure(mark, UI, 21.3) + 20.0;
+            c.fill(x + w - tw, y, tw, 32.0, 0.0, 0xCC1A_1121);
+            c.text(mark, x + w - tw, y, tw, 32.0, UI, 21.3, CREAM, Align::Centre);
         }
     } else {
-        // A free space (or one not yet seen): a dashed box with a plus and its number.
-        c.fill(x, y, w, h, 16.0, if on { 0x6636_2337 } else { 0x3323_182C });
-        dashed(c, x + 2.0, y + 2.0, w - 4.0, h - 4.0, 15.0, 2.7, if on { CREAM } else { MUTED });
-        let (mx, my) = (x + w / 2.0, y + h / 2.0 - 26.0);
+        // A free space or a mooring (or a space not yet seen): a dashed box, its number.
+        c.fill(x, y, w, h, 6.0, if on { 0x6636_2337 } else { 0x3323_182C });
+        dashed(c, x + 1.5, y + 1.5, w - 3.0, h - 3.0, 5.0, 2.7, if on { CREAM } else { MUTED });
+        let (mx, my) = (x + w / 2.0, y + h / 2.0 - 8.0);
         let colour = if s.known { if on { CREAM } else { MUTED } } else { HAIR };
-        c.lines(&[(mx - 26.0, my), (mx + 26.0, my)], 4.0, colour);
-        c.lines(&[(mx, my - 26.0), (mx, my + 26.0)], 4.0, colour);
-        c.text(&number, x + 20.0, y + 14.0, 120.0, 44.0, SEMI, 29.3, MUTED, Align::Left);
-        let label = if s.known { "Empty space" } else { "Not seen yet" };
-        c.text(label, x + 20.0, y + h - 88.0, w - 40.0, 52.0, SEMI, 30.7, if on { CREAM } else { MUTED }, Align::Centre);
+        if s.line == super::MOORING_HELP {
+            // Waves for a mooring.
+            for k in [-1.0f32, 1.0] {
+                let wy = my + 9.0 * k;
+                c.lines(&[(mx - 30.0, wy), (mx - 15.0, wy - 7.0), (mx, wy), (mx + 15.0, wy - 7.0), (mx + 30.0, wy)], 3.6, colour);
+            }
+        } else {
+            c.lines(&[(mx - 18.0, my), (mx + 18.0, my)], 3.3, colour);
+            c.lines(&[(mx, my - 18.0), (mx, my + 18.0)], 3.3, colour);
+        }
+        c.text(&number, x + 14.0, y + h - 46.0, 100.0, 40.0, UI, 24.0, MUTED, Align::Left);
     }
     if on {
-        c.stroke(x - 3.3, y - 3.3, w + 6.6, h + 6.6, 18.0, 6.7, ACCENT);
+        c.stroke(x - 3.0, y - 3.0, w + 6.0, h + 6.0, 8.0, 5.3, ACCENT);
     }
 }
 
@@ -1148,11 +1204,14 @@ mod tests {
             }
             super::super::note(&p);
             // As the pad has it when the page comes up: its left column focused, on 0.4.0's home.
+            let kind = std::env::var("HS040_KIND").ok().and_then(|k| k.parse().ok()).unwrap_or(0);
+            let at = super::super::chosen_block(&p, kind);
             let cols = super::super::pad::two_columns(&p).then(|| Cols {
                 page: p.title.clone(),
                 left: std::env::var_os("HS040_RIGHT").is_none(),
-                group: super::super::chosen_slot(&p).map_or(0, |s| s.0),
-                row: super::super::chosen_slot(&p).map_or(0, |s| s.1),
+                group: at.map_or(0, |s| s.0),
+                row: at.map_or(0, |s| s.1),
+                kind,
             });
             assert!(draw(&p, &mut pixels, w, h, &mut pictures, false, None, cols.as_ref()));
             let out = dir.join(format!("classic-{}.png", bin.file_stem().unwrap().to_string_lossy().trim_start_matches("state-")));

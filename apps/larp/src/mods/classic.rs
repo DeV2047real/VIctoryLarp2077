@@ -146,6 +146,66 @@ fn homes(text: &str) -> std::collections::HashMap<u32, String> {
         .collect()
 }
 
+/// How many moorings each home has, by id (`moorings.tsv` beside 0.4.0: one line each).
+static MOORINGS: std::sync::OnceLock<std::collections::HashMap<u32, u32>> = std::sync::OnceLock::new();
+
+/// Reads the homes' moorings from `moorings` (once).
+pub fn moorings_from(moorings: &std::path::Path) {
+    let text = std::fs::read_to_string(moorings).unwrap_or_default();
+    let _ = MOORINGS.set(count_moorings(&text));
+}
+
+fn count_moorings(text: &str) -> std::collections::HashMap<u32, u32> {
+    let mut by = std::collections::HashMap::new();
+    for l in text.lines().filter(|l| !l.starts_with('#')) {
+        if let Some(id) = l.split('\t').next().and_then(|f| u32::from_str_radix(f.trim(), 16).ok()) {
+            *by.entry(id).or_insert(0) += 1;
+        }
+    }
+    by
+}
+
+/// The kinds of vehicle Vehicles is sorted by, down its left.
+pub const KINDS: [&str; 3] = ["All", "Cars", "Boats"];
+
+/// The help of a mooring: 0.4.0 lists only its car spaces with their cars.
+pub const MOORING_HELP: &str = "A mooring: leave a boat at the home's dock to keep it there.";
+
+/// One home's block on Vehicles: its name, its count and its slots (under one of `KINDS`), with
+/// the page's group it is drawn from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    pub name: String,
+    pub count: String,
+    pub group: usize,
+    pub slots: Vec<Slot>,
+}
+
+/// The homes' blocks on Vehicles under `kind` (`KINDS`): All their car spaces (or the cars kept
+/// elsewhere) then their moorings, Cars the first, Boats the second.
+pub fn blocks(p: &Page, kind: usize) -> Vec<Block> {
+    let Body::Vehicles(groups) = &p.body else { return Vec::new() };
+    let moorings = |name: &str| home_id(name).and_then(|id| MOORINGS.get()?.get(&id).copied()).unwrap_or(0);
+    groups
+        .iter()
+        .enumerate()
+        .filter_map(|(g, group)| {
+            let berths = (1..=moorings(&group.name).min(16)).map(|_| Slot { label: "Mooring".into(), line: MOORING_HELP.into(), to: None, known: true });
+            let (count, slots): (String, Vec<Slot>) = match kind {
+                2 => (format!("{} moorings", moorings(&group.name)).replace("1 moorings", "1 mooring"), berths.collect()),
+                1 => (group.count.clone(), slots(p, g)),
+                _ => (group.count.clone(), slots(p, g).into_iter().chain(berths).collect()),
+            };
+            (!slots.is_empty()).then(|| Block { name: group.name.clone(), count, group: g, slots })
+        })
+        .collect()
+}
+
+/// The block and slot of 0.4.0's choice under `kind`.
+pub fn chosen_block(p: &Page, kind: usize) -> Option<(usize, usize)> {
+    blocks(p, kind).iter().enumerate().find_map(|(b, block)| block.slots.iter().position(|s| s.to.as_ref().is_some_and(|to| at_goal(p, to))).map(|i| (b, i)))
+}
+
 /// A car 0.4.0 had chosen on Vehicles, as its help said: its name, the group it is under, its
 /// space there (the help's last part, "02") and the help itself.
 #[derive(Debug, Clone, PartialEq)]
@@ -260,6 +320,7 @@ pub fn slots(p: &Page, g: usize) -> Vec<Slot> {
 }
 
 /// The group and slot 0.4.0 has chosen.
+#[cfg(test)]
 pub fn chosen_slot(p: &Page) -> Option<(usize, usize)> {
     let Body::Vehicles(groups) = &p.body else { return None };
     (0..groups.len()).find_map(|g| slots(p, g).iter().position(|s| s.to.as_ref().is_some_and(|to| at_goal(p, to))).map(|i| (g, i)))
@@ -287,8 +348,11 @@ pub fn goal_pick(goal: &Goal) -> Option<Pick> {
 pub struct Cols {
     pub page: String,
     pub left: bool,
+    /// The section, or on Vehicles the home's block (`blocks`).
     pub group: usize,
     pub row: usize,
+    /// On Vehicles, the kind chosen on the left (`KINDS`).
+    pub kind: usize,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
