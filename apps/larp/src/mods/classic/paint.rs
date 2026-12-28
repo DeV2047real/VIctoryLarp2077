@@ -488,15 +488,19 @@ fn page(c: &mut Canvas, p: &Page, pictures: &mut Pictures, order: bool, heading:
         Body::Vehicles(_) => {
             // The kinds down the left; on the right every home's spaces under the kind, a block
             // each, as cards of their cars' photos or free spaces (and the cars kept elsewhere).
-            let (kind, at, carried) = match cols {
+            // 0.4.0's page of spaces for a car it moves is Vehicles with the car carried.
+            let moving = super::moving(p);
+            let (kind, at) = match cols {
                 Some(f) => {
                     left = Some(f.left);
-                    (f.kind, (!f.left).then_some((f.group, f.row)), f.carried.as_deref())
+                    (f.kind, (!f.left).then_some((f.group, f.row)))
                 }
-                None => (0, super::chosen_block(p, 0), None),
+                None => (0, super::chosen_block(p, 0)),
             };
+            let carried = moving.map(|name| (name, p.actions.iter().any(|a| a.label == "Put it here")));
             let kinds: Vec<(String, String)> = super::KINDS.iter().map(|k| (k.to_string(), String::new())).collect();
-            let shown = Page { help: String::new(), ..p.clone() };
+            let title = if moving.is_some() { "Vehicles".to_string() } else { p.title.clone() };
+            let shown = Page { help: String::new(), title, ..p.clone() };
             settings_like(c, &shown, &kinds, Some(kind), &[], None, &[], left);
             stacked(c, &super::blocks(p, kind), kind, at, carried, pictures);
             // The chosen one's help is under the list.
@@ -951,7 +955,8 @@ const HEAD: f32 = 76.0;
 /// Vehicles' list under the kind `kind`: every home's block, its name and count over its cards,
 /// scrolled to keep the chosen card (`at`, block and card) in view, with a bar where it does not
 /// all fit; under it the chosen one's name and help.
-fn stacked(c: &mut Canvas, blocks: &[super::Block], kind: usize, at: Option<(usize, usize)>, carried: Option<&str>, pictures: &mut Pictures) {
+/// `carried`: the car being moved, and whether it can be put down in the space chosen.
+fn stacked(c: &mut Canvas, blocks: &[super::Block], kind: usize, at: Option<(usize, usize)>, carried: Option<(&str, bool)>, pictures: &mut Pictures) {
     let (x0, right, top, bottom) = LIST;
     if blocks.is_empty() {
         let none = if kind == 2 { "None of your homes has a mooring." } else { "No cars here yet." };
@@ -1007,7 +1012,7 @@ fn stacked(c: &mut Canvas, blocks: &[super::Block], kind: usize, at: Option<(usi
                     let number = if mooring { Some(berth) } else { spaces.then_some(i + 1 - berth) };
                     let x = x0 + (w + CARD_GAP) * (i % GRID_ACROSS) as f32;
                     small_card(c, s, number, at == Some((b, i)), x, y, w, h, pictures);
-                    if carried.is_some_and(|name| name == s.label && matches!(s.to, Some(super::Goal::Car(_)))) {
+                    if carried.is_some_and(|(name, _)| name == s.label && matches!(s.to, Some(super::Goal::Car(_)))) {
                         // Where the car carried was: dimmed while it is away.
                         c.fill(x, y, w, h, 6.0, 0xB021_1629);
                     }
@@ -1030,22 +1035,18 @@ fn stacked(c: &mut Canvas, blocks: &[super::Block], kind: usize, at: Option<(usi
         c.fill(bar, top + span * before / all, 8.0, (span * shown / all).max(40.0), 4.0, MUTED);
     }
     // The car carried, over the space chosen, as 0.4.0 carries it: lifted a little down and right.
-    let carried_slot = carried.and_then(|name| blocks.iter().flat_map(|k| &k.slots).find(|s| s.label == name && matches!(s.to, Some(super::Goal::Car(_)))));
-    if let (Some(s), Some((x, y))) = (carried_slot, over) {
+    if let (Some((name, _)), Some((x, y))) = (carried, over) {
+        let tile = super::Slot { label: name.to_string(), line: String::new(), to: Some(super::Goal::Car(name.to_string())), known: true };
         let (x, y) = (x + w * 0.09, y + h * 0.45);
         c.fill(x + 10.0, y + 12.0, w, h, 8.0, 0x6608_0510);
-        small_card(c, s, None, false, x, y, w, h, pictures);
+        small_card(c, &tile, None, false, x, y, w, h, pictures);
         c.stroke(x - 2.0, y - 2.0, w + 4.0, h + 4.0, 8.0, 4.0, CREAM);
     }
-    if let (Some(name), Some(s)) = (carried, at.and_then(|(b, i)| blocks.get(b)?.slots.get(i))) {
+    if let Some((name, put)) = carried {
         let y = bottom + 20.0;
         c.fill(x0, y, right - x0, 2.0, 0.0, HAIR);
         c.text(&format!("MOVING {}", name.to_uppercase()), x0, y + 12.0, right - x0, 70.0, IMPACT, 50.0, CREAM, Align::Left);
-        let to = match &s.to {
-            Some(super::Goal::Car(_)) if s.label == name => "A: put it back".to_string(),
-            Some(super::Goal::Car(_)) => format!("A: here, in {}'s space", s.label),
-            _ => "A: put it down here".to_string(),
-        };
+        let to = if put { "A: put it down here" } else { "It can't go here" };
         c.text(&format!("{to}  ·  B: leave it where it was"), x0, y + 82.0, right - x0, 50.0, UI, 29.3, MUTED, Align::Left);
         return;
     }
@@ -1304,8 +1305,7 @@ mod tests {
                 group: at.map_or(0, |s| s.0),
                 row: at.map_or(0, |s| s.1),
                 kind,
-                // A car carried (HS040_CARRY, its name), as when it is being moved.
-                carried: std::env::var("HS040_CARRY").ok(),
+                carried: super::super::moving(&p).map(str::to_string),
             });
             let first = std::time::Instant::now();
             assert!(draw(&p, &mut pixels, w, h, &mut pictures, false, None, cols.as_ref()));
