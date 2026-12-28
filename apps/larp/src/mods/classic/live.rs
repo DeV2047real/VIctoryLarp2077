@@ -24,6 +24,8 @@ struct Shown {
     order: bool,
     /// The pad's two columns' focus, as drawn.
     cols: Option<Cols>,
+    /// How many of 0.4.0's car photos were kept when drawn (a new one is drawn as it comes).
+    photos: usize,
     /// The tab lit in the header ahead of 0.4.0's page (L1 or R1 on the way), as drawn.
     heading: Option<usize>,
     picture: Vec<u32>,
@@ -166,7 +168,8 @@ pub unsafe fn over_canvas(page: Option<Page>, pixels: *mut u32, len: usize, widt
         let heading = s.pad.heading().filter(|to| super::top_tab(&shown) != Some(*to));
         let order = s.pad.order_focused();
         let cols = s.pad.cols();
-        let stale = s.drawn.as_ref() != Some(&shown) || s.order != order || s.heading != heading || s.cols != cols;
+        let photos = super::photos::generation();
+        let stale = s.drawn.as_ref() != Some(&shown) || s.order != order || s.heading != heading || s.cols != cols || s.photos != photos;
         let fits = s.size == (width, height) && s.picture.len() == len;
         if !fits || stale {
             s.picture.resize(len, 0);
@@ -177,6 +180,7 @@ pub unsafe fn over_canvas(page: Option<Page>, pixels: *mut u32, len: usize, widt
             s.drawn = Some(shown);
             s.order = order;
             s.cols = cols;
+            s.photos = photos;
             s.heading = heading;
         }
         // SAFETY: the caller's canvas, `len` pixels.

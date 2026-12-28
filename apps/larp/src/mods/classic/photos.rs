@@ -19,6 +19,13 @@ struct Kept {
 }
 
 static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+/// How many photos and names were kept: drawn pages older than this are drawn again.
+static GENERATION: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many photos and names were kept so far.
+pub fn generation() -> usize {
+    GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 fn kept<R>(f: impl FnOnce(&mut Kept) -> R) -> R {
     let mut g = KEPT.lock().unwrap_or_else(|e| e.into_inner());
@@ -34,6 +41,7 @@ pub fn has(key: u64) -> bool {
 pub fn put(key: u64, pixels: Vec<u32>) {
     if pixels.len() == WIDTH * HEIGHT {
         kept(|k| k.by_key.insert(key, Arc::new(pixels)));
+        GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -41,7 +49,9 @@ pub fn put(key: u64, pixels: Vec<u32>) {
 pub fn name(key: u64, name: &str) {
     let name = name.trim();
     if !name.is_empty() {
-        kept(|k| k.keys.insert(name.to_string(), key));
+        if kept(|k| k.keys.insert(name.to_string(), key)) != Some(key) {
+            GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 }
 

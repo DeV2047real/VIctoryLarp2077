@@ -10,7 +10,9 @@
 //!   column (the homes, the sections), A goes into the right one (the spaces, the settings) and B
 //!   back out to the left; B on the left is 0.4.0's own (back, close). L2 and R2 change the section
 //!   too (0.4.0's LB and RB).
-//! - On Vehicles the right column is a home's spaces (or the cars kept elsewhere). 0.4.0's grid goes
+//! - On Vehicles the left column is the kinds (All, Cars, Boats) and the right one every home's
+//!   spaces under it, a block of lines each, gone through with the D-pad from home to home (left at
+//!   a line's start back to the kinds). 0.4.0's grid goes
 //!   its own ways, so the pad learns where each of its presses leads and takes it to the space
 //!   chosen by the shortest way known, trying presses not made yet where none is; while the homes
 //!   have the focus, it learns them all, so that every home's cars are known.
@@ -20,7 +22,7 @@
 //! - The left stick acts as the D-pad, so it cannot take 0.4.0 elsewhere.
 
 use super::sound::Cue;
-use super::{at_goal, came_from_list, chosen_slot, forget_list, goal_pick, is_grid, is_list, note, slots, top_tab, Body, Cols, Goal, Page, Pick, TABS};
+use super::{at_goal, blocks, came_from_list, chosen_block, forget_list, goal_pick, is_grid, is_list, note, top_tab, Body, Cols, Goal, Page, Pick, KINDS, TABS};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -138,23 +140,33 @@ pub fn two_columns(page: &Page) -> bool {
     }
 }
 
-/// The card a D-pad press goes to on the Vehicles grid (`len` cards, `GRID_ACROSS` a line) from
-/// `at`: left and right along the line, stopping at its ends; up and down a line, to the last card
-/// where the line below is shorter. `None`: nowhere.
-fn grid_move(at: usize, len: usize, pressed: u16) -> Option<usize> {
+/// The card a D-pad press goes to on Vehicles from card `at` of block `block`, the blocks' cards
+/// `lens` (`GRID_ACROSS` a line): left and right along the line, stopping at its ends; up and down
+/// a line, on into the block above or below (empty ones passed by), to the line's last card where
+/// it is shorter. `None`: nowhere.
+fn stack_move(lens: &[usize], (block, at): (usize, usize), pressed: u16) -> Option<(usize, usize)> {
     let across = super::paint::GRID_ACROSS;
+    let len = *lens.get(block)?;
+    let col = at % across;
     let to = if pressed & LEFT != 0 {
-        (at % across > 0).then(|| at - 1)
+        (col > 0).then(|| (block, at - 1))
     } else if pressed & RIGHT != 0 {
-        (at % across + 1 < across && at + 1 < len).then_some(at + 1)
+        (col + 1 < across && at + 1 < len).then_some((block, at + 1))
     } else if pressed & UP != 0 {
-        at.checked_sub(across)
+        match at.checked_sub(across) {
+            Some(up) => Some((block, up)),
+            None => (0..block).rev().find(|b| lens[*b] > 0).map(|b| (b, ((lens[b] - 1) / across * across + col).min(lens[b] - 1))),
+        }
     } else if pressed & DOWN != 0 {
-        (at / across + 1 < len.div_ceil(across)).then(|| (at + across).min(len - 1))
+        if at / across + 1 < len.div_ceil(across) {
+            Some((block, (at + across).min(len - 1)))
+        } else {
+            (block + 1..lens.len()).find(|b| lens[*b] > 0).map(|b| (b, col.min(lens[b] - 1)))
+        }
     } else {
         None
     };
-    to.filter(|t| *t < len && *t != at)
+    to.filter(|t| *t != (block, at))
 }
 
 fn opposite(way: u16) -> u16 {
@@ -393,29 +405,24 @@ impl Pad {
     fn columns(&mut self, page: &Page, pressed: u16, out: &mut State, now: Instant) {
         let vehicles = matches!(page.body, Body::Vehicles(_));
         if self.cols.as_ref().is_none_or(|c| c.page != page.title) {
-            // A page come up: the left column has the focus, on the home of 0.4.0's choice.
-            let group = if vehicles { chosen_slot(page).map(|s| s.0).unwrap_or(0) } else { 0 };
-            self.cols = Some(Cols { page: page.title.clone(), left: true, group, row: 0 });
+            // A page come up: the left column has the focus (on Vehicles, All).
+            self.cols = Some(Cols { page: page.title.clone(), left: true, ..Default::default() });
             self.ways.clear();
             self.walk = None;
             self.learnt = 0;
         }
-        let groups = match &page.body {
-            Body::Vehicles(g) => g.len(),
-            _ => page.tabs.len(),
-        };
+        let groups = page.tabs.len();
         let Some(c) = self.cols.as_mut() else { return };
         if c.left {
             out.buttons &= !DPAD;
             if vehicles {
-                c.group = c.group.min(groups.saturating_sub(1));
-                let was = c.group;
+                let was = c.kind;
                 if pressed & UP != 0 {
-                    c.group = c.group.saturating_sub(1);
-                } else if pressed & DOWN != 0 && c.group + 1 < groups {
-                    c.group += 1;
+                    c.kind = c.kind.saturating_sub(1);
+                } else if pressed & DOWN != 0 && c.kind + 1 < KINDS.len() {
+                    c.kind += 1;
                 }
-                if c.group != was {
+                if c.kind != was {
                     self.cue = Some((Cue::Move, true));
                 }
                 // What 0.4.0 has chosen is anywhere while it is learnt: its own buttons wait.
@@ -431,16 +438,18 @@ impl Pad {
                 }
                 out.buttons &= !A;
             }
-            if pressed & A != 0 {
+            // Into the right column (on Vehicles, right too): there, where it has anything.
+            let into = if vehicles { pressed & (A | RIGHT) != 0 && !blocks(page, c.kind).is_empty() } else { pressed & A != 0 };
+            if into {
                 c.left = false;
                 c.row = 0;
-                self.mask |= A;
+                self.mask |= pressed & A;
                 self.cue = Some((Cue::Select, true));
                 if vehicles {
-                    let g = c.group;
-                    // Into a home: on 0.4.0's choice where it is in that home, else its first space.
-                    c.row = chosen_slot(page).filter(|s| s.0 == g).map(|s| s.1).unwrap_or(0);
-                    self.walk = slots(page, g).get(c.row).and_then(|s| s.to.clone()).map(|to| (to, 0));
+                    // On 0.4.0's choice where it is under this kind, else the first home's first space.
+                    let (b, i) = chosen_block(page, c.kind).unwrap_or((0, 0));
+                    (c.group, c.row) = (b, i);
+                    self.walk = blocks(page, c.kind).get(b).and_then(|k| k.slots.get(i)).and_then(|s| s.to.clone()).map(|to| (to, 0));
                 }
             }
         } else {
@@ -456,11 +465,24 @@ impl Pad {
             }
             if vehicles {
                 out.buttons &= !DPAD;
-                let to = grid_move(c.row, slots(page, c.group).len(), pressed);
-                if let Some(r) = to {
-                    c.row = r;
+                let blocks = blocks(page, c.kind);
+                let lens: Vec<usize> = blocks.iter().map(|b| b.slots.len()).collect();
+                c.group = c.group.min(lens.len().saturating_sub(1));
+                c.row = c.row.min(lens.get(c.group).map_or(0, |l| l.saturating_sub(1)));
+                if pressed & LEFT != 0 && c.row % super::paint::GRID_ACROSS == 0 {
+                    // Left at a line's start: back to the kinds.
+                    c.left = true;
+                    self.walk = None;
+                    self.cue = Some((Cue::Back, true));
+                    return;
+                }
+                if let Some((b, r)) = stack_move(&lens, (c.group, c.row), pressed) {
+                    (c.group, c.row) = (b, r);
                     self.cue = Some((Cue::Move, true));
-                    self.walk = slots(page, c.group).get(r).and_then(|s| s.to.clone()).map(|to| (to, 0));
+                    // A mooring is not 0.4.0's: it stays where it was.
+                    if let Some(to) = blocks.get(b).and_then(|k| k.slots.get(r)).and_then(|s| s.to.clone()) {
+                        self.walk = Some((to, 0));
+                    }
                 }
                 // 0.4.0's buttons act on its own choice: they wait until it is the one drawn.
                 if self.walk.is_some() {
@@ -747,19 +769,23 @@ mod tests {
     }
 
     #[test]
-    fn the_vehicles_grid_goes_along_its_lines_and_down_to_shorter_ones() {
-        // Six cards, four a line: 0 1 2 3 / 4 5.
-        assert_eq!(grid_move(0, 6, RIGHT), Some(1));
-        assert_eq!(grid_move(3, 6, RIGHT), None);
-        assert_eq!(grid_move(0, 6, LEFT), None);
-        assert_eq!(grid_move(4, 6, LEFT), None);
-        assert_eq!(grid_move(1, 6, DOWN), Some(5));
-        assert_eq!(grid_move(3, 6, DOWN), Some(5));
-        assert_eq!(grid_move(5, 6, DOWN), None);
-        assert_eq!(grid_move(5, 6, UP), Some(1));
-        assert_eq!(grid_move(2, 6, UP), None);
-        assert_eq!(grid_move(5, 6, RIGHT), None);
-        assert_eq!(grid_move(0, 1, DOWN), None);
+    fn the_vehicles_list_goes_along_its_lines_and_on_from_home_to_home() {
+        let across = super::super::paint::GRID_ACROSS;
+        // Three homes: one of a line and a short one, none, two cards.
+        let lens = [across + 2, 0, 2];
+        assert_eq!(stack_move(&lens, (0, 0), RIGHT), Some((0, 1)));
+        assert_eq!(stack_move(&lens, (0, across - 1), RIGHT), None);
+        assert_eq!(stack_move(&lens, (0, 0), LEFT), None);
+        assert_eq!(stack_move(&lens, (0, across - 1), DOWN), Some((0, across + 1)));
+        assert_eq!(stack_move(&lens, (0, across + 1), UP), Some((0, 1)));
+        // Down from the last line into the next home with cards, the empty one passed by.
+        assert_eq!(stack_move(&lens, (0, across + 1), DOWN), Some((2, 1)));
+        assert_eq!(stack_move(&lens, (0, across), DOWN), Some((2, 0)));
+        // Up from a home's first line into the last line of the one above.
+        assert_eq!(stack_move(&lens, (2, 1), UP), Some((0, across + 1)));
+        assert_eq!(stack_move(&lens, (2, 0), UP), Some((0, across)));
+        assert_eq!(stack_move(&lens, (2, 1), DOWN), None);
+        assert_eq!(stack_move(&lens, (0, 0), UP), None);
     }
 
     #[test]
@@ -936,25 +962,37 @@ mod tests {
         grid.play(&mut pad, &mut t, 3000, 0, 0);
         assert!(pad.learnt > 0 && pad.learnt <= MOST_LEARN);
         assert_eq!(pad.ways.len(), 12, "every way from every car learnt");
-        // Down to the second home, A into it: 0.4.0 taken to its car.
+        // Down and up the kinds, then A into All: on 0.4.0's choice as learning left it.
         grid.play(&mut pad, &mut t, 60, DOWN, 30);
-        assert_eq!(pad.cols().map(|c| (c.left, c.group)), Some((true, 1)));
+        assert_eq!(pad.cols().map(|c| (c.left, c.kind)), Some((true, 1)));
+        grid.play(&mut pad, &mut t, 60, UP, 30);
+        let (group, row) = [(a, (0, 0)), (b, (0, 1)), (c, (1, 0))].into_iter().find(|x| x.0 == grid.at).map(|x| x.1).unwrap();
         grid.play(&mut pad, &mut t, 600, A, 30);
-        assert_eq!(pad.cols().map(|c| (c.left, c.group, c.row)), Some((false, 1, 0)));
+        assert_eq!(pad.cols().map(|c| (c.left, c.kind, c.group, c.row)), Some((false, 0, group, row)));
+        if group == 1 {
+            grid.play(&mut pad, &mut t, 600, UP, 30);
+        }
+        // Down from the first home's last line into the second home: 0.4.0 taken to its car.
+        grid.play(&mut pad, &mut t, 600, DOWN, 30);
+        assert_eq!(pad.cols().map(|c| (c.group, c.row)), Some((1, 0)));
         assert_eq!(grid.at, c);
         assert!(pad.walk.is_none());
-        // B back to the homes, kept from 0.4.0.
+        // B back to the kinds, kept from 0.4.0.
         let seen = grid.play(&mut pad, &mut t, 60, B, 30);
         assert_eq!(seen & B, 0);
         assert!(pad.cols().is_some_and(|c| c.left));
-        // Up to the first home and into it: its first car, A, two of 0.4.0's ups away.
-        grid.play(&mut pad, &mut t, 60, UP, 30);
-        grid.play(&mut pad, &mut t, 600, A, 30);
+        // In again (with right), on C; up to the first home, A, two of 0.4.0's ups away.
+        grid.play(&mut pad, &mut t, 60, RIGHT, 30);
+        assert_eq!(pad.cols().map(|c| (c.left, c.group)), Some((false, 1)));
+        grid.play(&mut pad, &mut t, 600, UP, 30);
         assert_eq!(grid.at, a);
-        // Right to its second card, B: 0.4.0 goes by C.
+        // Right to its second card, B: 0.4.0 goes by C. Left twice: back to the kinds.
         grid.play(&mut pad, &mut t, 600, RIGHT, 30);
         assert_eq!(pad.cols().map(|c| c.row), Some(1));
         assert_eq!(grid.at, b);
+        grid.play(&mut pad, &mut t, 60, LEFT, 30);
+        grid.play(&mut pad, &mut t, 60, LEFT, 30);
+        assert!(pad.cols().is_some_and(|c| c.left));
     }
 
     #[test]

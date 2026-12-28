@@ -184,6 +184,7 @@ mod hooks {
         if let Some(m) = mods {
             crate::mods::classic::paint::logo_at(m.join("larp-homestead-logo.png"));
             crate::mods::classic::homes_from(&m.join("Homestead").join("listings.tsv"));
+            crate::mods::classic::moorings_from(&m.join("Homestead").join("moorings.tsv"));
             crate::mods::classic::paint::cars_at(m.join("homestead-cars"));
         }
         CLASSIC.store(classic, Ordering::Relaxed);
@@ -248,22 +249,23 @@ mod hooks {
     const PHOTOS: usize = 0x30_5C70;
     static PHOTOS_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
     type Photos = unsafe extern "system" fn(usize, usize, usize, usize, usize) -> usize;
-    /// Where its Vehicles page (`FUN_18021fc60`) asks for its cars' photos returns to; there the
-    /// out `Vec` is at +0x590 of its frame, and the cars' records (0x70 each, the key at +0x60) at
-    /// +0x238 with their count at +0x240.
-    const VEHICLES_ASK: usize = 0x22_0B9A;
-    const OUT_IN_FRAME: usize = 0x590;
-    const RECORDS_IN_FRAME: usize = 0x238;
+    /// The cars' records its Vehicles page (`FUN_18021fc60`) asks for their photos from: 0x70
+    /// bytes each, the photo's key at +0x60 and the car's name a `String` among the rest, in its
+    /// frame on the stack above ours. 0.4.0 does not say where (its frame differs by caller), so
+    /// they are found by their keys.
     const RECORD: usize = 0x70;
     const KEY_IN_RECORD: usize = 0x60;
-    /// Whether a car's record was told in the log (once, to check what it holds).
-    static RECORD_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// How far up the stack the records' pointer is looked for.
+    const STACK_LOOKED: usize = 0x4000;
+    /// Calls told in the log (the first few, to check what 0.4.0 hands out).
+    static CALLS_SAID: AtomicUsize = AtomicUsize::new(0);
 
     unsafe extern "system" fn photos(out: usize, keys: usize, count: usize, d: usize, e: usize) -> usize {
         // SAFETY: the request as it was, with its own arguments.
         let original: Photos = unsafe { std::mem::transmute(PHOTOS_ORIGINAL.load(Ordering::Relaxed)) };
         let r = unsafe { original(out, keys, count, d, e) };
-        keep_photos(out, keys, count);
+        let here = 0usize;
+        keep_photos(out, keys, count, std::ptr::addr_of!(here) as usize);
         r
     }
 
@@ -272,65 +274,69 @@ mod hooks {
         read(at, 8).map(|b| usize::from_le_bytes(b.try_into().unwrap_or([0; 8])))
     }
 
-    /// The photos handed out for `keys` kept, and, asked by the Vehicles page, its cars' names.
-    fn keep_photos(out: usize, keys: usize, count: usize) {
+    /// The photos handed out for `keys` kept, and, where the cars' records are on the stack above
+    /// `sp`, each key's car's names.
+    fn keep_photos(out: usize, keys: usize, count: usize, sp: usize) {
         use crate::mods::classic::photos;
         if count == 0 || count > 512 || !plausible(keys) {
             return;
         }
         let Some(keys) = read(keys, count * 8).map(|b| b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8]))).collect::<Vec<_>>()) else { return };
         let (Some(ptr), Some(len)) = (word(out + 8), word(out + 16)) else { return };
-        // Only a whole answer is in the keys' order.
+        let said = CALLS_SAID.fetch_add(1, Ordering::Relaxed) < 6;
+        if said {
+            let first = (plausible(ptr) && len > 0).then(|| (word(ptr), word(ptr + 8)));
+            tracing::info!(count, len, keys = ?keys.iter().take(4).map(|k| format!("{k:#x}")).collect::<Vec<_>>(), first = ?first, "homestead 0.4.0: its photos asked for");
+        }
+        // Each photo in the keys' order, as an `Arc` of its pixels (two counts, then the picture).
+        let mut kept = 0;
         if len == count && plausible(ptr) {
             for (i, key) in keys.iter().enumerate() {
                 if photos::has(*key) {
                     continue;
                 }
-                let (Some(arc), Some(bytes)) = (word(ptr + i * 16), word(ptr + i * 16 + 8)) else { continue };
-                if bytes != photos::WIDTH * photos::HEIGHT * 4 || !plausible(arc) {
+                let Some(arc) = word(ptr + i * 16).filter(|a| plausible(*a)) else { continue };
+                if !word(arc).is_some_and(|strong| (1..1 << 20).contains(&strong)) {
                     continue;
                 }
-                // The `Arc`'s two counts, then the picture.
-                if let Some(px) = read(arc + 16, bytes) {
+                if let Some(px) = read(arc + 16, photos::WIDTH * photos::HEIGHT * 4) {
                     photos::put(*key, px.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect());
+                    kept += 1;
                 }
             }
         }
-        // Asked by the Vehicles page: its frame holds the cars' records, with their names.
-        use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
-        let base = BASE.load(Ordering::Relaxed);
-        let mut frames = [std::ptr::null_mut(); 4];
-        // SAFETY: into our array of that many frames.
-        let n = unsafe { RtlCaptureStackBackTrace(0, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) } as usize;
-        if base == 0 || !frames[..n.min(4)].iter().any(|&f| f as usize == base + VEHICLES_ASK) {
+        // The records: a pointer above us on the stack to `count` of them with these keys.
+        let Some(stack) = read(sp, STACK_LOOKED) else { return };
+        let records = stack.chunks_exact(8).map(|c| usize::from_le_bytes(c.try_into().unwrap_or([0; 8]))).find(|&at| {
+            plausible(at) && (0..count.min(3)).all(|i| word(at + i * RECORD + KEY_IN_RECORD) == Some(keys[i] as usize))
+        });
+        let Some(records) = records else {
+            if said {
+                tracing::info!(kept, "homestead 0.4.0: its photos' cars not found on the stack");
+            }
             return;
-        }
-        let frame = out.wrapping_sub(OUT_IN_FRAME);
-        let (Some(records), Some(many)) = (word(frame + RECORDS_IN_FRAME), word(frame + RECORDS_IN_FRAME + 8)) else { return };
-        if many != count || !plausible(records) {
-            return;
-        }
-        let Some(all) = read(records, many * RECORD) else { return };
+        };
+        let Some(all) = read(records, count * RECORD) else { return };
+        let mut names = Vec::new();
         for (i, rec) in all.chunks_exact(RECORD).enumerate() {
             let w = |o: usize| usize::from_le_bytes(rec[o..o + 8].try_into().unwrap_or([0; 8]));
-            let key = w(KEY_IN_RECORD) as u64;
-            if key != keys[i] {
-                return;
+            let key = keys[i];
+            if w(KEY_IN_RECORD) as u64 != key {
+                continue;
             }
             // Its texts: each a `String` (capacity, pointer, length) somewhere in the record.
-            let mut names = Vec::new();
             for o in (0..=RECORD - 24).step_by(8) {
                 let (cap, p, l) = (w(o), w(o + 8), w(o + 16));
                 if (1..=96).contains(&l) && cap >= l && cap < 1 << 20 && plausible(p) {
                     if let Some(t) = read(p, l).and_then(|b| String::from_utf8(b).ok()).filter(|t| t.chars().all(|c| !c.is_control())) {
                         photos::name(key, &t);
-                        names.push((o, t));
+                        names.push(t);
                     }
                 }
             }
-            if !RECORD_SAID.swap(true, Ordering::Relaxed) {
-                tracing::info!(cars = many, key = %format!("{key:#x}"), texts = ?names, "homestead 0.4.0: its Vehicles page asked for its cars' photos");
-            }
+        }
+        if said {
+            tracing::info!(kept, names = ?names, "homestead 0.4.0: its photos' cars named");
         }
     }
 
