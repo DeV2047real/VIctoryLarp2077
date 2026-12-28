@@ -631,8 +631,81 @@ pub fn is_tile(bytes: &[u8]) -> bool {
         && !bytes.windows(SCREEN.len()).any(|w| w == SCREEN)
 }
 
-/// Every circle named [`TILE_FOCUS`] in `bytes` made a square with rounded corners; `None` if
-/// there is none, or it already has corners.
+/// The tile's picture, and how its margins are in the Real iPhone's tile: 8 in from the tile's
+/// 144 on every side, with the frame 2 in from the sides and 8 from the top and bottom.
+const TILE_PICTURE: &[u8] = b"IMG_App_Icon";
+const THEIR_PICTURE: [f64; 4] = [8.0, 8.0, 8.0, 8.0];
+const THEIR_FRAME: [f64; 4] = [2.0, 8.0, 2.0, 8.0];
+/// The Real iPhone's pictures have a clear border inside them (their art is about 84% of the
+/// picture), so the art sits well inside the frame. Ours, 4 out past the tile on each side
+/// (152), puts the art at about the 128 of our dock icons; the frame as ours have it, 2 wider
+/// than that on each side.
+const OUR_PICTURE: [f64; 4] = [-4.0, -4.0, -4.0, -4.0];
+const OUR_FRAME: [f64; 4] = [6.0, 8.0, 6.0, 8.0];
+const MARGINS: [&[u8]; 4] = [b"leftMargin", b"topMargin", b"rightMargin", b"bottomMargin"];
+
+/// An element's four margins, when each is a number as the title stores it.
+fn margins(e: &mut Element) -> Option<[&mut Element; 4]> {
+    let params = child(e, b"LayoutParams")?;
+    let mut found: [Option<&mut Element>; 4] = [None, None, None, None];
+    for k in params.kids.iter_mut() {
+        let Node::Element(m) = k else { continue };
+        if let Some(i) = MARGINS.iter().position(|n| m.name == *n) {
+            if m.kind == 4 && m.value.len() == 8 && found[i].is_none() {
+                found[i] = Some(m);
+            }
+        }
+    }
+    let [a, b, c, d] = found;
+    Some([a?, b?, c?, d?])
+}
+
+fn read(m: &[&mut Element; 4]) -> [f64; 4] {
+    m.each_ref().map(|e| f64::from_le_bytes(e.value[..8].try_into().unwrap()))
+}
+
+fn set(m: [&mut Element; 4], to: [f64; 4]) {
+    for (e, v) in m.into_iter().zip(to) {
+        e.value = v.to_le_bytes().to_vec();
+    }
+}
+
+/// In each tile laid out as the Real iPhone's ([`THEIR_PICTURE`], [`THEIR_FRAME`]), the picture
+/// made larger and the frame square around it; how many tiles were changed. A tile laid out
+/// otherwise (the title's own, or one already changed) is left as it is.
+fn fit_pictures(kids: &mut [Node]) -> usize {
+    let mut done = 0;
+    for k in kids.iter_mut() {
+        let Node::Element(e) = k else { continue };
+        done += fit_pictures(&mut e.kids);
+        let Some(list) = child(e, b"Children") else { continue };
+        let named_item = |n: &Node, name: &[u8]| matches!(n, Node::Element(c) if c.name == b"Item" && c.child(b"Name").and_then(Element::text) == Some(name));
+        let Some(f) = list.kids.iter().position(|n| named_item(n, TILE_FOCUS)) else { continue };
+        // The picture is inside the tile's icon panel, beside the frame.
+        let p = list.kids.iter().position(|n| {
+            let Node::Element(c) = n else { return false };
+            c.child(b"Children").is_some_and(|ch| ch.kids.iter().any(|g| named_item(g, TILE_PICTURE)))
+        });
+        let Some(p) = p else { continue };
+        let (lo, hi) = list.kids.split_at_mut(f.max(p));
+        let (frame, panel) = if f < p { (&mut lo[f], &mut hi[0]) } else { (&mut hi[0], &mut lo[p]) };
+        let (Node::Element(frame), Node::Element(panel)) = (frame, panel) else { continue };
+        let Some(pictures) = child(panel, b"Children") else { continue };
+        let Some(Node::Element(picture)) = pictures.kids.iter_mut().find(|g| named_item(g, TILE_PICTURE)) else { continue };
+        let (Some(fm), Some(pm)) = (margins(frame), margins(picture)) else { continue };
+        if read(&fm) != THEIR_FRAME || read(&pm) != THEIR_PICTURE {
+            continue;
+        }
+        set(fm, OUR_FRAME);
+        set(pm, OUR_PICTURE);
+        done += 1;
+    }
+    done
+}
+
+/// Every circle named [`TILE_FOCUS`] in `bytes` made a square with rounded corners, and the
+/// pictures of a tile laid out as the Real iPhone's made to fill its frame ([`fit_pictures`]);
+/// `None` if there is nothing to change, or a circle already has corners.
 pub fn round_tiles(bytes: &[u8]) -> Option<Vec<u8>> {
     fn walk(kids: &mut [Node], done: &mut usize, clash: &mut bool) {
         for k in kids {
@@ -656,6 +729,9 @@ pub fn round_tiles(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut doc = rbf::parse(bytes)?;
     let (mut done, mut clash) = (0, false);
     walk(&mut doc.kids, &mut done, &mut clash);
+    if !clash {
+        done += fit_pictures(&mut doc.kids);
+    }
     if done == 0 || clash {
         return None;
     }
@@ -716,6 +792,64 @@ mod tests {
         let icon = found.iter().find(|e| e.child(b"Name").and_then(Element::text) == Some(&b"CIRC_Icon"[..])).unwrap();
         assert!(ty(icon).starts_with(b"UICircle"));
         // Once is enough: a rounded one is not rounded again.
+        assert!(round_tiles(&out).is_none());
+    }
+
+    fn sides(at: [f64; 4]) -> Node {
+        let mut kids: Vec<Node> = MARGINS.iter().zip(at).map(|(n, v)| number(std::str::from_utf8(n).unwrap(), v)).collect();
+        kids.push(text("horizontalAlignment", "HALIGN_STRETCH"));
+        el("LayoutParams", kids)
+    }
+
+    /// A tile laid out as the Real iPhone's.
+    fn their_tile() -> Vec<u8> {
+        let frame = class("Item", "UIRectangle", vec![sides(THEIR_FRAME), text("Name", "CIRC_App_Highlight"), corners(36.0)]);
+        let shadow = class("Item", "UIImage", vec![filling(), text("Name", "IMG_App_Icon_DropShadow")]);
+        let picture = class("Item", "UIImage", vec![sides(THEIR_PICTURE), text("Name", "IMG_App_Icon")]);
+        let panel = class("Item", "rage__fwuiPanel", vec![filling(), text("Name", "PAN_Icon"), el("Children", vec![shadow, picture])]);
+        let tile = class("Item", "rage__fwuiPanel", vec![text("Name", "PAN_AppTile"), el("Children", vec![frame, panel])]);
+        rbf::write(&Doc { version: None, kids: vec![tile] }).unwrap()
+    }
+
+    fn margins_of(out: &[u8], name: &[u8]) -> [f64; 4] {
+        fn find<'a>(kids: &'a mut [Node], name: &[u8]) -> Option<&'a mut Element> {
+            for k in kids {
+                let Node::Element(e) = k else { continue };
+                if e.name == b"Item" && e.child(b"Name").and_then(Element::text) == Some(name) {
+                    return Some(e);
+                }
+                if let Some(f) = find(&mut e.kids, name) {
+                    return Some(f);
+                }
+            }
+            None
+        }
+        let mut doc = rbf::parse(out).unwrap();
+        read(&margins(find(&mut doc.kids, name).unwrap()).unwrap())
+    }
+
+    #[test]
+    fn the_real_iphone_s_pictures_fill_a_square_frame() {
+        let bytes = their_tile();
+        assert!(is_tile(&bytes));
+        let out = round_tiles(&bytes).unwrap();
+        assert_eq!(out.len(), bytes.len());
+        assert_eq!(margins_of(&out, b"CIRC_App_Highlight"), OUR_FRAME);
+        assert_eq!(margins_of(&out, b"IMG_App_Icon"), OUR_PICTURE);
+        // Once is enough.
+        assert!(round_tiles(&out).is_none());
+    }
+
+    /// The Real iPhone's own tile (`LARP_PHONE_TILE` names it; game data, so never in the
+    /// repository).
+    #[test]
+    #[ignore]
+    fn the_real_iphone_s_own_tile() {
+        let bytes = std::fs::read(std::env::var_os("LARP_PHONE_TILE").expect("LARP_PHONE_TILE")).unwrap();
+        let out = round_tiles(&bytes).unwrap();
+        assert_eq!(out.len(), bytes.len());
+        assert_eq!(margins_of(&out, b"CIRC_App_Highlight"), OUR_FRAME);
+        assert_eq!(margins_of(&out, b"IMG_App_Icon"), OUR_PICTURE);
         assert!(round_tiles(&out).is_none());
     }
 
