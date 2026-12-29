@@ -227,6 +227,14 @@ fn words(name: &str, at: Node, style: &str, key: &str) -> Node {
 
 /// The side of the drawings' box: the picture's place in an app's tile (144, its picture 8 in).
 const BOX: f64 = 128.0;
+/// The box an icon of the dock is drawn in. The dock is drawn about an eighth taller than wide
+/// beside the tiles (Safari's 128 square was 68 by 76 in play, the tiles' pictures square), so
+/// its box is that much wider than tall, and as large as the tiles' pictures on the screen.
+const DOCK_ICON_W: f64 = 140.0;
+const DOCK_ICON_H: f64 = 124.0;
+/// The dock's frame's corners, across and down, so that they are round on the screen.
+const DOCK_FRAME_RX: f64 = 32.0;
+const DOCK_FRAME_RY: f64 = 28.0;
 /// The icons, from the user's SVGs of Safari and Spotify (SVG Repo), in iOS's shape as the Real
 /// iPhone's pictures fill the same place: a square with rounded corners, its radius over side as
 /// iOS has it (about 0.22, so 29 on 128). Safari's blue goes from light at the top to deep at the
@@ -341,19 +349,21 @@ fn dock_band() -> Node {
     ])
 }
 
-/// An app's icon: `picture` (in a box of [`BOX`]) at `x` of a part of the dock `width` wide,
+/// An app's icon: `picture` (drawn in a box of [`BOX`], put in one of [`DOCK_ICON_W`] by
+/// [`DOCK_ICON_H`]) at `x` of a part of the dock `width` wide,
 /// which is what takes the focus and opens the app.
 fn icon(app: &App, width: f64, x: f64, picture: Vec<Node>) -> Node {
-    let top = (DOCK_H - BOX) / 2.0;
+    let top = (DOCK_H - DOCK_ICON_H) / 2.0;
     let frame = outline(
         "CIRC_App_Highlight",
-        placed(x - 2.0, top, BOX + 4.0, BOX),
+        placed(x - 2.0, top - 2.0, DOCK_ICON_W + 4.0, DOCK_ICON_H + 4.0),
         "COLOR_WHITE",
         None,
         FRAME,
         FRAME_RADIUS,
         vec![bindings(vec![follows("Visible", "^.^.BehaviorSet.Behaviors.focusable.Focused", false)])],
     );
+    let frame = oval_corners(frame, DOCK_FRAME_RX, DOCK_FRAME_RY);
     let mut drawn = vec![frame];
     drawn.extend(picture.into_iter().map(|p| shifted(p, x, top)));
     panel(vec![
@@ -364,11 +374,20 @@ fn icon(app: &App, width: f64, x: f64, picture: Vec<Node>) -> Node {
     ])
 }
 
+/// `node`'s corners made `rx` across and `ry` down.
+fn oval_corners(node: Node, rx: f64, ry: f64) -> Node {
+    let Node::Element(mut e) = node else { return node };
+    if let Some(r) = child(&mut e, b"RadiusProperties") {
+        r.kids = vec![number("RadiusX", rx), number("RadiusY", ry)];
+    }
+    Node::Element(e)
+}
+
 /// A drawing placed in the picture's box, put at `(x, y)` of the icon.
 fn shifted(node: Node, x: f64, y: f64) -> Node {
     let Node::Element(mut e) = node else { return node };
     if let Some(l) = child(&mut e, b"LayoutParams") {
-        l.kids = match placed(x, y, BOX, BOX) {
+        l.kids = match placed(x, y, DOCK_ICON_W, DOCK_ICON_H) {
             Node::Element(p) => p.kids,
             Node::Text(_) => unreachable!("an element"),
         };
@@ -404,7 +423,7 @@ fn dock() -> Node {
     }));
     let half = DOCK_W / 2.0;
     let icons = vec![
-        icon(&BROWSER, half, half - ICON_GAP / 2.0 - BOX, browser),
+        icon(&BROWSER, half, half - ICON_GAP / 2.0 - DOCK_ICON_W, browser),
         icon(&SPOTIFY, DOCK_W - half, ICON_GAP / 2.0, spotify),
     ];
     class(
@@ -615,9 +634,9 @@ fn screen(doc: &mut rbf::Doc) -> Option<&mut Element> {
 /// Whether the file is the home screen itself: other screens of the phone name it too.
 /// The focus frame of an app's tile: the title draws a circle, ours is a square with rounded
 /// corners like the icons (Real Florida's iPhone icons, and iOS's own): radius over side as iOS
-/// has it (about 0.22), on our frame of 108.
+/// has it (about 0.22), on our frame of 114.
 pub const TILE_FOCUS: &[u8] = b"CIRC_App_Highlight";
-const TILE_RADIUS: f64 = 24.0;
+const TILE_RADIUS: f64 = 26.0;
 
 fn corners(radius: f64) -> Node {
     el("RadiusProperties", vec![number("RadiusX", radius), number("RadiusY", radius)])
@@ -636,12 +655,13 @@ pub fn is_tile(bytes: &[u8]) -> bool {
 const TILE_PICTURE: &[u8] = b"IMG_App_Icon";
 const THEIR_PICTURE: [f64; 4] = [8.0, 8.0, 8.0, 8.0];
 const THEIR_FRAME: [f64; 4] = [2.0, 8.0, 2.0, 8.0];
-/// The Real iPhone's pictures have a clear border inside them (their art is about 75% of the
-/// picture, as seen in play: a picture of 176 gave art of about 131, too big for the grid's
-/// pitch of 144). Ours, 2 in from the tile on each side (140), puts the art at about 104, near
-/// iOS's icon to pitch (about 0.72); the frame hugs the art, 18 in on each side (108).
-const OUR_PICTURE: [f64; 4] = [2.0, 2.0, 2.0, 2.0];
-const OUR_FRAME: [f64; 4] = [18.0, 18.0, 18.0, 18.0];
+/// The picture's texture (the Real iPhone's are 128 square, their art to the edges) is drawn at
+/// its own size unless the picture stretches it: the title's tile gives it stretch parameters
+/// with no stretch, so its margins never changed what is seen (176 and 140 drew the same 128, as
+/// seen in play). Ours stretches it ([`fill`]) to 16 in on each side (112), a little smaller than
+/// the title's, and the frame on its edge, 15 in (114).
+const OUR_PICTURE: [f64; 4] = [16.0, 16.0, 16.0, 16.0];
+const OUR_FRAME: [f64; 4] = [15.0, 15.0, 15.0, 15.0];
 const MARGINS: [&[u8]; 4] = [b"leftMargin", b"topMargin", b"rightMargin", b"bottomMargin"];
 
 /// An element's four margins, when each is a number as the title stores it.
@@ -710,6 +730,7 @@ fn fit_pictures(kids: &mut [Node]) -> usize {
             continue;
         }
         set(pm, OUR_PICTURE);
+        fill(picture);
         match margins(frame) {
             Some(fm) => set(fm, OUR_FRAME),
             None => {
@@ -721,6 +742,19 @@ fn fit_pictures(kids: &mut [Node]) -> usize {
         done += 1;
     }
     done
+}
+
+/// The picture's texture stretched to its box: its stretch parameters given a stretch, or the
+/// parameters added.
+fn fill(picture: &mut Element) {
+    match child(picture, b"SpecializedLayoutParams") {
+        Some(params) => {
+            if params.child(b"Stretch").is_none() {
+                params.kids.push(text("Stretch", "FILL"));
+            }
+        }
+        None => picture.kids.push(stretch()),
+    }
 }
 
 /// Every circle named [`TILE_FOCUS`] in `bytes` made a square with rounded corners, and the
@@ -848,14 +882,23 @@ mod tests {
         read(&margins(find(&mut doc.kids, name).unwrap()).unwrap())
     }
 
+    /// The stretch the tile's picture has.
+    fn stretch_of(out: &[u8]) -> Option<Vec<u8>> {
+        let doc = rbf::parse(out).unwrap();
+        let mut found = Vec::new();
+        all(&doc.kids, &mut found);
+        let picture = found.into_iter().find(|e| named(e, TILE_PICTURE)).unwrap();
+        picture.child(b"SpecializedLayoutParams")?.child(b"Stretch")?.text().map(<[u8]>::to_vec)
+    }
+
     #[test]
     fn the_real_iphone_s_pictures_fill_a_square_frame() {
         let bytes = their_tile();
         assert!(is_tile(&bytes));
         let out = round_tiles(&bytes).unwrap();
-        assert_eq!(out.len(), bytes.len());
         assert_eq!(margins_of(&out, b"CIRC_App_Highlight"), OUR_FRAME);
         assert_eq!(margins_of(&out, b"IMG_App_Icon"), OUR_PICTURE);
+        assert_eq!(stretch_of(&out).as_deref(), Some(b"FILL".as_slice()));
         // Once is enough.
         assert!(round_tiles(&out).is_none());
     }
@@ -877,6 +920,7 @@ mod tests {
         let out = round_tiles(&bytes).unwrap();
         assert_eq!(margins_of(&out, b"CIRC_App_Highlight"), OUR_FRAME);
         assert_eq!(margins_of(&out, b"IMG_App_Icon"), OUR_PICTURE);
+        assert_eq!(stretch_of(&out).as_deref(), Some(b"FILL".as_slice()));
         assert!(round_tiles(&out).is_none());
     }
 
@@ -891,6 +935,7 @@ mod tests {
         assert_eq!(out.len().to_string().len(), bytes.len().to_string().len());
         assert_eq!(margins_of(&out, b"CIRC_App_Highlight"), OUR_FRAME);
         assert_eq!(margins_of(&out, b"IMG_App_Icon"), OUR_PICTURE);
+        assert_eq!(stretch_of(&out).as_deref(), Some(b"FILL".as_slice()));
         assert!(round_tiles(&out).is_none());
         if let Some(o) = std::env::var_os("LARP_GAME_TILE_OUT") {
             std::fs::write(o, &out).unwrap();
@@ -904,7 +949,7 @@ mod tests {
     fn the_real_iphone_s_own_tile() {
         let bytes = std::fs::read(std::env::var_os("LARP_PHONE_TILE").expect("LARP_PHONE_TILE")).unwrap();
         let out = round_tiles(&bytes).unwrap();
-        assert_eq!(out.len(), bytes.len());
+        assert_eq!(out.len().to_string().len(), bytes.len().to_string().len());
         assert_eq!(margins_of(&out, b"CIRC_App_Highlight"), OUR_FRAME);
         assert_eq!(margins_of(&out, b"IMG_App_Icon"), OUR_PICTURE);
         assert!(round_tiles(&out).is_none());
