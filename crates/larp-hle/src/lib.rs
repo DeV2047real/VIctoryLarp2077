@@ -43,6 +43,7 @@ pub mod pauselayout;
 pub mod pausemenu;
 pub mod phonelayout;
 pub mod browser;
+pub mod modapp;
 mod registry;
 pub mod rainrange;
 pub mod rbf;

@@ -16,6 +16,7 @@ pub mod textures;
 pub mod homestead;
 mod prompts;
 pub mod vise_abi;
+pub mod vise_gameui;
 
 static MFG_LOADED: AtomicBool = AtomicBool::new(false);
 
@@ -303,9 +304,14 @@ mod xinput {
                         continue;
                     }
                     let symbol = unsafe { std::ffi::CStr::from_ptr((base + entry as usize + 2) as *const std::ffi::c_char) };
-                    if symbol.to_bytes() != b"GetProcAddress" {
-                        continue;
-                    }
+                    // GetProcAddress for XInput and VISE's core; GetModuleHandle for the core
+                    // (`super::vise_gameui`).
+                    let ours = match symbol.to_bytes() {
+                        b"GetProcAddress" => get_proc as *const () as usize,
+                        b"GetModuleHandleW" => module_w as *const () as usize,
+                        b"GetModuleHandleA" => module_a as *const () as usize,
+                        _ => continue,
+                    };
                     let slot = (base + slots + i * 8) as *mut usize;
                     let mut old = 0;
                     // SAFETY: the module's own import slot, made writable for the one write.
@@ -314,7 +320,7 @@ mod xinput {
                             continue;
                         }
                         REAL_GET_PROC.store(windows_sys::Win32::System::LibraryLoader::GetProcAddress as *const () as usize, Ordering::Relaxed);
-                        slot.write(get_proc as *const () as usize);
+                        slot.write(ours);
                         VirtualProtect(slot.cast(), 8, old, &mut old);
                     }
                     hooked = true;
@@ -411,7 +417,35 @@ mod xinput {
         })
     }
 
+    /// `GetModuleHandleW`: VISE's core is the runner's stand-in (`super::vise_gameui`).
+    unsafe extern "system" fn module_w(name: *const u16) -> usize {
+        if !name.is_null() {
+            // SAFETY: the caller's NUL-terminated name.
+            let wide = unsafe { std::slice::from_raw_parts(name, (0..).take_while(|&i| *name.add(i) != 0).count()) };
+            if let Some(core) = super::vise_gameui::core_module(String::from_utf16_lossy(wide).as_bytes()) {
+                return core;
+            }
+        }
+        // SAFETY: the real function, with the caller's argument.
+        unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(name) as usize }
+    }
+
+    /// `GetModuleHandleA`, as [`module_w`].
+    unsafe extern "system" fn module_a(name: *const u8) -> usize {
+        // SAFETY: the caller's NUL-terminated name.
+        if !name.is_null() && let Some(core) = super::vise_gameui::core_module(unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_bytes()) {
+            return core;
+        }
+        // SAFETY: the real function, with the caller's argument.
+        unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(name) as usize }
+    }
+
     unsafe extern "system" fn get_proc(module: usize, name: *const u8) -> usize {
+        // VISE's core's exports, when the module is its stand-in.
+        // SAFETY: a name pointer (not an ordinal) is the caller's NUL-terminated name.
+        if name as usize > 0xFFFF && let Some(ours) = super::vise_gameui::export(module, unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_bytes()) {
+            return ours;
+        }
         // SAFETY: the import's own function, saved before it was replaced.
         let real: GetProc = unsafe { std::mem::transmute(REAL_GET_PROC.load(Ordering::Relaxed)) };
         let found = unsafe { real(module, name) };
@@ -599,12 +633,29 @@ fn mod_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// [nvfix] The icon of a mod's phone app in the dock (`larp_hle::modapp`): the first mods
+/// folder's `larp-dock-icon.txt` (`larp_hle::phonelayout::parse_icon`). None: the dock is the
+/// runner's two apps.
+fn dock_icon(dirs: &[PathBuf]) {
+    let Some(path) = dirs.iter().map(|d| d.join("larp-dock-icon.txt")).find(|p| p.is_file()) else { return };
+    match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| larp_hle::phonelayout::parse_icon(&t)) {
+        Ok(shapes) => {
+            let n = shapes.len();
+            if larp_hle::phonelayout::dock_icon(shapes) {
+                tracing::info!(path = %path.display(), shapes = n, "mod: a mod's app's icon for the phone's dock");
+            }
+        }
+        Err(e) => tracing::warn!(path = %path.display(), "mod: the dock icon is not read: {e}"),
+    }
+}
+
 /// Loads `.dll` and `.asi` mods from `<larp-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\larp\mods`.
 pub fn load_mods() {
     if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         return;
     }
     let dirs = mod_dirs();
+    dock_icon(&dirs);
 
     let mut seen_names: HashSet<String> = HashSet::new();
     let mut dlls: Vec<PathBuf> = Vec::new();

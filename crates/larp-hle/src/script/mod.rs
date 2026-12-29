@@ -95,7 +95,19 @@ pub fn image_base() -> usize {
 
 /// A native's hash by its name (`ENTITY::GET_ENTITY_COORDS`), case as in the table.
 pub fn hash_of(name: &str) -> Option<u64> {
-    natives::NATIVES.iter().find(|n| n.0.eq_ignore_ascii_case(name)).map(|n| n.1)
+    static BY_NAME: std::sync::OnceLock<std::collections::HashMap<String, u64>> = std::sync::OnceLock::new();
+    let names = BY_NAME.get_or_init(|| natives::NATIVES.iter().map(|n| (n.0.to_ascii_uppercase(), n.1)).collect());
+    names.get(&name.to_ascii_uppercase()).copied()
+}
+
+/// The table's entry for `hash` (it is sorted by hash).
+fn entry(hash: u64) -> Option<&'static (&'static str, u64, usize)> {
+    natives::NATIVES.binary_search_by_key(&hash, |n| n.1).ok().map(|i| &natives::NATIVES[i])
+}
+
+/// Whether the title has native `hash` (the table knows its handler).
+pub fn known(hash: u64) -> bool {
+    entry(hash).is_some()
 }
 
 fn handler(hash: u64) -> Option<usize> {
@@ -103,7 +115,7 @@ fn handler(hash: u64) -> Option<usize> {
     if base == 0 {
         return None;
     }
-    natives::NATIVES.iter().find(|n| n.1 == hash).map(|n| base + n.2)
+    entry(hash).map(|n| base + n.2)
 }
 
 #[repr(C)]
@@ -367,12 +379,13 @@ mod tests {
     #[test]
     fn natives_table_is_sorted_unique_and_has_what_ports_need() {
         let mut seen = std::collections::HashSet::new();
+        assert!(natives::NATIVES.windows(2).all(|w| w[0].1 < w[1].1), "sorted by hash");
         for (name, hash, rva) in natives::NATIVES {
             assert!(seen.insert(*hash), "{name}");
             assert!(*rva > 0x1000 && *rva < 0x0B00_0000, "{name}");
         }
         for name in ["MISC::GET_FRAME_COUNT", "LOCALIZATION::GET_CURRENT_LANGUAGE", "ENTITY::GET_ENTITY_COORDS", "VEHICLE::IS_VEHICLE_IN_BURNOUT"] {
-            assert!(hash_of(name).is_some(), "{name}");
+            assert!(hash_of(name).is_some_and(known), "{name}");
         }
     }
 

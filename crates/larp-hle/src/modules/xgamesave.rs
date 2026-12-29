@@ -487,6 +487,8 @@ fn io_error(dir: &Path, e: &std::io::Error) -> HRESULT {
 impl Update {
     /// Applies the update as one new version of the container.
     fn submit(&self) -> HRESULT {
+        // A story save takes mods' blobs with it (`super::saveblobs`).
+        let mods = super::saveblobs::writes(&self.name, &self.changes);
         let _saves = saves_lock();
         let current = match current(&self.dir) {
             Ok(v) => v,
@@ -505,7 +507,7 @@ impl Update {
                 kept.map(|(i, n)| (n.as_str(), Source::Kept(v.blob(i))))
             })
             .collect();
-        for (name, data) in &self.changes {
+        for (name, data) in self.changes.iter().chain(&mods) {
             blobs.retain(|(n, _)| n != name);
             if let Some(data) = data {
                 blobs.push((name, Source::Data(data)));
@@ -524,7 +526,7 @@ impl Update {
         }
         let replaced: u64 = current.as_ref().map_or(0, |v| {
             let sizes = v.sizes();
-            let changed = sizes.iter().filter(|(n, _)| self.changes.iter().any(|(c, _)| c == n));
+            let changed = sizes.iter().filter(|(n, _)| self.changes.iter().chain(&mods).any(|(c, _)| c == n));
             changed.map(|(_, size)| size).sum()
         });
         let root = self.dir.parent().unwrap_or(&self.dir);
@@ -601,8 +603,33 @@ fn delete(root: &Path, name: &str) -> HRESULT {
     S_OK
 }
 
-/// Reads the named blobs (all of them for `None`) of a container.
+/// Reads the named blobs (all of them for `None`) of a container. A story save's data read is a
+/// load: mods' blobs are read from the same container then (`super::saveblobs`).
 fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8>)>, HRESULT> {
+    let load = super::saveblobs::story(&c.name) && names.as_ref().is_none_or(|n| n.iter().any(|n| n == "Save Game Data"));
+    let blobs = read_locked(c, names)?;
+    if load && blobs.iter().any(|(n, _)| n == "Save Game Data") {
+        super::saveblobs::loaded(&c.name, &c.dir, &read_one);
+    }
+    Ok(blobs)
+}
+
+/// One blob of container `name` in `dir`: `Ok(None)` when it has none of that name.
+fn read_one(name: &str, dir: &Path, blob: &str) -> Result<Option<Vec<u8>>, ()> {
+    let c = Container { name: name.to_owned(), dir: dir.to_owned() };
+    match read_locked(&c, Some(vec![blob.to_owned()])) {
+        Ok(mut blobs) => Ok(blobs.pop().map(|(_, d)| d)),
+        Err(BLOB_NOT_FOUND) => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// A mod's blob in the story save loaded last ([`super::saveblobs::get`]).
+pub fn mod_blob(name: &str) -> Result<super::saveblobs::Got, super::saveblobs::Refused> {
+    super::saveblobs::get(name, &read_one)
+}
+
+fn read_locked(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8>)>, HRESULT> {
     let _saves = saves_lock();
     let version = current_named(&c.dir, &c.name)
         .map_err(|e| io_error(&c.dir, &e))?
