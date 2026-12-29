@@ -6,6 +6,13 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Homestead as its author ships it, without the pause menu row.** Homestead (0.5.3 on) opens from its own key or
+  the touchpad hold, in play. The pause menu's Homestead row is gone, and with it everything the runner did for
+  Homestead in the pause menu: the "not paused" answers to its calls, rc25's page and 0.4.0's rc25 look, the tab
+  remap and Back handling of rc25's page, the wait for Homestead's pause hook and the draw recorder. What stays: its
+  wheel takes the DualSense's sticks (the XInput bridge now gives a mod the host pad's sticks), its pages are drawn
+  over a solid backdrop without the fade in, no mouse arrow while the pad is in use, and the DualSense icons in its
+  prompts.
 * **Numbered stream files no longer hide the asset they replace.** A file named `0x` plus 16 hex digits stands for
   the asset of that number. It was registered in that asset's place while the archives mounted, which registered
   it under its own name, so the stock asset went missing: with Real Brands' Nike shoes, people walked without

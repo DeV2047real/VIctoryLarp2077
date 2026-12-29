@@ -42,24 +42,6 @@ pub const fn joaat(key: &str) -> u32 {
 pub const OPTIONS: u32 = joaat(crate::pauselayout::OPTIONS_KEY);
 pub const EXIT: u32 = joaat(crate::pauselayout::EXIT_KEY);
 pub const ACHIEVEMENTS: u32 = joaat(crate::pauselayout::ACHIEVEMENTS_KEY);
-pub const HOMESTEAD: u32 = joaat(crate::pauselayout::HOMESTEAD_KEY);
-
-/// What opens Homestead's menu over the paused game (the runner's, set when Homestead is loaded):
-/// whether it will open.
-static HOMESTEAD_OPEN: OnceLock<fn() -> bool> = OnceLock::new();
-
-/// Homestead is loaded and its menu can open over the paused game: the pause menu gets its row,
-/// which calls `open`.
-pub fn set_homestead(open: fn() -> bool) {
-    if HOMESTEAD_OPEN.set(open).is_ok() {
-        tracing::info!("pause menu: Homestead row on");
-    }
-}
-
-/// Whether the pause menu gets the Homestead row.
-pub fn homestead_ready() -> bool {
-    on() && HOMESTEAD_OPEN.get().is_some()
-}
 
 /// Meritline's (merged build) "open the full page" export, once found.
 static MERITLINE: OnceLock<usize> = OnceLock::new();
@@ -176,10 +158,9 @@ static ENTRY_VTABLE: OnceLock<[usize; 6]> = OnceLock::new();
 static ENTRIES: OnceLock<[TextEntry; TEXTS.len()]> = OnceLock::new();
 
 /// Our texts in the title's screens: their label, and their key in our catalogs.
-const TEXTS: [(u32, &str); 8] = [
+const TEXTS: [(u32, &str); 7] = [
     (OPTIONS, "pause.options"),
     (ACHIEVEMENTS, "pause.achievements"),
-    (HOMESTEAD, "pause.homestead"),
     (EXIT, "pause.exit_game"),
     (joaat(crate::phonelayout::BROWSER.name_key), "phone.browser"),
     (BROWSER, "phone.opening"),
@@ -220,10 +201,10 @@ fn children(node: usize) -> Option<Vec<usize>> {
 }
 
 /// Which of our labels the text widgets under `node` carry: 1 Options, 2 Exit Game, 3 the
-/// browser's screen, 4 Spotify's, 5 Achievements, 6 Homestead, 0 none (or several, as a list holding
+/// browser's screen, 4 Spotify's, 5 Achievements, 0 none (or several, as a list holding
 /// both rows would).
 fn ours_below(at: &Addresses, node: usize) -> u8 {
-    fn visit(at: &Addresses, node: usize, depth: usize, found: &mut [bool; 6], texts: &mut usize) {
+    fn visit(at: &Addresses, node: usize, depth: usize, found: &mut [bool; 5], texts: &mut usize) {
         if node == 0 || depth > LABEL_DEPTH {
             return;
         }
@@ -235,7 +216,6 @@ fn ours_below(at: &Addresses, node: usize) -> u8 {
                 Some(BROWSER) => found[2] = true,
                 Some(SPOTIFY) => found[3] = true,
                 Some(ACHIEVEMENTS) => found[4] = true,
-                Some(HOMESTEAD) => found[5] = true,
                 _ => {}
             }
         }
@@ -243,16 +223,15 @@ fn ours_below(at: &Addresses, node: usize) -> u8 {
             visit(at, c, depth + 1, found, texts);
         }
     }
-    let (mut found, mut texts) = ([false; 6], 0);
+    let (mut found, mut texts) = ([false; 5], 0);
     visit(at, node, 0, &mut found, &mut texts);
     match found {
-        [true, false, false, false, false, false] => 1,
-        [false, true, false, false, false, false] => 2,
+        [true, false, false, false, false] => 1,
+        [false, true, false, false, false] => 2,
         // (The only text there: the whole phone screen holds it too, open or not.)
-        [false, false, true, false, false, false] if texts == 1 => 3,
-        [false, false, false, true, false, false] if texts == 1 => 4,
-        [false, false, false, false, true, false] => 5,
-        [false, false, false, false, false, true] => 6,
+        [false, false, true, false, false] if texts == 1 => 3,
+        [false, false, false, true, false] if texts == 1 => 4,
+        [false, false, false, false, true] => 5,
         _ => 0,
     }
 }
@@ -317,7 +296,7 @@ pub unsafe fn message(widget: usize, message: usize) {
 }
 
 /// An input event routed: A on one of our rows opens what it stands for. The press still goes on to the title
-/// (false), as a press on Homestead's row does: the row keeps the Settings row's selectable behaviour without its
+/// (false): the row keeps the Settings row's selectable behaviour without its
 /// link, so the title plays its select sound and the pad's rumble and goes nowhere. Always false: whether the title
 /// sees the event is never ours to take.
 ///
@@ -334,14 +313,10 @@ pub unsafe fn routing(event: usize) -> bool {
     }
     let row = FOCUSED.load(Ordering::Acquire);
     // The row picked must still be ours (its widget not reused for another since).
-    if !matches!(row, 1 | 2 | 5 | 6) || ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) != row {
+    if !matches!(row, 1 | 2 | 5) || ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) != row {
         return false;
     }
-    if row == 6 {
-        // Homestead's menu opens over the pause menu, which stays (the game paused).
-        let taken = HOMESTEAD_OPEN.get().is_some_and(|open| open());
-        tracing::info!(taken, "pause menu: Homestead pressed");
-    } else if row == 5 {
+    if row == 5 {
         // Meritline opens its full page over the pause menu on its next frame.
         let taken = meritline().is_some_and(|open| unsafe { open() } != 0);
         tracing::info!(taken, "pause menu: Achievements pressed");

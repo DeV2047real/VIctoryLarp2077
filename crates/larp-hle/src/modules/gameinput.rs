@@ -668,25 +668,7 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
         }
         (rest, Vec::new())
     } else {
-        let (mut pads, mut keys) = browser_input(pads, keys);
-        // [nvfix] Homestead's menu opened over the pause menu (the runner's row): the pad and the
-        // keys are its own (it reads them itself), and the title gets only Options.
-        if homestead::over_pause() {
-            for pad in pads.iter_mut().flatten() {
-                *pad = PadState { buttons: pad.buttons & MENU, ..PadState::default() };
-            }
-            keys.clear();
-        }
-        // [nvfix] Homestead's page takes the pad's Back itself (to the pause menu, not out of it).
-        let pressed = pads.iter().flatten().fold(0, |all, p| all | p.buttons);
-        let mut seen = pressed;
-        homestead::hold_back_from_title(&mut seen, B);
-        if pressed & B != seen & B {
-            for pad in pads.iter_mut().flatten() {
-                pad.buttons &= !B;
-            }
-        }
-        (pads, keys)
+        browser_input(pads, keys)
     }
 }
 
