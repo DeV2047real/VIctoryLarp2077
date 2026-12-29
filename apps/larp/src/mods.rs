@@ -14,6 +14,7 @@ pub(crate) mod classic;
 pub mod florida;
 pub mod stream;
 pub mod textures;
+pub mod homestead;
 mod hs040;
 mod prompts;
 mod record;
@@ -137,6 +138,8 @@ fn load_mod(path: &Path) -> Result<(), u32> {
         if path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("homestead")) {
             // SAFETY: Homestead just loaded; it draws only once its menu opens.
             unsafe { hs040::install(module as usize, path.parent()) };
+            // SAFETY: as above; a Homestead other than 0.4.0 with rc25's look is helped as it is.
+            unsafe { homestead::note(module as usize) };
         }
     }
     result.map(|_| ())
@@ -164,6 +167,7 @@ mod xinput {
     static REAL_STATE_EX: AtomicUsize = AtomicUsize::new(0);
     static PACKET: AtomicU32 = AtomicU32::new(1);
     static LAST: AtomicU32 = AtomicU32::new(u32::MAX);
+    static LAST_STICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
     const XINPUT: [&str; 3] = ["xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"];
 
@@ -522,16 +526,22 @@ mod xinput {
             buttons &= !0x0400;
         }
         let (lt, rt) = larp_hle::modules::gameinput::xinput_triggers();
+        let sticks = larp_hle::modules::gameinput::xinput_sticks();
         let now = u32::from(buttons) | u32::from(lt) << 16 | u32::from(rt) << 24;
-        if LAST.swap(now, Ordering::Relaxed) != now {
+        let moved = sticks.iter().enumerate().fold(0u64, |all, (i, &v)| all | u64::from(v as u16) << (16 * i));
+        if (LAST.swap(now, Ordering::Relaxed) != now) | (LAST_STICKS.swap(moved, Ordering::Relaxed) != moved) {
             PACKET.fetch_add(1, Ordering::Relaxed);
         }
-        // XINPUT_STATE: the packet number, then XINPUT_GAMEPAD (buttons, triggers, sticks at rest).
+        // XINPUT_STATE: the packet number, then XINPUT_GAMEPAD (buttons, triggers, then the sticks:
+        // a mod's wheel is pointed at with one, as Homestead's is).
         let mut state = [0u8; 16];
         state[..4].copy_from_slice(&PACKET.load(Ordering::Relaxed).to_le_bytes());
         state[4..6].copy_from_slice(&buttons.to_le_bytes());
         state[6] = lt;
         state[7] = rt;
+        for (i, v) in sticks.iter().enumerate() {
+            state[8 + 2 * i..10 + 2 * i].copy_from_slice(&v.to_le_bytes());
+        }
         // SAFETY: the caller's XINPUT_STATE, 16 bytes.
         unsafe { std::ptr::copy_nonoverlapping(state.as_ptr(), out, 16) };
         0

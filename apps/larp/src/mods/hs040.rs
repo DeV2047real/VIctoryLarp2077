@@ -138,7 +138,7 @@ fn plausible(v: usize) -> bool {
 }
 
 #[cfg(windows)]
-pub use hooks::{install, open_menu, quick_hold, rc25_look};
+pub use hooks::{import, install, is_040, open_menu, quick_hold, rc25_look};
 
 #[cfg(windows)]
 mod hooks {
@@ -174,6 +174,12 @@ mod hooks {
         CLASSIC.load(Ordering::Relaxed)
     }
 
+    /// Whether the Homestead loaded is 0.4.0 and its painter is ours (its menu is the runner's
+    /// business: another Homestead's is `mods::homestead`'s).
+    pub fn is_040() -> bool {
+        ORIGINAL.load(Ordering::Relaxed) != 0
+    }
+
     /// The painter of the 0.4.0 Homestead at `base` hooked: its page shown with rc25's look, and
     /// recorded while drawing is.
     ///
@@ -187,7 +193,6 @@ mod hooks {
             crate::mods::classic::moorings_from(&m.join("Homestead").join("moorings.tsv"));
             crate::mods::classic::paint::cars_at(m.join("homestead-cars"));
         }
-        CLASSIC.store(classic, Ordering::Relaxed);
         if !classic && !super::super::record::on() {
             return;
         }
@@ -195,6 +200,8 @@ mod hooks {
         if read(target, PROLOGUE.len()).as_deref() != Some(&PROLOGUE[..]) {
             return;
         }
+        // 0.4.0 only: another Homestead's page is its own.
+        CLASSIC.store(classic, Ordering::Relaxed);
         // SAFETY: the 0.4.0 painter's first instructions, five bytes of pushes, which no branch targets.
         match unsafe { larp_loader::detour(target, &PROLOGUE, &[], painter as *const () as usize, &ORIGINAL) } {
             Ok(()) => tracing::info!(classic, recorded = super::super::record::on(), "homestead 0.4.0: its painter hooked (rc25's look where classic)"),
@@ -654,7 +661,7 @@ mod hooks {
         // SAFETY: the caller's info, `cbSize` bytes, as just read.
         unsafe { std::ptr::copy_nonoverlapping(info, whole.as_mut_ptr(), UPDATE_INFO_LEN) };
         whole[DIRTY..DIRTY + 8].fill(0);
-        let mut blend = [0u8; 4];
+        let mut blend: [u8; 4];
         let given = usize::from_le_bytes(whole[BLEND..BLEND + 8].try_into().unwrap_or([0; 8]));
         if given != 0 && CLASSIC.load(Ordering::Relaxed) {
             // SAFETY: the caller's `BLENDFUNCTION`, four bytes.
@@ -701,7 +708,7 @@ mod hooks {
     ///
     /// # Safety
     /// `base` is a loaded module's base.
-    unsafe fn import(base: usize, dll: &[u8], symbol: &[u8], ours: usize, real: &AtomicUsize) -> bool {
+    pub unsafe fn import(base: usize, dll: &[u8], symbol: &[u8], ours: usize, real: &AtomicUsize) -> bool {
         use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
         let read32 = |at: usize| unsafe { (at as *const u32).read_unaligned() } as usize;
         let optional = base + read32(base + 0x3C) + 4 + 20;
