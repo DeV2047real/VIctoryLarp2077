@@ -731,6 +731,20 @@ static GUIDE_LONG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 static XINPUT_BUTTONS: AtomicU32 = AtomicU32::new(0);
 /// [nvfix] The host pads' triggers for the mods' XInput: left in the low byte, right above (0..=255).
 static XINPUT_TRIGGERS: AtomicU32 = AtomicU32::new(0);
+/// [nvfix] The first host pad's sticks for the mods' XInput: left x, left y, right x, right y as
+/// XInput's `sThumb*` (i16, up positive), 16 bits each from the low end.
+static XINPUT_STICKS: AtomicU64 = AtomicU64::new(0);
+
+/// [nvfix] The first host pad's sticks as XInput gives them (`sThumbLX`, `sThumbLY`, `sThumbRX`,
+/// `sThumbRY`), for the mods that read XInput while the pad is one XInput does not see (a DualSense).
+pub fn xinput_sticks() -> [i16; 4] {
+    let v = XINPUT_STICKS.load(Ordering::Relaxed);
+    std::array::from_fn(|i| (v >> (16 * i)) as u16 as i16)
+}
+
+fn stick_word(v: f32) -> u64 {
+    u64::from((v.clamp(-1.0, 1.0) * 32767.0).round() as i16 as u16)
+}
 
 /// [nvfix] The host pads' triggers as XInput gives them (`bLeftTrigger`, `bRightTrigger`), for the mods
 /// that read XInput while the pad is one XInput does not see: the radio's volume (L2 / R2),
@@ -962,6 +976,14 @@ fn menu_input(
         if any_pad { trigger_byte(pad.left_trigger) | trigger_byte(pad.right_trigger) << 8 } else { 0 },
         Ordering::Relaxed,
     );
+    XINPUT_STICKS.store(
+        if any_pad {
+            stick_word(pad.left_x) | stick_word(pad.left_y) << 16 | stick_word(pad.right_x) << 32 | stick_word(pad.right_y) << 48
+        } else {
+            0
+        },
+        Ordering::Relaxed,
+    );
     if create_tap(create, create_chord) {
         held |= menu::FIRST_PERSON;
     }
@@ -1024,7 +1046,13 @@ fn menu_input(
         }
         (None, Vec::new(), pad_block)
     } else {
-        let (mut pad, keys) = browser_input(pad, keys);
+        let (mut pad, mut keys) = browser_input(pad, keys);
+        // [nvfix] Homestead's menu opened over the pause menu (the runner's row): the pad and the
+        // keys are its own (it reads them itself), and the title gets only Options.
+        if homestead::over_pause() {
+            pad = PadState { buttons: pad.buttons & MENU, ..PadState::default() };
+            keys.clear();
+        }
         // [nvfix] Homestead's page takes the pad's Back itself (to the pause menu, not out of it).
         homestead::hold_back_from_title(&mut pad.buttons, B);
         ((!holding).then_some(pad), keys, pad_block)

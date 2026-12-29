@@ -44,14 +44,15 @@ pub const EXIT: u32 = joaat(crate::pauselayout::EXIT_KEY);
 pub const ACHIEVEMENTS: u32 = joaat(crate::pauselayout::ACHIEVEMENTS_KEY);
 pub const HOMESTEAD: u32 = joaat(crate::pauselayout::HOMESTEAD_KEY);
 
-/// What opens Homestead 0.4.0's menu (the runner's, set when it is loaded with rc25's look):
+/// What opens Homestead's menu over the paused game (the runner's, set when Homestead is loaded):
 /// whether it will open.
 static HOMESTEAD_OPEN: OnceLock<fn() -> bool> = OnceLock::new();
 
-/// Homestead 0.4.0 is loaded with rc25's look: the pause menu gets its row, which calls `open`.
+/// Homestead is loaded and its menu can open over the paused game: the pause menu gets its row,
+/// which calls `open`.
 pub fn set_homestead(open: fn() -> bool) {
     if HOMESTEAD_OPEN.set(open).is_ok() {
-        tracing::info!("pause menu: Homestead row on (Homestead 0.4.0 with rc25's look)");
+        tracing::info!("pause menu: Homestead row on");
     }
 }
 
@@ -337,7 +338,7 @@ pub unsafe fn routing(event: usize) -> bool {
         return false;
     }
     if row == 6 {
-        // Homestead 0.4.0's menu opens over the pause menu, which stays (the game paused).
+        // Homestead's menu opens over the pause menu, which stays (the game paused).
         let taken = HOMESTEAD_OPEN.get().is_some_and(|open| open());
         tracing::info!(taken, "pause menu: Homestead pressed");
     } else if row == 5 {
