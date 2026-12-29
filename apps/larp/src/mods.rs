@@ -22,14 +22,11 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub(crate) mod classic;
 pub mod florida;
 pub mod stream;
 pub mod textures;
 pub mod homestead;
-mod hs040;
 mod prompts;
-mod record;
 pub mod vise_abi;
 
 static MFG_LOADED: AtomicBool = AtomicBool::new(false);
@@ -93,13 +90,12 @@ fn load_mod(path: &Path) -> Result<(), u32> {
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
 
-    // [nvfix] Homestead: its page's state from its log, and the DualSense icons for its prompts.
+    // [nvfix] Homestead: whether its menu is up, from its log, and the DualSense icons for its prompts.
     if path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("homestead"))
         && let Some(dir) = path.parent()
     {
         larp_hle::modules::gameinput::homestead::watch_log(dir.join("Homestead").join("homestead.log"));
         prompts::icons_in(dir.join("larp-prompts"));
-        record::start(dir);
     }
 
     /// `UNICODE_STRING`.
@@ -168,8 +164,6 @@ fn load_mod(path: &Path) -> Result<(), u32> {
         vise_abi::note(module as usize, &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         if path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("homestead")) {
             // SAFETY: Homestead just loaded; it draws only once its menu opens.
-            unsafe { hs040::install(module as usize, path.parent()) };
-            // SAFETY: as above; a Homestead other than 0.4.0 with rc25's look is helped as it is.
             unsafe { homestead::note(module as usize) };
         }
     }
@@ -276,10 +270,8 @@ mod xinput {
                         continue;
                     }
                     let symbol = unsafe { std::ffi::CStr::from_ptr((base + entry as usize + 2) as *const std::ffi::c_char) };
-                    // The recorder (`record`, when on) first, then the prompts' icons, then GDI+.
-                    let prompt = super::prompts::hook_for(symbol.to_bytes());
-                    let recorder = super::record::hook_for(symbol.to_bytes());
-                    let Some((ours, real)) = recorder.or(prompt) else { continue };
+                    // The prompts' icons, then GDI+.
+                    let Some((ours, real)) = super::prompts::hook_for(symbol.to_bytes()) else { continue };
                     let slot = (base + slots + i * 8) as *mut usize;
                     let mut old = 0;
                     // SAFETY: the module's own import slot, bound by the loader; made writable for the one write.
@@ -290,14 +282,7 @@ mod xinput {
                         // a second look at the same module (the load notification, then after the load) must not
                         // keep ours as the real one: it would call itself
                         if slot.read() != ours {
-                            let original = slot.read();
-                            match (recorder, prompt) {
-                                (Some(_), Some((icons, icons_real))) => {
-                                    icons_real.store(original, Ordering::Relaxed);
-                                    real.store(icons, Ordering::Relaxed);
-                                }
-                                _ => real.store(original, Ordering::Relaxed),
-                            }
+                            real.store(slot.read(), Ordering::Relaxed);
                         }
                         slot.write(ours);
                         VirtualProtect(slot.cast(), 8, old, &mut old);
@@ -475,41 +460,9 @@ mod xinput {
         unsafe { answer(&REAL_STATE, user, out, false) }
     }
 
-    /// A mod that imports XInput itself (Homestead): as [`state`], with the buttons of Homestead's
-    /// page remapped (`homestead::page_buttons`: L1 and R1 its tabs, its pad prompts on opening).
+    /// A mod that imports XInput itself (Homestead): as [`state`].
     unsafe extern "system" fn state_static(user: u32, out: *mut u8) -> u32 {
-        static CHANGES: AtomicU32 = AtomicU32::new(0);
-        let code = unsafe { answer(&REAL_STATE, user, out, false) };
-        if code == 0 && user == 0 && !out.is_null() {
-            // SAFETY: the caller's XINPUT_STATE, 16 bytes, just filled.
-            unsafe {
-                let before = out.cast::<[u8; 16]>().read_unaligned();
-                // Homestead 0.4.0's menu up: rc25's pad over it (`classic::live::pad`).
-                if std::panic::catch_unwind(|| super::classic::live::pad(out)).unwrap_or(false) {
-                    if out.cast::<[u8; 16]>().read_unaligned() != before {
-                        let n = CHANGES.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-                        let p = out.cast::<u32>();
-                        p.write_unaligned(p.read_unaligned() ^ (n << 20));
-                    }
-                    return code;
-                }
-                // rc25's own page only: 0.4.0's pad is `classic::live::pad`'s.
-                if super::hs040::rc25_look() {
-                    return code;
-                }
-                let w = out.add(4).cast::<u16>();
-                let was = w.read_unaligned();
-                let b = larp_hle::modules::gameinput::homestead::page_buttons(was);
-                if b != was {
-                    w.write_unaligned(b);
-                    // Another packet number for each state of ours.
-                    let n = CHANGES.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-                    let p = out.cast::<u32>();
-                    p.write_unaligned(p.read_unaligned() ^ (n << 20));
-                }
-            }
-        }
-        code
+        unsafe { answer(&REAL_STATE, user, out, false) }
     }
 
     unsafe extern "system" fn state_ex(user: u32, out: *mut u8) -> u32 {

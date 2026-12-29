@@ -22,9 +22,6 @@ pub const EXIT_KEY: &str = "LARP_PM_EXIT";
 /// The Achievements row, before Settings: only while Meritline (merged build) is loaded, which
 /// opens its page when the row is pressed (`crate::pausemenu`).
 pub const ACHIEVEMENTS_KEY: &str = "LARP_PM_ACHIEVEMENTS";
-/// The Homestead row, after Settings: only while Homestead 0.4.0 is loaded with rc25's look, which
-/// opens its menu when the row is pressed (`crate::pausemenu`). It has the user's house icon.
-pub const HOMESTEAD_KEY: &str = "LARP_PM_HOMESTEAD";
 
 /// The screen's row we copy, and what is changed in each copy.
 const SETTINGS_ROW: &[u8] = b"PREFAB_List_Item_Settings";
@@ -38,7 +35,6 @@ fn swaps(key: &str) -> Vec<(&'static [u8], Vec<u8>)> {
     let name: &[u8] = match key {
         OPTIONS_KEY => b"PREFAB_List_Item_LarpOptions",
         ACHIEVEMENTS_KEY => b"PREFAB_List_Item_LarpAchievements",
-        HOMESTEAD_KEY => b"PREFAB_List_Item_LarpHomestead",
         _ => b"PREFAB_List_Item_LarpExit",
     };
     vec![(SETTINGS_ROW, name.to_vec()), (SETTINGS_LABEL, key.as_bytes().to_vec())]
@@ -79,16 +75,8 @@ const ACHIEVEMENTS_ICON: &str = "M80 106V101C80 99 78 98 77 98H51C50 98 48 99 48
      0 56 97 57 93 57C95 51 95 44 95 36C96 29 96 26 96 22H106C107 22 107 22 107 23ZM92 114V113C92 11\
      1 91 109 89 109H39C37 109 36 111 36 113V114C36 115 35 117 34 119V120H35H93H94V119C93 117 92 11\
      5 92 114Z";
-/// The user's house (Home.svg), fitted to the box: Homestead's row, in place of its own icon.
-const HOME_ICON: &str = "M82 112H98C101 112 103 110 103 107V64C103 64 64 36 64 36C64 36 25 64 25 64V107C25 110 27 112 3\
-     0 112H46C48 112 49 110 49 109V85C49 84 50 82 52 82H76C77 82 79 84 79 85V109C79 110 80 112 82 112\
-     ZM117 53C117 53 106 46 106 46V29C106 27 105 25 103 25H93C91 25 89 27 89 29V33C89 33 67 17 67 17C\
-     65 16 62 16 60 17C60 17 11 53 11 53C9 55 8 58 9 60C11 64 15 65 18 63C18 63 64 30 64 30C64 30 11\
-     0 63 110 63C111 64 112 64 113 64C115 64 117 63 118 61C120 58 119 55 117 53Z";
 /// The colour of an icon on the picked row.
 const FOCUSED_COLOUR: &str = "COLOR_TEXT_DARK_EMPHASIS_HIGH";
-/// Homestead's row.
-const HOMESTEAD_ROW: &[u8] = b"Homestead_Properties";
 /// An icon's side in the row (the title's own are in a panel of this size).
 const ICON_SIZE: f64 = 64.0;
 
@@ -113,12 +101,10 @@ fn structure(name: &[u8], attrs: Vec<Attr>, kids: Vec<Node>) -> Node {
 /// bindings stay: by those the row shows one or the other and colours it like its label. False
 /// for any other element, which is left alone.
 fn vector_icon(e: &mut Element, data: &str) -> bool {
-    // the Settings row's pictures (by texture), or another mod's (Homestead's, drawn of rectangles) by name
+    // the Settings row's pictures (by texture)
     let focused = match (e.child(b"Texture").and_then(Element::text), e.child(b"Name").and_then(Element::text)) {
         (Some(b"index_settings"), _) => false,
         (Some(b"index_settings_focus"), _) => true,
-        (None, Some(b"IMG_Icon")) => false,
-        (None, Some(b"IMG_Icon_Focused")) => true,
         _ => return false,
     };
     // On the picked row the title's own icons and labels are #20202C, not black: the palette's dark text of high
@@ -198,7 +184,7 @@ fn is_settings_row(e: &Element) -> bool {
 }
 
 /// Whether `node` is a row another mod added: an item whose name is none of the title's
-/// (`PREFAB_...`, `PRE_...`), as Homestead's `Homestead_Properties`.
+/// (`PREFAB_...`, `PRE_...`).
 fn is_added_row(node: &Node) -> bool {
     let Node::Element(e) = node else { return false };
     e.name == b"Item"
@@ -216,34 +202,24 @@ fn our_row(e: &Element, key: &str, icon: &str) -> Node {
 }
 
 /// Puts our two rows after the Settings row (and rows other mods put after it) in the list
-/// holding it, with `achievements` the Achievements row before it and with `homestead` the
-/// Homestead row first after it; how many lists had one.
-fn insert(kids: &mut Vec<Node>, achievements: bool, homestead: bool) -> usize {
+/// holding it, with `achievements` the Achievements row before it; how many lists had one.
+fn insert(kids: &mut Vec<Node>, achievements: bool) -> usize {
     let mut done = 0;
     let mut i = 0;
     while i < kids.len() {
         if let Node::Element(e) = &kids[i]
             && is_settings_row(e)
         {
-            let mut rows = vec![our_row(e, OPTIONS_KEY, OPTIONS_ICON), our_row(e, EXIT_KEY, EXIT_ICON)];
-            if homestead {
-                rows.insert(0, our_row(e, HOMESTEAD_KEY, HOME_ICON));
-            }
+            let rows = vec![our_row(e, OPTIONS_KEY, OPTIONS_ICON), our_row(e, EXIT_KEY, EXIT_ICON)];
             let added = rows.len();
             if achievements {
                 let row = our_row(e, ACHIEVEMENTS_KEY, ACHIEVEMENTS_ICON);
                 kids.insert(i, row);
                 i += 1;
             }
-            // after the rows other mods put after Settings (Homestead's), so theirs keep their place
+            // after the rows other mods put after Settings, so theirs keep their place
             let mut at = i + 1;
             while kids.get(at).is_some_and(is_added_row) {
-                if let Node::Element(row) = &mut kids[at]
-                    && row.child(b"Name").and_then(Element::text) == Some(HOMESTEAD_ROW)
-                    && vector_icons(row, HOME_ICON) != 2
-                {
-                    tracing::warn!("pause menu: Homestead's row pictures are not as expected; its icon may be its own");
-                }
                 at += 1;
             }
             kids.splice(at..at, rows);
@@ -252,7 +228,7 @@ fn insert(kids: &mut Vec<Node>, achievements: bool, homestead: bool) -> usize {
             continue;
         }
         if let Node::Element(e) = &mut kids[i] {
-            done += insert(&mut e.kids, achievements, homestead);
+            done += insert(&mut e.kids, achievements);
         }
         i += 1;
     }
@@ -262,15 +238,15 @@ fn insert(kids: &mut Vec<Node>, achievements: bool, homestead: bool) -> usize {
 /// The pause screen `bytes` with our rows in it; `None` for any other file, or a pause screen
 /// not as expected (no Settings row, or more than one).
 pub fn edit(bytes: &[u8]) -> Option<Vec<u8>> {
-    edit_with(bytes, crate::pausemenu::achievements_ready(), crate::pausemenu::homestead_ready())
+    edit_with(bytes, crate::pausemenu::achievements_ready())
 }
 
-fn edit_with(bytes: &[u8], achievements: bool, homestead: bool) -> Option<Vec<u8>> {
+fn edit_with(bytes: &[u8], achievements: bool) -> Option<Vec<u8>> {
     if !bytes.starts_with(b"RBF0") || !bytes.windows(SCREEN.len()).any(|w| w == SCREEN) {
         return None;
     }
     let mut doc = rbf::parse(bytes)?;
-    if insert(&mut doc.kids, achievements, homestead) != 1 {
+    if insert(&mut doc.kids, achievements) != 1 {
         return None;
     }
     rbf::write(&doc)
@@ -513,18 +489,18 @@ mod tests {
             "Children",
             vec![
                 row("PREFAB_List_Item_Settings", "PM_INDX_SET", "to_settings"),
-                row("Homestead_Properties", "HS_ROW", "to_settings"),
+                row("Another_Mod_Row", "MOD_ROW", "to_settings"),
                 row("PRE_Item_Counter_Narration", "", ""),
             ],
         );
         let screen = el("UIScreen", vec![Node::Element(el("Name", vec![text("SCRN_PauseMenu")])), Node::Element(list)]);
-        let out = edit_with(&write(&Doc { version: Some(1), kids: vec![Node::Element(screen)] }).unwrap(), false, false).unwrap();
+        let out = edit_with(&write(&Doc { version: Some(1), kids: vec![Node::Element(screen)] }).unwrap(), false).unwrap();
         let names: Vec<_> = rows(&out).iter().map(|r| r.child(b"Name").unwrap().text().unwrap().to_vec()).collect();
         assert_eq!(
             names,
             [
                 &b"PREFAB_List_Item_Settings"[..],
-                b"Homestead_Properties",
+                b"Another_Mod_Row",
                 b"PREFAB_List_Item_LarpOptions",
                 b"PREFAB_List_Item_LarpExit",
                 b"PRE_Item_Counter_Narration"
@@ -533,35 +509,8 @@ mod tests {
     }
 
     #[test]
-    fn homestead_s_row_takes_the_house() {
-        let panel = |name: &str| {
-            let rect = el("Item", vec![Node::Element(el("FillProperties", vec![]))]);
-            let mut e = el("Picture", vec![Node::Element(el("Name", vec![text(name)])), Node::Element(el("Children", vec![Node::Element(rect)]))]);
-            e.attrs.push(Attr { name: b"type".to_vec(), kind: 6, value: b"rage__fwuiPanel".to_vec() });
-            Node::Element(e)
-        };
-        let homestead = Node::Element(el(
-            "Item",
-            vec![Node::Element(el("Name", vec![text("Homestead_Properties")])), panel("IMG_Icon"), panel("IMG_Icon_Focused")],
-        ));
-        let list = el("Children", vec![row("PREFAB_List_Item_Settings", "PM_INDX_SET", "to_settings"), homestead]);
-        let screen = el("UIScreen", vec![Node::Element(el("Name", vec![text("SCRN_PauseMenu")])), Node::Element(list)]);
-        let out = edit_with(&write(&Doc { version: Some(1), kids: vec![Node::Element(screen)] }).unwrap(), false, false).unwrap();
-        let rows = rows(&out);
-        let icons: Vec<&Element> = rows[1].kids.iter().filter_map(|k| if let Node::Element(e) = k && e.name == b"Picture" { Some(e) } else { None }).collect();
-        assert_eq!(icons.len(), 2);
-        for (icon, focused) in icons.iter().zip([false, true]) {
-            assert_eq!(icon.attrs[0].value, b"UIPath");
-            assert_eq!(icon.child(b"Data").unwrap().text(), Some(HOME_ICON.as_bytes()));
-            assert!(icon.child(b"Children").is_none() && icon.child(b"SpecializedLayoutParams").is_some());
-            assert!(icon.child(b"Alpha").is_none());
-            assert_eq!(icon.child(b"Color").unwrap().text().is_some_and(|c| c.starts_with(b"COLOR_TEXT_DARK")), focused);
-        }
-    }
-
-    #[test]
     fn the_achievements_row_goes_before_settings_with_the_trophy() {
-        let out = edit_with(&screen(), true, false).unwrap();
+        let out = edit_with(&screen(), true).unwrap();
         let rows = rows(&out);
         let names: Vec<_> = rows.iter().map(|r| r.child(b"Name").unwrap().text().unwrap().to_vec()).collect();
         assert_eq!(
@@ -580,33 +529,8 @@ mod tests {
     }
 
     #[test]
-    fn the_homestead_row_goes_first_after_settings_with_the_house() {
-        let out = edit_with(&screen(), false, true).unwrap();
-        let rows = rows(&out);
-        let names: Vec<_> = rows.iter().map(|r| r.child(b"Name").unwrap().text().unwrap().to_vec()).collect();
-        assert_eq!(
-            names,
-            [
-                &b"PREFAB_List_Item_Map"[..],
-                b"PREFAB_List_Item_Settings",
-                b"PREFAB_List_Item_LarpHomestead",
-                b"PREFAB_List_Item_LarpOptions",
-                b"PREFAB_List_Item_LarpExit"
-            ]
-        );
-        assert_eq!(rows[2].child(b"Text").unwrap().text(), Some(HOMESTEAD_KEY.as_bytes()));
-        assert!(rows[2].child(b"Behaviors").unwrap().child(b"FlowOp").is_none());
-        let icons: Vec<&Element> = rows[2].kids.iter().filter_map(|k| if let Node::Element(e) = k && e.name == b"Picture" { Some(e) } else { None }).collect();
-        assert_eq!(icons.len(), 2);
-        for (icon, colour) in icons.iter().zip(["COLOR_TEXT_LIGHT_EMPHASIS_XHIGH", FOCUSED_COLOUR]) {
-            assert_eq!(icon.child(b"Data").unwrap().text(), Some(HOME_ICON.as_bytes()));
-            assert_eq!(icon.child(b"Color").unwrap().text(), Some(colour.as_bytes()));
-        }
-    }
-
-    #[test]
     fn our_rows_go_after_settings_labelled_and_without_its_link() {
-        let out = edit_with(&screen(), false, false).unwrap();
+        let out = edit_with(&screen(), false).unwrap();
         let rows = rows(&out);
         let names: Vec<_> = rows.iter().map(|r| r.child(b"Name").unwrap().text().unwrap().to_vec()).collect();
         assert_eq!(
@@ -643,7 +567,7 @@ mod tests {
 
     #[test]
     fn icons_use_only_what_the_title_s_own_paths_do() {
-        for data in [OPTIONS_ICON, EXIT_ICON, ACHIEVEMENTS_ICON, HOME_ICON] {
+        for data in [OPTIONS_ICON, EXIT_ICON, ACHIEVEMENTS_ICON] {
             assert!(data.len() <= 1005, "{}", data.len());
             assert!(data.starts_with('M') && data.ends_with('Z'));
             assert!(data.chars().all(|c| "MHVCZ 0123456789".contains(c)), "{data}");

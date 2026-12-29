@@ -16,13 +16,11 @@ const GAP: [u16; 2] = [0x2003, 0x2009];
 /// Between two icons of one word ("LB / RB").
 const BETWEEN: u16 = 0x2009;
 
-/// The icons that stand for a word Homestead writes for the pad, if it is one. `tabs_on_r2`:
-/// Homestead's page is up, where R2 is its tab button too (X stays Square elsewhere).
-pub fn icons_for(word: &str, tabs_on_r2: bool) -> Option<&'static [&'static str]> {
+/// The icons that stand for a word Homestead writes for the pad, if it is one.
+pub fn icons_for(word: &str) -> Option<&'static [&'static str]> {
     Some(match word {
         "A" => &["Cross"],
         "B" => &["Circle"],
-        "X" if tabs_on_r2 => &["R2"],
         "X" => &["Square"],
         "Y" => &["Triangle"],
         "LB / RB" => &["L1", "R1"],
@@ -39,7 +37,7 @@ pub fn icons_for(word: &str, tabs_on_r2: bool) -> Option<&'static [&'static str]
 
 /// A line of Homestead's with the pad's words (alone, or set apart by three spaces or more) put
 /// as gaps: the line, and each gap's first unit with its icon. `None`: no such word.
-pub fn with_icons(text: &[u16], tabs_on_r2: bool) -> Option<(Vec<u16>, Vec<(usize, &'static str)>)> {
+pub fn with_icons(text: &[u16]) -> Option<(Vec<u16>, Vec<(usize, &'static str)>)> {
     let text = String::from_utf16(text).ok()?;
     let mut out: Vec<u16> = Vec::with_capacity(text.len() + 8);
     let mut icons = Vec::new();
@@ -54,7 +52,7 @@ pub fn with_icons(text: &[u16], tabs_on_r2: bool) -> Option<(Vec<u16>, Vec<(usiz
             }
             None => (rest, "", None),
         };
-        match icons_for(word, tabs_on_r2) {
+        match icons_for(word) {
             Some(names) => {
                 for (i, name) in names.iter().enumerate() {
                     if i > 0 {
@@ -76,7 +74,7 @@ pub fn with_icons(text: &[u16], tabs_on_r2: bool) -> Option<(Vec<u16>, Vec<(usiz
 }
 
 #[cfg(windows)]
-pub use hooks::{draw_text, hook_for, icons_in};
+pub use hooks::{hook_for, icons_in};
 
 #[cfg(windows)]
 mod hooks {
@@ -95,30 +93,6 @@ mod hooks {
     /// The icons are in `dir`.
     pub fn icons_in(dir: PathBuf) {
         let _ = DIR.set(dir);
-    }
-
-    /// Text drawn as Homestead's is: the pad's words as icons where they stand for buttons. Before
-    /// Homestead's own text was hooked, plain.
-    ///
-    /// # Safety
-    /// As `GdipDrawString`: live GDI+ objects and `len` units at `s`.
-    pub unsafe fn draw_text(
-        g: *mut GpGraphics,
-        s: *const u16,
-        len: i32,
-        font: *const GpFont,
-        rect: *const RectF,
-        format: *const GpStringFormat,
-        brush: *const GpBrush,
-    ) -> Status {
-        // SAFETY: as the caller's.
-        unsafe {
-            if REAL_DRAW.load(Ordering::Relaxed) == 0 {
-                GdipDrawString(g, s, len, font, rect, format, brush)
-            } else {
-                draw_string(g, s, len, font, rect, format, brush)
-            }
-        }
     }
 
     /// Ours, for a GDI+ import of that name, and where the real one is kept.
@@ -158,7 +132,7 @@ mod hooks {
 
     /// The line with its icons, when a PlayStation pad was used last and every icon it needs is there.
     fn transformed(s: *const u16, len: i32) -> Option<(Vec<u16>, Vec<(usize, usize)>)> {
-        use larp_hle::modules::gameinput::{homestead, playstation_pad_last};
+        use larp_hle::modules::gameinput::playstation_pad_last;
         if s.is_null() || !playstation_pad_last() || DIR.get().is_none() {
             return None;
         }
@@ -173,9 +147,7 @@ mod hooks {
         if len > 200 {
             return None;
         }
-        // R2 is the tabs' only on rc25's own page; 0.4.0's X (its Waypoint) stays Square.
-        let tabs_on_r2 = homestead::page_open() && !crate::mods::hs040::rc25_look();
-        let (line, icons) = with_icons(text, tabs_on_r2)?;
+        let (line, icons) = with_icons(text)?;
         let icons: Vec<(usize, usize)> = icons.into_iter().map(|(at, name)| (at, image(name))).collect();
         icons.iter().all(|&(_, img)| img != 0).then_some((line, icons))
     }
@@ -354,22 +326,20 @@ mod tests {
 
     #[test]
     fn the_footers_pad_words_become_icons() {
-        let (line, icons) = with_icons(&wide("D-pad   Browse      X   Tabs      A   Select"), true).unwrap();
+        let (line, icons) = with_icons(&wide("D-pad   Browse      X   Tabs      A   Select")).unwrap();
         let names: Vec<&str> = icons.iter().map(|i| i.1).collect();
-        assert_eq!(names, ["D-Pad", "R2", "Cross"]);
+        assert_eq!(names, ["D-Pad", "Square", "Cross"]);
         let expect: Vec<u16> = [&GAP[..], &wide("   Browse      "), &GAP, &wide("   Tabs      "), &GAP, &wide("   Select")].concat();
         assert_eq!(line, expect);
         assert_eq!(icons[0].0, 0);
         assert_eq!(&line[icons[2].0..icons[2].0 + 2], &GAP);
-        // Square for X away from the page's tabs.
-        assert_eq!(with_icons(&wide("X   Tabs"), false).unwrap().1[0].1, "Square");
     }
 
     #[test]
     fn a_badge_alone_and_two_icons_of_one_word() {
-        let (line, icons) = with_icons(&wide("B"), false).unwrap();
+        let (line, icons) = with_icons(&wide("B")).unwrap();
         assert_eq!((line, icons), (GAP.to_vec(), vec![(0, "Circle")]));
-        let (line, icons) = with_icons(&wide("Navigate and adjust      LB / RB   Section"), false).unwrap();
+        let (line, icons) = with_icons(&wide("Navigate and adjust      LB / RB   Section")).unwrap();
         assert_eq!(icons.iter().map(|i| i.1).collect::<Vec<_>>(), ["L1", "R1"]);
         assert_eq!(line[icons[1].0 - 1], BETWEEN);
     }
@@ -377,7 +347,7 @@ mod tests {
     #[test]
     fn other_text_is_left_alone() {
         for s in ["Back", "Resume", "Buy here to own a home", "A home", "Esc", "R", "Tab   Switch tabs"] {
-            assert!(with_icons(&wide(s), true).is_none(), "{s}");
+            assert!(with_icons(&wide(s)).is_none(), "{s}");
         }
     }
 }
