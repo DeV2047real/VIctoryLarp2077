@@ -634,9 +634,11 @@ fn screen(doc: &mut rbf::Doc) -> Option<&mut Element> {
 /// Whether the file is the home screen itself: other screens of the phone name it too.
 /// The focus frame of an app's tile: the title draws a circle, ours is a square with rounded
 /// corners like the icons (Real Florida's iPhone icons, and iOS's own): radius over side as iOS
-/// has it (about 0.22), on our frame of 114.
+/// has it (about 0.22), on our frame of 152 across. Its corners are less down than across, as
+/// the frame is ([`OUR_FRAME`]), so that they are round on the screen.
 pub const TILE_FOCUS: &[u8] = b"CIRC_App_Highlight";
-const TILE_RADIUS: f64 = 26.0;
+const TILE_RADIUS_X: f64 = 34.0;
+const TILE_RADIUS_Y: f64 = 31.0;
 
 fn corners(radius: f64) -> Node {
     el("RadiusProperties", vec![number("RadiusX", radius), number("RadiusY", radius)])
@@ -658,10 +660,13 @@ const THEIR_FRAME: [f64; 4] = [2.0, 8.0, 2.0, 8.0];
 /// The picture's texture (the Real iPhone's are 128 square, their art to the edges) is drawn at
 /// its own size unless the picture stretches it: the title's tile gives it stretch parameters
 /// with no stretch, so its margins never changed what is seen (176 and 140 drew the same 128, as
-/// seen in play). Ours stretches it ([`fill`]) to 16 in on each side (112), a little smaller than
-/// the title's, and the frame on its edge, 15 in (114).
-const OUR_PICTURE: [f64; 4] = [16.0, 16.0, 16.0, 16.0];
-const OUR_FRAME: [f64; 4] = [15.0, 15.0, 15.0, 15.0];
+/// seen in play). Ours stretches it ([`fill`]): 112 showed at 54 where the dock's icons show at
+/// 72 (in play), so it is 3 out past the tile on each side (150), as large as the dock's. The
+/// picture keeps its texture square, but a rectangle in the tile is drawn about 8% taller than
+/// wide (114 square showed 59 by 64), so the frame is 152 across, on the picture's edge, and 140
+/// down, square on the screen.
+const OUR_PICTURE: [f64; 4] = [-3.0, -3.0, -3.0, -3.0];
+const OUR_FRAME: [f64; 4] = [-4.0, 2.0, -4.0, 2.0];
 const MARGINS: [&[u8]; 4] = [b"leftMargin", b"topMargin", b"rightMargin", b"bottomMargin"];
 
 /// An element's four margins, when each is a number as the title stores it.
@@ -770,7 +775,7 @@ pub fn round_tiles(bytes: &[u8]) -> Option<Vec<u8>> {
                     if t.value.strip_suffix(b"\0").unwrap_or(&t.value) == b"UICircle" {
                         t.value = if nul { b"UIRectangle\0".to_vec() } else { b"UIRectangle".to_vec() };
                         *clash |= c.child(b"RadiusProperties").is_some();
-                        if let Node::Element(r) = corners(TILE_RADIUS) {
+                        if let Node::Element(r) = el("RadiusProperties", vec![number("RadiusX", TILE_RADIUS_X), number("RadiusY", TILE_RADIUS_Y)]) {
                             c.kids.push(Node::Element(r));
                         }
                         *done += 1;
