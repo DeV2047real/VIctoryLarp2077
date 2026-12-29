@@ -137,9 +137,33 @@ fn plugin_name(ctx: *mut c_void) -> String {
     plugins().lock().ok().and_then(|p| p.get(i.wrapping_sub(1)).map(|p| p.name.clone())).unwrap_or_else(|| "plugin".into())
 }
 
+/// `vise.log` beside the first VISE plugin: the plugins' starts and all their messages, so a
+/// plugin's trouble can be read after the play log has moved on.
+fn file_log(line: &str) {
+    use std::io::Write;
+    static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+    static DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    let Some(dir) = DIR.get_or_init(|| super::vise_gameui::core_dir()) else { return };
+    let mut file = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    if file.is_none() {
+        *file = std::fs::File::create(dir.join("vise.log")).ok();
+    }
+    if let Some(f) = file.as_mut() {
+        let _ = writeln!(f, "{} {line}", elapsed());
+        let _ = f.flush();
+    }
+}
+
+/// Seconds since the first line, for `vise.log`.
+fn elapsed() -> String {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    format!("{:>9.3}", START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64())
+}
+
 unsafe extern "C" fn log(ctx: *mut c_void, level: i32, message: StrView) {
     let name = plugin_name(ctx);
     let text = message.text();
+    file_log(&format!("[{name}] {level} {text}"));
     match level {
         4 => tracing::error!(plugin = %name, "{text}"),
         3 => tracing::warn!(plugin = %name, "{text}"),
@@ -379,6 +403,7 @@ pub fn start() {
         };
         // SAFETY: the plugin's exported entry, with a host table that lives for the process.
         let status = unsafe { std::mem::transmute::<usize, Init>(init)(host, &mut info) };
+        file_log(&format!("[{name}] started: status {status} ({} {})", info.name.text(), info.version.text()));
         match status {
             OK => tracing::info!(plugin = %name, name = %info.name.text(), version = %info.version.text(), "vise plugin: started by the runner"),
             ABI_MISMATCH => tracing::warn!(plugin = %name, "vise plugin: wants a newer host than the runner's (ABI {ABI_MAJOR}.{ABI_MINOR})"),

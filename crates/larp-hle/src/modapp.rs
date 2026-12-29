@@ -8,8 +8,9 @@
 //!
 //! What a VISE plugin asks of its phone app is answered from here: whether the phone is open
 //! (the app's screen is), a launch (the focus came), the screen's state and who holds it
-//! ([`overlay`]). The pad is the mod's while it holds the screen ([`back_to_title`]): the
-//! title gets Back only once the mod lets the screen go, which then closes it.
+//! ([`overlay`]). The pad is the mod's while it holds the screen and draws it ([`back_to_title`]):
+//! the title gets Back once the mod lets the screen go, which then closes it. A mod that holds
+//! nothing, or stops drawing, leaves the whole pad to the title, so Back always closes the screen.
 
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
@@ -21,8 +22,8 @@ pub const ID: u32 = 0x4C58_0001;
 
 /// How long Back is held for the title once the mod lets the screen go.
 const BACK_HELD: Duration = Duration::from_millis(160);
-/// How long after the focus came a mod that holds nothing leaves Back to the title.
-const UNCLAIMED: Duration = Duration::from_millis(1500);
+/// How long a mod that holds the screen may go without drawing it before the pad is the title's.
+const STALE: Duration = Duration::from_millis(2500);
 
 struct Registered {
     name: String,
@@ -45,9 +46,11 @@ static CHANGES: AtomicU64 = AtomicU64::new(0);
 struct Times {
     focused: Option<Instant>,
     released: Option<Instant>,
+    /// The mod's last frame of this focus (None: none yet; the live picture is not shown).
+    drawn: Option<Instant>,
 }
 
-static TIMES: Mutex<Times> = Mutex::new(Times { focused: None, released: None });
+static TIMES: Mutex<Times> = Mutex::new(Times { focused: None, released: None, drawn: None });
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -99,10 +102,18 @@ pub fn focus(on: bool) {
     let mut t = lock(&TIMES);
     t.focused = on.then(Instant::now);
     t.released = None;
-    LAUNCH.store(on && lock(&APP).is_some(), Ordering::Release);
+    let shown = t.drawn.take().is_some();
+    let app = lock(&APP).is_some();
+    LAUNCH.store(on && app, Ordering::Release);
+    if on && !app {
+        tracing::warn!("mod app: no mod registered an app (is its VISE plugin running?); the title keeps the pad");
+    }
     TOKEN.store(0, Ordering::Release);
     CHANGES.fetch_add(1, Ordering::AcqRel);
-    larp_gpu::live::show(on);
+    // The live picture is the mod's from its first frame ([`present`]).
+    if !on && shown {
+        larp_gpu::live::show(false);
+    }
 }
 
 /// Whether the app's screen is up.
@@ -171,13 +182,20 @@ pub fn overlay(token: u32, active: bool) -> Result<(), Refused> {
 
 /// The mod's picture of its screen: rows of blue, green, red, alpha, the phone's screen's size.
 pub fn present(width: u32, height: u32, bgra: &[u8]) -> bool {
-    open() && larp_gpu::live::frame(width, height, bgra)
+    if !open() {
+        return false;
+    }
+    let first = lock(&TIMES).drawn.replace(Instant::now()).is_none();
+    if first {
+        larp_gpu::live::show(true);
+    }
+    larp_gpu::live::frame(width, height, bgra)
 }
 
-/// While the app's screen is up, whether the title gets Back now: held for a moment once the mod
-/// let the screen go, or when the mod never took it. `None`: the screen is not up (the title
-/// gets the whole pad).
-pub fn back_to_title(back_held: bool) -> Option<bool> {
+/// While the mod holds the app's screen, whether the title gets Back now (`Some(true)` for a
+/// moment once the mod let the screen go). `None`: the title gets the whole pad, as when the
+/// screen is not up, nobody holds it, or the mod stopped drawing it ([`STALE`]).
+pub fn back_to_title() -> Option<bool> {
     if !open() {
         return None;
     }
@@ -186,10 +204,8 @@ pub fn back_to_title(back_held: bool) -> Option<bool> {
     if t.released.is_some_and(|r| now.saturating_duration_since(r) < BACK_HELD) {
         return Some(true);
     }
-    let unclaimed = TOKEN.load(Ordering::Acquire) == 0
-        && t.released.is_none()
-        && t.focused.is_some_and(|f| now.saturating_duration_since(f) > UNCLAIMED);
-    Some(back_held && unclaimed)
+    let drawing = t.drawn.is_some_and(|d| now.saturating_duration_since(d) < STALE);
+    (TOKEN.load(Ordering::Acquire) != 0 && drawing).then_some(false)
 }
 
 #[cfg(test)]
@@ -208,14 +224,20 @@ mod tests {
         assert_eq!(overlay(ID, true), Ok(()));
         assert_eq!(overlay(7, true), Err(Refused::Held));
         assert_eq!(state().token, ID);
-        assert_eq!(back_to_title(true), Some(false));
+        // Held, but nothing drawn yet: the pad is the title's.
+        assert_eq!(back_to_title(), None);
+        lock(&TIMES).drawn = Some(Instant::now());
+        assert_eq!(back_to_title(), Some(false));
+        lock(&TIMES).drawn = Instant::now().checked_sub(STALE * 2);
+        assert_eq!(back_to_title(), None);
+        lock(&TIMES).drawn = Some(Instant::now());
         assert_eq!(overlay(7, false), Err(Refused::Held));
         assert_eq!(overlay(ID, false), Ok(()));
-        assert_eq!(back_to_title(false), Some(true));
+        assert_eq!(back_to_title(), Some(true));
         assert_eq!(poll(9), None);
         // SAFETY: the text leaked by `register`.
         assert_eq!(unsafe { std::ffi::CStr::from_ptr(label().cast()) }.to_str(), Ok("Stocks"));
         FOCUS.store(false, Ordering::Release);
-        assert_eq!(back_to_title(true), None);
+        assert_eq!(back_to_title(), None);
     }
 }
