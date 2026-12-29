@@ -73,8 +73,8 @@ const LEFT_SHOULDER: u32 = 0x400;
 const RIGHT_SHOULDER: u32 = 0x800;
 const LEFT_STICK: u32 = 0x1000;
 const RIGHT_STICK: u32 = 0x2000;
-/// [nvfix] The PS button: the host's only (held, it opens the settings menu, as F10 does), never
-/// given to the title, whose pad has no such button ([`menu_input`] takes it off).
+/// [nvfix] The PS button: the host's only, never given to the title, whose pad has no such button
+/// ([`menu_input`] takes it off). Held, it is Homestead's View ([`ps_held`]), which opens its wheel.
 const GUIDE: u32 = 0x8000_0000;
 /// [nvfix] A PlayStation pad's Create button: the host's only, never given to the title (its map
 /// is the touchpad's press, View). Tapped, it switches the first-person view; held with Options, or
@@ -366,9 +366,9 @@ fn create_tap(held: bool, chord: bool) -> bool {
 }
 
 /// [nvfix] Whether the PS (guide) button has just been held for [`GUIDE_HOLD`]: true once a press,
-/// at the poll the hold is reached (the settings menu opens or closes then, and a mod's overlay a
-/// tap opened is closed with it). A tap is the mods': Meritline's achievements read the PS button
-/// from the pad themselves, so the runner leaves a tap alone.
+/// at the poll the hold is reached (Homestead's wheel is opening then, and the list a tap opened in
+/// another mod is closed). A tap is the mods': Meritline's achievements read the PS button from the
+/// pad themselves, so the runner leaves a tap alone.
 fn guide_hold(held: bool) -> bool {
     use std::sync::atomic::AtomicBool;
     static DOWN: AtomicBool = AtomicBool::new(false);
@@ -387,10 +387,19 @@ fn guide_hold(held: bool) -> bool {
     }
 }
 
-/// [nvfix] How long the PS button is held to open or close the settings menu (a tap is the mods').
+/// [nvfix] How long the PS button is held before it counts as a hold (a tap is the mods').
 const GUIDE_HOLD: Duration = Duration::from_millis(500);
-/// [nvfix] The PS button's hold has opened or closed the menu, and the button is not let go yet.
+/// [nvfix] The PS button's hold has been reached, and the button is not let go yet.
 static GUIDE_LONG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// [nvfix] The PS button is down on a host pad now.
+static PS_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [nvfix] Whether the PS button is down: Homestead's XInput shows it as View (`mods::xinput`), so
+/// holding it opens Homestead's wheel as holding View does on an Xbox pad; the touchpad's press is
+/// then only the title's map, not Homestead's.
+pub fn ps_held() -> bool {
+    PS_HELD.load(Ordering::Relaxed)
+}
 /// [nvfix] The first host pad's buttons at the last poll, as XInput's `wButtons`, with 1 << 16
 /// set when a pad is there (0: none).
 static XINPUT_BUTTONS: AtomicU32 = AtomicU32::new(0);
@@ -461,8 +470,27 @@ pub fn close_mod_overlays() {
     if modlist::state() == modlist::State::Closed {
         return;
     }
+    SPARE_HOMESTEAD.store(false, Ordering::Relaxed);
     // +1: 0 is "none asked".
     CLOSE_UNTIL.store(EPOCH.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
+}
+
+/// [nvfix] The close of [`close_mod_overlays`] is not Homestead's: the PS button's hold, which
+/// opens its wheel, closes only the others' lists.
+static SPARE_HOMESTEAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [nvfix] As [`close_mod_overlays`], with Homestead left out ([`xinput_close_press_for`]).
+fn close_mod_overlays_but_homestead() {
+    if modlist::state() == modlist::State::Closed {
+        return;
+    }
+    SPARE_HOMESTEAD.store(true, Ordering::Relaxed);
+    CLOSE_UNTIL.store(EPOCH.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
+}
+
+/// [nvfix] [`xinput_close_press`] for one mod: none for Homestead while the close spares it.
+pub fn xinput_close_press_for(homestead: bool) -> bool {
+    xinput_close_press() && !(homestead && SPARE_HOMESTEAD.load(Ordering::Relaxed))
 }
 
 /// [nvfix] Whether the mods' XInput shows B held now ([`close_mod_overlays`]): every other
@@ -571,10 +599,12 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
-    // [nvfix] Held for half a second, the PS button opens and closes the menu; a tap is the mods'
-    // (Meritline's achievements), and the menu opening closes the list a tap opened.
+    // [nvfix] Held, the PS button is Homestead's View (its wheel); the settings menu has the pause
+    // menu's row and the chords below. A tap is the mods' (Meritline's achievements): held half a
+    // second, the list a tap opened is closed, with B kept from Homestead so its wheel stays.
+    PS_HELD.store(guide, Ordering::Relaxed);
     if guide_hold(guide) {
-        held |= menu::TOGGLE;
+        close_mod_overlays_but_homestead();
     }
     // [nvfix] Options (the title's pause menu) or the touchpad's press (View: its map) pressed,
     // not in a chord with Create: it opens over a mod's overlay, which closes. Each press, opening
@@ -2092,15 +2122,15 @@ mod guide_tests {
         assert!(![0xA5, 0xBA, b'W', 0x1B].into_iter().any(host::host_key));
     }
 
-    /// One test, in order: [`guide_hold`] keeps its state in statics. A tap is the mods' (the menu
-    /// does nothing); held for half a second, the menu opens or closes once, until let go.
+    /// One test, in order: [`guide_hold`] keeps its state in statics. A tap is the mods' (nothing
+    /// is closed); held for half a second, the others' lists are closed once, until let go.
     #[test]
-    fn a_tap_is_the_mods_and_a_hold_is_the_menus() {
+    fn a_tap_is_the_mods_and_a_hold_is_homesteads() {
         assert!(!guide_hold(true));
-        assert!(!guide_hold(false), "a quick tap leaves the menu alone");
+        assert!(!guide_hold(false), "a quick tap closes nothing");
         assert!(!guide_hold(true));
         std::thread::sleep(GUIDE_HOLD + Duration::from_millis(50));
-        assert!(guide_hold(true), "held half a second: the menu");
+        assert!(guide_hold(true), "held half a second: a hold");
         assert!(!guide_hold(true), "once a press");
         assert!(!guide_hold(false));
         assert!(!GUIDE_LONG.load(Ordering::Relaxed));

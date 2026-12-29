@@ -92,6 +92,8 @@ fn load_mod(path: &Path) -> Result<(), u32> {
     const LOADED: u32 = 1;
     struct Waited {
         name: String,
+        /// Homestead: its XInput shows the PS button held as View (`xinput::state_homestead`).
+        homestead: bool,
         hooked: AtomicBool,
     }
     unsafe extern "system" fn notify(reason: u32, data: *const Loaded, context: *const c_void) {
@@ -103,7 +105,7 @@ fn load_mod(path: &Path) -> Result<(), u32> {
             let (data, waited) = (&*data, &*context.cast::<Waited>());
             let name = &*data.base_name;
             let text = std::slice::from_raw_parts(name.text, name.bytes as usize / 2);
-            if String::from_utf16_lossy(text).eq_ignore_ascii_case(&waited.name) && xinput::bridge(data.base) {
+            if String::from_utf16_lossy(text).eq_ignore_ascii_case(&waited.name) && xinput::bridge(data.base, waited.homestead) {
                 waited.hooked.store(true, Ordering::Relaxed);
             }
         }
@@ -111,7 +113,8 @@ fn load_mod(path: &Path) -> Result<(), u32> {
 
     tracing::info!(path = %path.display(), "mod: loading");
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let waited = Waited { name, hooked: AtomicBool::new(false) };
+    let homestead = path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("homestead"));
+    let waited = Waited { name, homestead, hooked: AtomicBool::new(false) };
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let mut cookie = std::ptr::null_mut();
     // SAFETY: `waited` outlives the registration, which ends below.
@@ -126,12 +129,12 @@ fn load_mod(path: &Path) -> Result<(), u32> {
     if let Ok(module) = result {
         // Already in from the notification; here for a Windows that did not send one.
         // SAFETY: a module just loaded and kept loaded.
-        if unsafe { xinput::bridge(module as usize) } || waited.hooked.load(Ordering::Relaxed) {
+        if unsafe { xinput::bridge(module as usize, homestead) } || waited.hooked.load(Ordering::Relaxed) {
             tracing::info!(path = %path.display(), "mod: its XInput sees the host's pad (a DualSense too; PS held is Guide)");
         }
         // [nvfix] A VISE plugin (the drift smoke mod) starts once the title is mapped (`vise_abi`).
         vise_abi::note(module as usize, &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-        if path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("homestead")) {
+        if homestead {
             // SAFETY: Homestead just loaded; it draws only once its menu opens.
             unsafe { homestead::note(module as usize) };
         }
@@ -166,10 +169,11 @@ mod xinput {
     const XINPUT: [&str; 3] = ["xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"];
 
     /// Points the `GetProcAddress` import of the module at `base` at [`get_proc`]. Whether it had one.
+    /// `homestead`: the module is Homestead, whose own XInput import gets [`state_homestead`].
     ///
     /// # Safety
     /// `base` is a loaded module's base.
-    pub unsafe fn bridge(base: usize) -> bool {
+    pub unsafe fn bridge(base: usize, homestead: bool) -> bool {
         use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
         let read32 = |at: usize| unsafe { (at as *const u32).read_unaligned() } as usize;
         let lfanew = read32(base + 0x3C);
@@ -208,7 +212,8 @@ mod xinput {
                         if symbol.to_bytes() != b"XInputGetState" {
                             continue;
                         }
-                        (state_static as *const () as usize, &REAL_STATE)
+                        let ours = if homestead { state_homestead as *const () as usize } else { state_static as *const () as usize };
+                        (ours, &REAL_STATE)
                     };
                     let slot = (base + slots + i * 8) as *mut usize;
                     let mut old = 0;
@@ -426,20 +431,43 @@ mod xinput {
     }
 
     unsafe extern "system" fn state(user: u32, out: *mut u8) -> u32 {
-        unsafe { answer(&REAL_STATE, user, out, false) }
+        unsafe { answer(&REAL_STATE, user, out, false, false) }
     }
 
-    /// A mod that imports XInput itself (Homestead): as [`state`].
+    /// A mod that imports XInput itself: as [`state`].
     unsafe extern "system" fn state_static(user: u32, out: *mut u8) -> u32 {
-        unsafe { answer(&REAL_STATE, user, out, false) }
+        unsafe { answer(&REAL_STATE, user, out, false, false) }
+    }
+
+    /// Homestead's XInput import: its wheel opens on View held, so the PS button held is its View
+    /// (`larp_hle::modules::gameinput::ps_held`) and the touchpad's press (View) is only the
+    /// title's map. B the PS button's hold sends to close another mod's list is not its.
+    unsafe extern "system" fn state_homestead(user: u32, out: *mut u8) -> u32 {
+        unsafe { answer(&REAL_STATE, user, out, false, true) }
     }
 
     unsafe extern "system" fn state_ex(user: u32, out: *mut u8) -> u32 {
-        unsafe { answer(&REAL_STATE_EX, user, out, true) }
+        unsafe { answer(&REAL_STATE_EX, user, out, true, false) }
+    }
+
+    /// XINPUT_GAMEPAD's View (Back).
+    const VIEW: u16 = 0x0020;
+
+    /// `buttons` as Homestead gets them: View only while the PS button is held.
+    fn ps_as_view(buttons: u16, ps: bool) -> u16 {
+        (buttons & !VIEW) | if ps { VIEW } else { 0 }
+    }
+
+    #[test]
+    fn homestead_s_view_is_the_ps_button() {
+        // The touchpad (View) with A: A stays, View goes; PS held: View.
+        assert_eq!(ps_as_view(0x1000 | VIEW, false), 0x1000);
+        assert_eq!(ps_as_view(0x1000, true), 0x1000 | VIEW);
+        assert_eq!(ps_as_view(0, false), 0);
     }
 
     /// XInput's own answer where it has a pad; for pad 0 where it has none, the host's first pad.
-    unsafe fn answer(real: &AtomicUsize, user: u32, out: *mut u8, guide: bool) -> u32 {
+    unsafe fn answer(real: &AtomicUsize, user: u32, out: *mut u8, guide: bool, homestead: bool) -> u32 {
         // SAFETY: XInput's function, kept from its GetProcAddress.
         let real: GetState = unsafe { std::mem::transmute(real.load(Ordering::Relaxed)) };
         let code = unsafe { real(user, out) };
@@ -448,7 +476,8 @@ mod xinput {
         }
         // A press of B while the runner's menus or the title's pause menu open: an overlay the
         // mod has open closes (`close_mod_overlays`).
-        let close = larp_hle::modules::gameinput::xinput_close_press();
+        let close = larp_hle::modules::gameinput::xinput_close_press_for(homestead);
+        let ps = homestead && larp_hle::modules::gameinput::ps_held();
         if code == 0 {
             // XInput's own pad (an Xbox pad, or DS4Windows' stand-in for a DualSense): its Guide
             // presses are the mod's as XInput gives them (a tap opens Meritline's list; holding
@@ -461,6 +490,9 @@ mod xinput {
                 let mut b = was;
                 if close {
                     b |= 0x2000;
+                }
+                if homestead {
+                    b = ps_as_view(b, ps);
                 }
                 if b != was {
                     w.write_unaligned(b);
@@ -477,6 +509,9 @@ mod xinput {
         let mut buttons = host.unwrap_or(0) | if close { 0x2000 } else { 0 };
         if !guide {
             buttons &= !0x0400;
+        }
+        if homestead {
+            buttons = ps_as_view(buttons, ps);
         }
         let (lt, rt) = larp_hle::modules::gameinput::xinput_triggers();
         let sticks = larp_hle::modules::gameinput::xinput_sticks();

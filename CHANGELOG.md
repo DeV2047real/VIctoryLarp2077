@@ -6,6 +6,10 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Homestead's quick wheel opens on the PS button held.** Holding PS is Homestead's View (its XInput only), so
+  the wheel opens as View held does on an Xbox pad; the touchpad press is only the map again. Holding PS no longer
+  opens the settings menu, which has the pause menu's row (and F10, Create + Options). The hold still closes
+  Meritline's achievements list a tap opened, without closing Homestead's wheel.
 * **Homestead as its author ships it, without the pause menu row.** Homestead (0.5.3 on) opens from its own key or
   the touchpad hold, in play. The pause menu's Homestead row is gone, and with it everything the runner did for
   Homestead in the pause menu: the "not paused" answers to its calls, rc25's page and 0.4.0's rc25 look, the tab
