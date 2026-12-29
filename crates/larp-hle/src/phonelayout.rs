@@ -615,9 +615,9 @@ fn screen(doc: &mut rbf::Doc) -> Option<&mut Element> {
 /// Whether the file is the home screen itself: other screens of the phone name it too.
 /// The focus frame of an app's tile: the title draws a circle, ours is a square with rounded
 /// corners like the icons (Real Florida's iPhone icons, and iOS's own): radius over side as iOS
-/// has it (about 0.22), as our dock icons' frame has it ([`FRAME_RADIUS`], on 132 by 128).
+/// has it (about 0.22), on our frame of 108.
 pub const TILE_FOCUS: &[u8] = b"CIRC_App_Highlight";
-const TILE_RADIUS: f64 = FRAME_RADIUS;
+const TILE_RADIUS: f64 = 24.0;
 
 fn corners(radius: f64) -> Node {
     el("RadiusProperties", vec![number("RadiusX", radius), number("RadiusY", radius)])
@@ -636,12 +636,12 @@ pub fn is_tile(bytes: &[u8]) -> bool {
 const TILE_PICTURE: &[u8] = b"IMG_App_Icon";
 const THEIR_PICTURE: [f64; 4] = [8.0, 8.0, 8.0, 8.0];
 const THEIR_FRAME: [f64; 4] = [2.0, 8.0, 2.0, 8.0];
-/// The Real iPhone's pictures have a clear border inside them (their art is about 72% of the
-/// picture, as seen in play), so the art sits well inside the frame. Ours, 16 out past the
-/// tile on each side (176), puts the art at about 126, near the 128 of our dock icons; the
-/// frame as ours have it, 2 wider than 128 on each side.
-const OUR_PICTURE: [f64; 4] = [-16.0, -16.0, -16.0, -16.0];
-const OUR_FRAME: [f64; 4] = [6.0, 8.0, 6.0, 8.0];
+/// The Real iPhone's pictures have a clear border inside them (their art is about 75% of the
+/// picture, as seen in play: a picture of 176 gave art of about 131, too big for the grid's
+/// pitch of 144). Ours, 2 in from the tile on each side (140), puts the art at about 104, near
+/// iOS's icon to pitch (about 0.72); the frame hugs the art, 18 in on each side (108).
+const OUR_PICTURE: [f64; 4] = [2.0, 2.0, 2.0, 2.0];
+const OUR_FRAME: [f64; 4] = [18.0, 18.0, 18.0, 18.0];
 const MARGINS: [&[u8]; 4] = [b"leftMargin", b"topMargin", b"rightMargin", b"bottomMargin"];
 
 /// An element's four margins, when each is a number as the title stores it.
