@@ -25,7 +25,7 @@ affiliated with or endorsed by any game developer or publisher.
 The first start builds the shaders for your card once. That takes 10–30 minutes, and the panel at the top
 counts it; nothing is frozen. Later starts take seconds.
 
-**While running:** F10, or the **PS button** held for half a second, opens the settings menu, F9 shows the frame rate and memory use.
+**While running:** F10, or the pause menu's row, opens the settings menu, F9 shows the frame rate and memory use.
 Alt+Enter switches between a window and borderless fullscreen, and the choice is kept for the next start.
 
 | Your card | Console the launcher picks |
@@ -57,11 +57,11 @@ in `options.ini`, `launcher.cmd` or F10). `LARP_HOME` names another package fold
 |---|---|
 | **NVIDIA lighting** | No more blocky "mosaic" in the sun's shadows, dark faces or jumping window reflections on later starts: the samplers are made in a fixed order and the pipeline cache is named by them. |
 | **Settings menu** | Darner's look (dark purple panel, pink-to-cyan accent, smooth text with shadows) that scales with your screen. Long values no longer run into the next column. |
-| **DualSense** | PS button held for half a second opens and closes the menu (as F10); a tap is left to mods. The touchpad press opens the map. A tap of Create switches the first-person view (as F7). Create + Options still opens the menu. |
+| **DualSense** | PS button held opens Homestead's quick wheel (as View held on an Xbox pad); a tap is left to mods. The touchpad press opens the map. A tap of Create switches the first-person view (as F7). Create + Options still opens the menu. |
 | **Exit game** | Last line of the F10 Display tab: press A/Enter twice to close the game. The shaders are kept. |
 | **Window icon** | The game window and its taskbar button show `xbs_logo_480.ico` from your game folder, if you put one there (`LARP_WINDOW_ICON` names another). A build on your PC also builds it in as the program's own icon (`LARP_ICON` names another, `LARP_NO_ICON=1` skips it). |
 | **Start splash** | Off unless `LARP_SPLASH=1`: the game's own `xbs_splash.png` from your game folder covers the screen while the game starts, then fades out. |
-| **Mods and the PS button** | A tap of PS is the mods': Meritline's achievements open on it (Meritline 1.4 reads the PS button itself). Holding PS for half a second opens the settings menu instead, and the menu, F9 or Options close the achievements list. Mod overlays are drawn sharp at any display scale. |
+| **Mods and the PS button** | A tap of PS is the mods': Meritline's achievements open on it (Meritline 1.4 reads the PS button itself). Holding PS opens Homestead's quick wheel instead and closes the achievements list, as the menu, F9 or Options do. Mod overlays are drawn sharp at any display scale. |
 | **No screen sleep** | The display and PC stay on while the game runs, as with a video player (pad input alone did not count as activity). |
 | **Fullscreen remembered** | Alt+Enter is saved to the Borderless fullscreen setting, so the game opens the way you left it. |
 | **Stability** | 24 fixes from larp v1.2.5 / v1.2.6-rc.1 (GPU queue fences, readbacks, sparse memory, barriers, audio, loader). |
@@ -160,7 +160,7 @@ od_playlist = C:\Users\You\Music\Blade Runner Blues
 | Symptom | What to do |
 |---|---|
 | Blocky shadows or skin on an NVIDIA card | Keep `game_taa = auto` in `options.ini` (the default here). |
-| PS button opens Steam instead of the menu | Steam takes the PS button first: turn off PlayStation controller support for this game in Steam, or use Create + Options. |
+| PS button opens Steam instead of Homestead's wheel | Steam takes the PS button first: turn off PlayStation controller support for this game in Steam. |
 | Crash right after the shaders, or later: exit -2005270523 (the graphics card lost) | Keep Problems → GPU crash data on: larp learns from the crash and the next start avoids it. On NVIDIA, also Problems → NVIDIA shader heap → Raise to 2048 MB (one Windows prompt, once), or start the game once as Administrator (it sets it itself). Still happening? Send the logs. |
 | Props or pictures flicker black indoors (NVIDIA) | Graphics → Low latency → NVIDIA Reflex, not Reflex + Boost (F10: NVIDIA Reflex → on) |
 | Short stutters while driving | Problems → Pipeline wait → 8 ms |
