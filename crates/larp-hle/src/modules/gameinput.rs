@@ -1085,6 +1085,15 @@ fn menu_input(
 /// own, and the title gets its pause and map buttons, and Back where that closes the browser.
 fn browser_input(pad: PadState, keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
     use crate::browser as web;
+    // A mod's app's screen (`crate::modapp`): the mod reads the pad itself; the title gets its
+    // pause and map buttons, and Back once the mod lets the screen go.
+    let back_held = pad.buttons & B != 0 || keys.iter().any(|k| k.virtual_key == 0x1B);
+    if let Some(back) = crate::modapp::back_to_title(back_held) {
+        // Back as both the pad's B and Escape: the one pad here may be the keyboard's.
+        let pad = PadState { buttons: (pad.buttons & (MENU | VIEW)) | if back { B } else { 0 }, ..Default::default() };
+        let keys = if back { vec![KeyState { scan_code: 0x01, virtual_key: 0x1B, ..Default::default() }] } else { Vec::new() };
+        return (pad, keys);
+    }
     const BUTTONS: [(u32, u32); 11] = [
         (UP, web::UP),
         (DOWN, web::DOWN),

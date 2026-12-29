@@ -3,9 +3,11 @@
 //! letilav0) is the manual: `sdk/include/vise.h` gives the host table a plugin is handed.
 //!
 //! What a plugin gets here: its log, ticks on the title's script thread, the title's natives by
-//! hash and by name (`larp_hle::script`, the natives the runner's ports know), and the title
-//! image's identity. The rest of the table (VISE's menu, overlay, pause rows, events, hooks) says
-//! "not supported", so such a plugin keeps out of the runner's own pause menu and overlay.
+//! hash and by name (`larp_hle::script`, VISE 1.2.1's native map), the title image's identity,
+//! event subscriptions (taken; no event is sent), and VISE's core with its game UI table for a
+//! phone app (`super::vise_gameui`). The rest of the table (VISE's menu, overlay, pause rows,
+//! hooks) says "not supported", so such a plugin keeps out of the runner's own pause menu and
+//! overlay.
 //!
 //! The mod's `.asi` is loaded with the other mods (`mods::load_mod`), which only notes its entry;
 //! [`start`] calls it once the title is mapped and the interpreter is hooked.
@@ -15,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const ABI_MAJOR: u16 = 1;
-const ABI_MINOR: u16 = 10;
+const ABI_MINOR: u16 = 11;
 
 const OK: i32 = 0;
 const INVALID_ARG: i32 = 1;
@@ -98,9 +100,9 @@ struct Host {
     resolve_native_name: unsafe extern "C" fn(*mut c_void, StrView, *mut u64) -> i32,
     is_menu_open: unsafe extern "C" fn(*mut c_void, *mut i32) -> i32,
     target_image: unsafe extern "C" fn(*mut c_void, *mut ImageInfo) -> i32,
-    subscribe_event: Unsupported,
-    unsubscribe_event: Unsupported,
-    emit_event: Unsupported,
+    subscribe_event: unsafe extern "C" fn(*mut c_void, StrView, *const c_void, *mut c_void, *mut Handle) -> i32,
+    unsubscribe_event: unsafe extern "C" fn(*mut c_void, Handle) -> i32,
+    emit_event: unsafe extern "C" fn(*mut c_void, StrView, StrView, u32) -> i32,
     register_script: Unsupported,
     unregister_script: Unsupported,
     script_wait: Unsupported,
@@ -201,8 +203,15 @@ unsafe extern "C" fn invoke_native(_: *mut c_void, hash: u64, call: *mut NativeC
     if (call.size as usize) < size_of::<NativeCtx>() || call.arg_count > 32 {
         return INVALID_ARG;
     }
-    if larp_hle::script::natives::NATIVES.iter().all(|n| n.1 != hash) {
+    if !larp_hle::script::known(hash) {
         return NOT_FOUND;
+    }
+    // A mod's app's phone screen (`super::vise_gameui`): its phone, target and sprites are ours.
+    let mut ours = [0u64; 4];
+    if let Some(status) = super::vise_gameui::native(hash, &call.args[..call.arg_count as usize], &mut ours) {
+        call.returns = ours;
+        call.return_count = 4;
+        return status;
     }
     match larp_hle::script::call(hash, &call.args[..call.arg_count as usize]) {
         Some(r) => {
@@ -270,6 +279,24 @@ unsafe extern "C" fn unsupported() -> i32 {
     NOT_SUPPORTED
 }
 
+/// Events: taken, and none sent (the runner has none of VISE's).
+unsafe extern "C" fn subscribe_event(_: *mut c_void, _: StrView, _: *const c_void, _: *mut c_void, out: *mut Handle) -> i32 {
+    if !out.is_null() {
+        let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed) as u32;
+        // SAFETY: the plugin's out slot.
+        unsafe { out.write(Handle { id: handle, generation: 1 }) };
+    }
+    OK
+}
+
+unsafe extern "C" fn unsubscribe_event(_: *mut c_void, _: Handle) -> i32 {
+    OK
+}
+
+unsafe extern "C" fn emit_event(_: *mut c_void, _: StrView, _: StrView, _: u32) -> i32 {
+    OK
+}
+
 fn host(ctx: usize) -> &'static Host {
     let host = Host {
         size: size_of::<Host>() as u32,
@@ -287,9 +314,9 @@ fn host(ctx: usize) -> &'static Host {
         resolve_native_name,
         is_menu_open,
         target_image,
-        subscribe_event: unsupported,
-        unsubscribe_event: unsupported,
-        emit_event: unsupported,
+        subscribe_event,
+        unsubscribe_event,
+        emit_event,
         register_script: unsupported,
         unregister_script: unsupported,
         script_wait: unsupported,
@@ -326,6 +353,7 @@ pub fn note(module: usize, name: &str) -> bool {
     if let Ok(mut p) = pending().lock() {
         p.push((name.to_owned(), init as usize));
     }
+    super::vise_gameui::stand_in(module);
     tracing::info!(plugin = name, "vise plugin: noted; it starts once the title is mapped");
     true
 }

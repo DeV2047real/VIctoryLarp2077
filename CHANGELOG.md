@@ -6,6 +6,16 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **A VISE plugin's phone app runs in the runner, in the phone's dock.** The runner now answers what such a plugin
+  asks of VISE's core (`vise_core.dll`: its exports and its game UI table, VISE 1.2.1), so a phone app plugin such
+  as Leonida Exchange runs without VISE. Its app is a third icon in the dock, drawn from a `larp-dock-icon.txt` in the
+  mods folder (one shape a line: the title's colour, an alpha, a path in a 128 box) and named as the plugin registers
+  it; the dock has only Safari and Spotify without that file. Its screen shows the frames the plugin draws for the
+  phone in the player's hand (the phone, its render target and the sprites drawn into it are answered by the
+  runner). The pad is the plugin's while it holds the screen; Back goes to the title once it lets the screen go.
+  Script save data (`save_data_get` / `set`) goes in the story saves, written with each save and read at each load.
+  The host table is ABI 1.11, takes event subscriptions, and calls any of the title's natives in VISE 1.2.1's map
+  (6,829, before 106).
 * **Homestead's quick wheel opens on the PS button held.** Holding PS is Homestead's View (its XInput only), so
   the wheel opens as View held does on an Xbox pad; the touchpad press is only the map again. Holding PS no longer
   opens the settings menu, which has the pause menu's row (and F10, Create + Options). The hold still closes

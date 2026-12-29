@@ -31,6 +31,58 @@ pub struct App {
 }
 pub const BROWSER: App = App { id: "LarpBrowser", name_key: "LARP_PHONE_BROWSER", opening_key: "LARP_PHONE_OPENING" };
 pub const SPOTIFY: App = App { id: "LarpSpotify", name_key: "LARP_PHONE_SPOTIFY", opening_key: "LARP_PHONE_OPENING_SPOTIFY" };
+/// A mod's app (`crate::modapp`), there only with an icon of the player's ([`dock_icon`]). Both
+/// its texts are the name the mod registers.
+pub const MODAPP: App = App { id: "LarpModApp", name_key: "LARP_PHONE_MODAPP", opening_key: "LARP_PHONE_OPENING_MODAPP" };
+
+/// One shape of the mod's app's icon: the title's colour by name, its alpha in hundredths
+/// (`None`: whole), and its path in the icon's box of [`BOX`].
+pub type Shape = (String, Option<i64>, String);
+
+static MOD_ICON: std::sync::OnceLock<Vec<Shape>> = std::sync::OnceLock::new();
+
+/// The mod's app's icon, before the title reads the home screen: with one, the dock has the app.
+pub fn dock_icon(shapes: Vec<Shape>) -> bool {
+    !shapes.is_empty() && MOD_ICON.set(shapes).is_ok()
+}
+
+/// An icon's shapes from its file: a line each, `COLOR_<name> [alpha] <path>`, the path in the
+/// commands M, L, H, V, C and Z only with absolute numbers; `#` starts a comment. An error
+/// names the first line that is not so.
+pub fn parse_icon(text: &str) -> Result<Vec<Shape>, String> {
+    let mut shapes = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let bad = || format!("line {}: not `COLOR_<name> [alpha] <path>`", i + 1);
+        let (colour, rest) = line.split_once(char::is_whitespace).ok_or_else(bad)?;
+        if !colour.starts_with("COLOR_") || !colour.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') {
+            return Err(bad());
+        }
+        let rest = rest.trim();
+        let (alpha, path) = match rest.split_once(char::is_whitespace) {
+            Some((a, p)) if a.bytes().all(|b| b.is_ascii_digit()) => (Some(a.parse::<i64>().map_err(|_| bad())?.min(100)), p.trim()),
+            _ => (None, rest),
+        };
+        if !path.starts_with('M') || path.len() > 1000 || !path.bytes().all(|b| b"MLHVCZ0123456789.- ".contains(&b)) {
+            return Err(bad());
+        }
+        shapes.push((colour.to_owned(), alpha, path.to_owned()));
+    }
+    if shapes.is_empty() { Err("no shapes".into()) } else { Ok(shapes) }
+}
+
+/// Whether the dock has the mod's app.
+fn has_mod_app() -> bool {
+    MOD_ICON.get().is_some()
+}
+
+/// Our apps in the dock, from the left.
+fn ours() -> Vec<&'static App> {
+    if has_mod_app() { vec![&BROWSER, &SPOTIFY, &MODAPP] } else { vec![&BROWSER, &SPOTIFY] }
+}
 /// The title's texture the browser's picture goes over (`larp_gpu::live`): the phone's flow keeps
 /// it loaded, and the only place of the home screen that shows it, the status bar with headphones
 /// on, is under the sub-screen while one is open.
@@ -421,11 +473,39 @@ fn dock() -> Node {
     spotify.extend(SPOTIFY_WAVES.iter().enumerate().map(|(i, d)| {
         draw(&format!("PATH_Wave{}", i + 1), "COLOR_BLACK", d)
     }));
-    let half = DOCK_W / 2.0;
-    let icons = vec![
-        icon(&BROWSER, half, half - ICON_GAP / 2.0 - DOCK_ICON_W, browser),
-        icon(&SPOTIFY, DOCK_W - half, ICON_GAP / 2.0, spotify),
-    ];
+    let icons = match MOD_ICON.get() {
+        None => {
+            let half = DOCK_W / 2.0;
+            vec![
+                icon(&BROWSER, half, half - ICON_GAP / 2.0 - DOCK_ICON_W, browser),
+                icon(&SPOTIFY, DOCK_W - half, ICON_GAP / 2.0, spotify),
+            ]
+        }
+        Some(shapes) => {
+            // Three, the middle one centred and the others an iOS gap from it; each takes the
+            // dock up to halfway to the next icon.
+            let middle = (DOCK_W - DOCK_ICON_W) / 2.0;
+            let lefts = [middle - ICON_GAP - DOCK_ICON_W, middle, middle + DOCK_ICON_W + ICON_GAP];
+            let cut = |a: f64| a + DOCK_ICON_W + ICON_GAP / 2.0;
+            let edges = [0.0, cut(lefts[0]), cut(lefts[1]), DOCK_W];
+            let modapp = shapes
+                .iter()
+                .enumerate()
+                .map(|(i, (colour, alpha, data))| {
+                    let shape = draw(&format!("PATH_Mod{}", i + 1), colour, data);
+                    match alpha {
+                        Some(a) => faint(shape, *a),
+                        None => shape,
+                    }
+                })
+                .collect();
+            [(&BROWSER, browser), (&SPOTIFY, spotify), (&MODAPP, modapp)]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (app, picture))| icon(app, edges[i + 1] - edges[i], lefts[i] - edges[i], picture))
+                .collect()
+        }
+    };
     class(
         "Item",
         "rage__fwuiStackPanel",
@@ -543,24 +623,29 @@ fn names(content: &mut Element) -> Option<()> {
     let at = item(content, APP_NAME)?;
     let list = child(content, b"Children")?;
     let Node::Element(theirs) = &mut list.kids[at] else { return None };
-    let ours = [name(theirs, &BROWSER)?, name(theirs, &SPOTIFY)?];
+    let apps = ours();
+    let names = apps.iter().map(|app| name(theirs, app)).collect::<Option<Vec<_>>>()?;
     for k in &mut child(theirs, b"Children")?.kids {
         if let Node::Element(e) = k {
             link_first(e, vec![follows("Visible", &BROWSER.focused(), true)]);
         }
     }
-    // Two links to one member would leave it as the last to change says. So the second is a
-    // panel's around the title's, in its cell: either hides the name.
+    // Two links to one member would leave it as the last to change says. So each other app's is
+    // a panel's around the title's, in its cell: any of them hides the name.
     let cell = theirs.kids.iter().find(|k| matches!(k, Node::Element(e) if e.name == b"DependencyLayoutParams"))?.clone();
-    let theirs = std::mem::replace(&mut list.kids[at], Node::Text(Vec::new()));
-    list.kids[at] = panel(vec![
-        layout(&[], "HALIGN_CENTER", "VALIGN_CENTER"),
-        bindings(vec![follows("Visible", &SPOTIFY.focused(), true)]),
-        cell,
-        text("Name", "PAN_LarpTheirName"),
-        el("Children", vec![theirs]),
-    ]);
-    list.kids.splice(at + 1..at + 1, ours);
+    let mut theirs = std::mem::replace(&mut list.kids[at], Node::Text(Vec::new()));
+    for (i, app) in apps.iter().enumerate().skip(1) {
+        let name = if i == 1 { "PAN_LarpTheirName".to_owned() } else { format!("PAN_LarpTheirName{i}") };
+        theirs = panel(vec![
+            layout(&[], "HALIGN_CENTER", "VALIGN_CENTER"),
+            bindings(vec![follows("Visible", &app.focused(), true)]),
+            cell.clone(),
+            text("Name", &name),
+            el("Children", vec![theirs]),
+        ]);
+    }
+    list.kids[at] = theirs;
+    list.kids.splice(at + 1..at + 1, names);
     Some(())
 }
 
@@ -608,13 +693,13 @@ fn put_in(screen: &mut Element) -> Option<()> {
         };
     }
     names(content)?;
-    list.kids.extend([subscreen(&BROWSER), subscreen(&SPOTIFY)]);
+    list.kids.extend(ours().into_iter().map(subscreen));
     // The screen's own keys: select starts the app last picked, the rest belong to the apps.
     // (Both icons say it of select: from one of them straight to the other, the last to change
     // holds. Should that be the one left, our icon's own select still takes the press first.)
     let off = |key: &str, path: &str| follows(&format!("BehaviorSet.Behaviors.{key}.Enabled"), path, true);
     let mut links = Vec::new();
-    for app in [&BROWSER, &SPOTIFY] {
+    for app in ours() {
         links.push(off("select", &app.focused()));
         // (Its prompt too, which else stands greyed out in our icon's own prompt's place.)
         links.push(follows("BehaviorSet.Behaviors.select.HintVisible", &app.focused(), true));
@@ -1128,5 +1213,15 @@ mod tests {
         if let Some(o) = std::env::var_os("LARP_PHONE_LAYOUT_OUT") {
             std::fs::write(o, &out).unwrap();
         }
+    }
+
+    #[test]
+    fn a_mod_icon_is_read_line_by_line() {
+        let shapes = parse_icon("# icon\nCOLOR_BLACK M0 0H128V128H0Z\nCOLOR_CURRENCY_POCKET 70 M1.5 2L3 4C5 6 7 8 9 10Z\n").unwrap();
+        assert_eq!(shapes.len(), 2);
+        assert_eq!(shapes[1], ("COLOR_CURRENCY_POCKET".into(), Some(70), "M1.5 2L3 4C5 6 7 8 9 10Z".into()));
+        assert!(parse_icon("COLOR_BLACK m0 0z").is_err());
+        assert!(parse_icon("red M0 0Z").is_err());
+        assert!(parse_icon("# nothing").is_err());
     }
 }

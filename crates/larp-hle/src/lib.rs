@@ -27,6 +27,7 @@ pub mod pauselayout;
 pub mod pausemenu;
 pub mod phonelayout;
 pub mod browser;
+pub mod modapp;
 pub mod population;
 mod registry;
 pub mod rainrange;

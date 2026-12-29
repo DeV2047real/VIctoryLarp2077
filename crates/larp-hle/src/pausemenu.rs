@@ -95,9 +95,12 @@ static AT: OnceLock<Addresses> = OnceLock::new();
 /// The text on the browser's screen, and on Spotify's.
 const BROWSER: u32 = joaat(crate::phonelayout::BROWSER.opening_key);
 const SPOTIFY: u32 = joaat(crate::phonelayout::SPOTIFY.opening_key);
+/// A mod's app (`crate::modapp`): its name under the dock, and the text on its screen.
+const MODAPP_NAME: u32 = joaat(crate::phonelayout::MODAPP.name_key);
+const MODAPP: u32 = joaat(crate::phonelayout::MODAPP.opening_key);
 
 /// The widget of ours picked, and which: 0 none, 1 Options, 2 Exit Game, 3 the browser's screen,
-/// 4 Spotify's.
+/// 4 Spotify's, 6 a mod's app's.
 static FOCUSED_WIDGET: AtomicUsize = AtomicUsize::new(0);
 static FOCUSED: AtomicU8 = AtomicU8::new(0);
 
@@ -182,11 +185,34 @@ fn entries() -> &'static [TextEntry; TEXTS.len()] {
 
 /// The title looks up text label `hash`: ours, or `None` for the title's own.
 pub fn text(hash: u32) -> Option<*const c_void> {
+    if (hash == MODAPP_NAME || hash == MODAPP) && on() {
+        return Some(std::ptr::from_ref(modapp_entry()).cast());
+    }
     let slot = TEXTS.iter().position(|t| t.0 == hash)?;
     if !on() {
         return None;
     }
     Some(std::ptr::from_ref(&entries()[slot]).cast())
+}
+
+/// The mod's app's name, as the mod registered it (`crate::modapp::label`), read at each lookup.
+extern "system" fn modapp_get(_: *const TextEntry, _: i32, record: *mut u8) -> bool {
+    if record.is_null() {
+        return false;
+    }
+    // SAFETY: the title passes its record; the text is leaked by `crate::modapp`.
+    unsafe { record.add(0x18).cast::<*const u8>().write_unaligned(crate::modapp::label()) };
+    true
+}
+
+fn modapp_entry() -> &'static TextEntry {
+    static VTABLE: OnceLock<[usize; 6]> = OnceLock::new();
+    static ENTRY: OnceLock<TextEntry> = OnceLock::new();
+    ENTRY.get_or_init(|| {
+        let other = entry_other as *const () as usize;
+        let vtable = VTABLE.get_or_init(|| [other, modapp_get as *const () as usize, other, other, other, other]);
+        TextEntry { vtable, text: std::ptr::null() }
+    })
 }
 
 // --- Focus and press -------------------------------------------------------------------------
@@ -201,10 +227,10 @@ fn children(node: usize) -> Option<Vec<usize>> {
 }
 
 /// Which of our labels the text widgets under `node` carry: 1 Options, 2 Exit Game, 3 the
-/// browser's screen, 4 Spotify's, 5 Achievements, 0 none (or several, as a list holding
-/// both rows would).
+/// browser's screen, 4 Spotify's, 5 Achievements, 6 a mod's app's screen, 0 none (or several, as
+/// a list holding both rows would).
 fn ours_below(at: &Addresses, node: usize) -> u8 {
-    fn visit(at: &Addresses, node: usize, depth: usize, found: &mut [bool; 5], texts: &mut usize) {
+    fn visit(at: &Addresses, node: usize, depth: usize, found: &mut [bool; 6], texts: &mut usize) {
         if node == 0 || depth > LABEL_DEPTH {
             return;
         }
@@ -216,6 +242,7 @@ fn ours_below(at: &Addresses, node: usize) -> u8 {
                 Some(BROWSER) => found[2] = true,
                 Some(SPOTIFY) => found[3] = true,
                 Some(ACHIEVEMENTS) => found[4] = true,
+                Some(MODAPP) => found[5] = true,
                 _ => {}
             }
         }
@@ -223,15 +250,16 @@ fn ours_below(at: &Addresses, node: usize) -> u8 {
             visit(at, c, depth + 1, found, texts);
         }
     }
-    let (mut found, mut texts) = ([false; 5], 0);
+    let (mut found, mut texts) = ([false; 6], 0);
     visit(at, node, 0, &mut found, &mut texts);
     match found {
-        [true, false, false, false, false] => 1,
-        [false, true, false, false, false] => 2,
+        [true, false, false, false, false, false] => 1,
+        [false, true, false, false, false, false] => 2,
         // (The only text there: the whole phone screen holds it too, open or not.)
-        [false, false, true, false, false] if texts == 1 => 3,
-        [false, false, false, true, false] if texts == 1 => 4,
-        [false, false, false, false, true] => 5,
+        [false, false, true, false, false, false] if texts == 1 => 3,
+        [false, false, false, true, false, false] if texts == 1 => 4,
+        [false, false, false, false, true, false] => 5,
+        [false, false, false, false, false, true] if texts == 1 => 6,
         _ => 0,
     }
 }
@@ -239,8 +267,16 @@ fn ours_below(at: &Addresses, node: usize) -> u8 {
 /// Which of ours is picked, or 0, with the widget it is.
 fn picked(widget: usize, row: u8) {
     FOCUSED_WIDGET.store(widget, Ordering::Release);
-    if app(FOCUSED.swap(row, Ordering::AcqRel)) != app(row) {
+    let was = FOCUSED.swap(row, Ordering::AcqRel);
+    // (The mod's app first lets the live picture go, then the browser takes it, or the app.)
+    if was == 6 && row != 6 {
+        crate::modapp::focus(false);
+    }
+    if app(was) != app(row) {
         crate::browser::focus(app(row));
+    }
+    if row == 6 && was != 6 {
+        crate::modapp::focus(true);
     }
 }
 
@@ -286,7 +322,7 @@ pub unsafe fn message(widget: usize, message: usize) {
     if row != 0 {
         static SEEN: AtomicUsize = AtomicUsize::new(0);
         if SEEN.fetch_add(1, Ordering::Relaxed) < 4 {
-            tracing::info!(row, "pause menu: a row of ours (3: the phone's browser, 4: its Spotify) has the focus");
+            tracing::info!(row, "pause menu: a row of ours (3: the phone's browser, 4: its Spotify, 6: a mod's app) has the focus");
         }
         picked(widget, row);
     } else if FOCUSED.load(Ordering::Acquire) != 0 && ours_below(at, FOCUSED_WIDGET.load(Ordering::Acquire)) == 0 {
