@@ -160,9 +160,34 @@ fn mount_only(kind: u32) -> bool {
 }
 
 /// A resource has to read as one where its extension says so (VISE `resource_bind_error`).
+/// Not `.zmt`: the title keeps many of those as plain RBF0/PSIN data (its phone's screens), for
+/// which the collection rightly finds no resource ([`plain_allowed`] still checks them).
 fn needs_resource(kind: u32, ext: &str) -> bool {
     matches!(kind, DRAWABLE | 4 | MAP_TYPES | BOUNDS | MAP_DATA | 0x43 | 0x56 | 0x66)
-        || matches!(ext, "zdd" | "ztd" | "zdr" | "zbn" | "zcd" | "zmt" | "zft" | "zpt" | "zvr" | "zmap" | "ztyp" | "zfd" | "zmmd")
+        || matches!(ext, "zdd" | "ztd" | "zdr" | "zbn" | "zcd" | "zft" | "zpt" | "zvr" | "zmap" | "ztyp" | "zfd" | "zmmd")
+}
+
+/// Whether a file the collection does not read as a resource may still be taken as plain data
+/// (VISE 1.2): not one that starts as a resource (`RSC8`), and not a `.zmt` that cannot be read.
+fn plain_allowed(ext: &str, head: Option<[u8; 4]>) -> bool {
+    match head {
+        Some(magic) => &magic != b"RSC8",
+        None => ext != "zmt",
+    }
+}
+
+fn head(path: &str) -> Option<[u8; 4]> {
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut magic)).ok().map(|()| magic)
+}
+
+/// A phone screen the runner puts its own things in (`larp_hle::phonelayout`: the home screen's
+/// dock and the square app frame), sized against the title's own copy: a pack's copy of it is
+/// left out, so that the phone stays as the runner draws it.
+fn runner_phone_screen(path: &str) -> bool {
+    larp_hle::phonelayout::on()
+        && std::fs::read(path).is_ok_and(|b| larp_hle::phonelayout::is_home(&b) || larp_hle::phonelayout::is_tile(&b))
 }
 
 /// RawStreamer's path for a host file: `G:` is the title's package, reached as `xg:` (VISE).
@@ -395,7 +420,12 @@ fn bind(base: usize) {
             match raw_meta(raw, vtable, raw_index) {
                 None => Err("not a streaming type the title knows"),
                 Some(m) if m.hash32 == 0 && m.hash64 == 0 => Err("the title gives it no name hash"),
-                Some(m) if !m.resource && needs_resource(m.kind, &ext) => Err("not read as a resource (unreadable RSC8 header)"),
+                Some(m) if !m.resource && (needs_resource(m.kind, &ext) || !plain_allowed(&ext, head(&path))) => {
+                    Err("not read as a resource (unreadable RSC8 header)")
+                }
+                Some(_) if ext == "zmt" && runner_phone_screen(&path) => {
+                    Err("a phone screen the runner puts its own dock and app frame in; the title's copy is kept")
+                }
                 Some(m) if mount_only(m.kind) => Err("maps and bounds are not taken"),
                 Some(mut m) => {
                     if let Some(n) = number(&stem) {
@@ -855,6 +885,11 @@ mod tests {
         assert_eq!(raw_path(r"G:\mods\a.zdr"), r"xg:\mods\a.zdr");
         assert_eq!(raw_path(r"C:\mods\a.zdr"), r"C:\mods\a.zdr");
         assert!(needs_resource(0x10, "zdr") && !needs_resource(0x10, "bin"));
+        // Phone screens are plain RBF0 .zmt data (VISE 1.2); a .zmt still has to be readable,
+        // and anything that starts as a resource has to read as one.
+        assert!(!needs_resource(0x10, "zmt"));
+        assert!(plain_allowed("zmt", Some(*b"RBF0")) && plain_allowed("bin", None));
+        assert!(!plain_allowed("zmt", Some(*b"RSC8")) && !plain_allowed("bin", Some(*b"RSC8")) && !plain_allowed("zmt", None));
         let m = |v| Meta { kind: DRAWABLE, hash32: 1, hash64: 9, resource: true, version: v };
         assert!(same_model(&m(0x29), &m(0x29)) && !same_model(&m(0x29), &m(0x28)) && !same_model(&m(0x100), &m(0x100)));
         assert_eq!(std::mem::size_of::<LookupKey>(), 16);
