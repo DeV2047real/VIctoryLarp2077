@@ -83,6 +83,11 @@ pub fn export(module: usize, name: &[u8]) -> Option<usize> {
 
 /// The scripts folder: `scripts` beside the core.
 fn scripts() -> Option<PathBuf> {
+    Some(core_dir()?.join("scripts"))
+}
+
+/// The folder of the core's stand-in (the mods folder).
+pub fn core_dir() -> Option<PathBuf> {
     use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
     let module = STAND_IN.load(Ordering::Acquire);
     if module == 0 {
@@ -94,7 +99,7 @@ fn scripts() -> Option<PathBuf> {
     if n == 0 || n >= path.len() {
         return None;
     }
-    Some(PathBuf::from(String::from_utf16_lossy(&path[..n])).parent()?.join("scripts"))
+    Some(PathBuf::from(String::from_utf16_lossy(&path[..n])).parent()?.to_owned())
 }
 
 /// `vise_core_get_gameui_api`: the table copied, up to `size` bytes; its size field the bytes copied.
@@ -168,7 +173,7 @@ struct Table {
     ctx: *mut c_void,
     slots: [usize; SLOTS],
 }
-// SAFETY: function addresses and a null context.
+// SAFETY: function addresses and a context that is never written through.
 unsafe impl Sync for Table {}
 unsafe impl Send for Table {}
 
@@ -198,7 +203,10 @@ fn table() -> &'static Table {
         set(0x280, phone_overlay_set as *const () as usize);
         set(0x2F0, save_data_reset as *const () as usize);
         set(0x390, sprite_budget as *const () as usize);
-        Table { size: size_of::<Table>() as u32, version: 1, available: 1, reserved: 0, ctx: std::ptr::null_mut(), slots }
+        // A plugin checks the context is there (it passes it back to each entry; ours ignore it).
+        static CONTEXT: u8 = 0;
+        let ctx = (&raw const CONTEXT).cast_mut().cast();
+        Table { size: size_of::<Table>() as u32, version: 1, available: 1, reserved: 0, ctx, slots }
     })
 }
 
@@ -674,6 +682,7 @@ mod tests {
     fn the_table_has_the_phone_entries_a_plugin_needs() {
         let t = table();
         assert_eq!((t.size, t.version), (0x3B8, 1));
+        assert!(!t.ctx.is_null(), "a plugin refuses a table without its context");
         let slot = |o: usize| t.slots[(o - 0x18) / 8];
         let stub = unsupported as *const () as usize;
         for o in [0x90, 0x98, 0x128, 0x150, 0x180, 0x1A0, 0x1A8, 0x250, 0x278, 0x280] {

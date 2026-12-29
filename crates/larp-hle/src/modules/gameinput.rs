@@ -706,13 +706,12 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
 /// own, and the title gets its pause and map buttons, and Back where that closes the browser.
 fn browser_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<PadState>; PADS], Vec<KeyState>) {
     use crate::browser as web;
-    // A mod's app's screen (`crate::modapp`): the mod reads the pad itself; the title gets its
-    // pause and map buttons, and Back once the mod lets the screen go.
-    let back_held = pads.iter().flatten().any(|p| p.buttons & B != 0) || keys.iter().any(|k| k.virtual_key == 0x1B);
-    if let Some(back) = crate::modapp::back_to_title(back_held) {
-        let any_pad = pads.iter().any(Option::is_some);
+    // A mod's app's screen (`crate::modapp`): while the mod holds and draws it, the mod reads the
+    // pad itself; the title gets its pause and map buttons, and Back (the pad's B, the keyboard's
+    // own Back keys) once the mod lets the screen go.
+    if let Some(back) = crate::modapp::back_to_title() {
         let pads = pads.map(|p| p.map(|p| PadState { buttons: (p.buttons & (MENU | VIEW)) | if back { B } else { 0 }, ..Default::default() }));
-        let keys = if back && !any_pad { vec![KeyState { scan_code: 0x01, virtual_key: 0x1B, ..Default::default() }] } else { Vec::new() };
+        let keys = if back { keys.into_iter().filter(|k| k.virtual_key == 0x1B || k.virtual_key == 0x08).collect() } else { Vec::new() };
         return (pads, keys);
     }
     const BUTTONS: [(u32, u32); 11] = [
