@@ -16,8 +16,10 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   Script save data (`save_data_get` / `set`) goes in the story saves, written with each save and read at each load.
   The host table is ABI 1.11, takes event subscriptions, and calls any of the title's natives in VISE 1.2.1's map
   (6,829, before 106).
-* **Homestead's quick wheel opens on the PS button held.** Holding PS is Homestead's View (its XInput only), so
-  the wheel opens as View held does on an Xbox pad; the touchpad press is only the map again. Holding PS no longer
+* **Homestead's quick wheel opens on the PS button held.** Holding PS for a moment is Homestead's View, in its
+  XInput and in the title's pad alike (Homestead reads both, and its wheel shut at once when they differed), so
+  the wheel opens as View held does on an Xbox pad. With Homestead and a PlayStation pad, the touchpad press is a
+  tap of View for the title however long it is held: the map, never the wheel. Holding PS no longer
   opens the settings menu, which has the pause menu's row (and F10, Create + Options). The hold still closes
   Meritline's achievements list a tap opened, without closing Homestead's wheel.
 * **Homestead as its author ships it, without the pause menu row.** Homestead (0.5.3 on) opens from its own key or

@@ -726,14 +726,46 @@ fn guide_hold(held: bool) -> bool {
 const GUIDE_HOLD: Duration = Duration::from_millis(500);
 /// [nvfix] The PS button's hold has been reached, and the button is not let go yet.
 static GUIDE_LONG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// [nvfix] The PS button is down on a host pad now.
+/// [nvfix] The PS button has been down on a host pad for [`PS_VIEW_AFTER`] and is still down.
 static PS_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// [nvfix] Whether the PS button is down: Homestead's XInput shows it as View (`mods::xinput`), so
-/// holding it opens Homestead's wheel as holding View does on an Xbox pad; the touchpad's press is
-/// then only the title's map, not Homestead's.
+/// [nvfix] Whether the PS button is held as Homestead's View: Homestead's XInput shows it as View
+/// (`mods::xinput`) and the title gets View with it ([`homestead_view`]), so holding it opens
+/// Homestead's wheel as holding View does on an Xbox pad. Homestead reads View both ways: from its
+/// XInput and from the title's controls, and the two must agree or its wheel shuts at once.
 pub fn ps_held() -> bool {
     PS_HELD.load(Ordering::Relaxed)
+}
+
+/// [nvfix] How long the PS button is down before it is Homestead's View (a tap is the mods').
+const PS_VIEW_AFTER: Duration = Duration::from_millis(300);
+/// [nvfix] With Homestead, how long the title sees View of a touchpad press: a tap, the map's,
+/// however long the press, so holding the touchpad never opens Homestead's wheel.
+const TOUCHPAD_TAP: Duration = Duration::from_millis(120);
+
+/// [nvfix] Whether the title sees View, with Homestead and a PlayStation pad, from how long the
+/// touchpad (the pad's View) and the PS button have been down: the touchpad's first
+/// [`TOUCHPAD_TAP`], and the PS button from [`PS_VIEW_AFTER`] on.
+fn homestead_title_view(touchpad: Option<Duration>, ps: Option<Duration>) -> bool {
+    touchpad.is_some_and(|d| d < TOUCHPAD_TAP) || ps.is_some_and(|d| d >= PS_VIEW_AFTER)
+}
+
+/// [nvfix] Times the touchpad and the PS button at this poll (`buttons` the pad's, PS among them):
+/// how long each has been down, or none.
+fn held_for(buttons: u32) -> (Option<Duration>, Option<Duration>) {
+    static SINCE: Mutex<(Option<Instant>, Option<Instant>)> = Mutex::new((None, None));
+    let mut since = SINCE.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    let mut time = |at: &mut Option<Instant>, down: bool| {
+        if !down {
+            *at = None;
+            return None;
+        }
+        Some(now - *at.get_or_insert(now))
+    };
+    let touchpad = time(&mut since.0, buttons & VIEW != 0);
+    let ps = time(&mut since.1, buttons & GUIDE != 0);
+    (touchpad, ps)
 }
 /// [nvfix] The first host pad's buttons at the last poll, as XInput's `wButtons`, with 1 << 16
 /// set when a pad is there (0: none).
@@ -981,10 +1013,18 @@ fn menu_input(
     let first = pad.buttons;
     pad.buttons &= !(GUIDE | CREATE);
     let mut held = menu_held(&pad, &keys, back.held, false);
-    // [nvfix] Held, the PS button is Homestead's View (its wheel); the settings menu has the pause
-    // menu's row and the chords below. A tap is the mods' (Meritline's achievements): held half a
-    // second, the list a tap opened is closed, with B kept from Homestead so its wheel stays.
-    PS_HELD.store(guide, Ordering::Relaxed);
+    // [nvfix] Held, the PS button is Homestead's View (its wheel), in its XInput and the title's
+    // pad alike; the settings menu has the pause menu's row and the chords below. A tap is the
+    // mods' (Meritline's achievements): held half a second, the list a tap opened is closed, with
+    // B kept from Homestead so its wheel stays.
+    let (touchpad_for, ps_for) = held_for(first);
+    let homestead_pad = homestead::loaded() && last_input() == Some(LastInput::PlayStationPad);
+    PS_HELD.store(ps_for.is_some_and(|d| d >= PS_VIEW_AFTER), Ordering::Relaxed);
+    if homestead_pad {
+        // [nvfix] The title's View, which Homestead reads too: the touchpad's as a tap (the map),
+        // the PS button's held (Homestead's wheel, as its XInput shows it).
+        pad.buttons = (pad.buttons & !VIEW) | if homestead_title_view(touchpad_for, ps_for) { VIEW } else { 0 };
+    }
     if guide_hold(guide) {
         close_mod_overlays_but_homestead();
     }
@@ -3960,6 +4000,18 @@ mod guide_tests {
         assert!(!guide_hold(true), "once a press");
         assert!(!guide_hold(false));
         assert!(!GUIDE_LONG.load(Ordering::Relaxed));
+    }
+
+    /// With Homestead: the touchpad is a tap of View for the title however long it is held, and
+    /// the PS button is View once held a moment.
+    #[test]
+    fn homestead_s_view_is_the_ps_button_held_and_the_touchpad_a_tap() {
+        let ms = Duration::from_millis;
+        assert!(homestead_title_view(Some(ms(0)), None), "the touchpad's press: View");
+        assert!(!homestead_title_view(Some(ms(400)), None), "held on: no more View, no wheel");
+        assert!(!homestead_title_view(None, Some(ms(100))), "a PS tap is the mods'");
+        assert!(homestead_title_view(None, Some(ms(300))), "PS held: View, the wheel");
+        assert!(!homestead_title_view(None, None));
     }
 }
 
