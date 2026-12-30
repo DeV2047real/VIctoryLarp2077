@@ -16,6 +16,12 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   Script save data (`save_data_get` / `set`) goes in the story saves, written with each save and read at each load.
   The host table is ABI 1.11, takes event subscriptions, and calls any of the title's natives in VISE 1.2.1's map
   (6,829, before 106).
+* **VISE's own natives for RealDeath and Refuel.** A VISE plugin can now call `VISE::_SHOW_OBJECTIVE`,
+  `_CLEAR_OBJECTIVE`, `_SET_INTERACTION_PROMPT_TEXT`, `_REQUEST_MODEL_OUTFIT` and `_IS_MISSION_ACTIVE`, answered
+  as VISE 1.2.1 answers them (MIT, letilav0): the title's functions they call are found by the bytes of VISE's
+  1.0.2.1 profile, each step checked as VISE checks it, and called only in a tick on the title's script thread.
+  The play log says which were found. `VISE::_CREATE_OBJECT` is not answered yet: VISE makes it safe with the
+  script's task tokens and task pinning, which the runner does not have.
 * **Homestead's quick wheel opens on the PS button held.** Holding PS for a moment is Homestead's View, in its
   XInput and in the title's pad alike (Homestead reads both, and its wheel shut at once when they differed), so
   the wheel opens as View held does on an Xbox pad. With Homestead and a PlayStation pad, the touchpad press is a
