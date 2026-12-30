@@ -227,6 +227,18 @@ unsafe extern "C" fn invoke_native(_: *mut c_void, hash: u64, call: *mut NativeC
     if (call.size as usize) < size_of::<NativeCtx>() || call.arg_count > 32 {
         return INVALID_ARG;
     }
+    // VISE's own natives (`VISE::_SHOW_OBJECTIVE` and the like), answered as VISE does.
+    if let Some(r) = larp_hle::script::vise_own::call(hash, &call.args[..call.arg_count as usize]) {
+        return match r {
+            Ok(r) => {
+                call.returns = r;
+                call.return_count = 4;
+                OK
+            }
+            Err(larp_hle::script::vise_own::Refused::InvalidArg) => INVALID_ARG,
+            Err(larp_hle::script::vise_own::Refused::Unavailable) => UNAVAILABLE,
+        };
+    }
     if !larp_hle::script::known(hash) {
         return NOT_FOUND;
     }
@@ -252,7 +264,7 @@ unsafe extern "C" fn resolve_native_name(_: *mut c_void, name: StrView, out: *mu
         return INVALID_ARG;
     }
     let name = name.text();
-    match larp_hle::script::hash_of(&name) {
+    match larp_hle::script::hash_of(&name).or_else(|| larp_hle::script::vise_own::hash_of(&name)) {
         Some(h) => {
             // SAFETY: the plugin's out slot.
             unsafe { out.write(h) };
