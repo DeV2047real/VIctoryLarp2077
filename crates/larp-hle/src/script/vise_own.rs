@@ -6,8 +6,13 @@
 //! each step checked as VISE's locator checks it, and only called inside a tick of ours on the
 //! title's script thread ([`super::in_tick`]).
 //!
-//! Not here: `VISE::_CREATE_OBJECT`, which needs VISE's script task tokens and its pinning of the
-//! game's async tasks against the script collector.
+//! The tracked spawns (`VISE::_CREATE_PED_TRACKED` and the like, with VISE's script task tokens
+//! and task pins) and entity pool snapshots are in [`spawn`]. Not here: the untracked
+//! `VISE::_CREATE_OBJECT`.
+
+mod spawn;
+
+pub use spawn::{rich_recent, tick_here};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -34,12 +39,12 @@ pub const NATIVES: [(&str, u64); 5] = [
 
 /// A native of these by its name, as plugins write it.
 pub fn hash_of(name: &str) -> Option<u64> {
-    NATIVES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|n| n.1)
+    NATIVES.iter().chain(&spawn::NATIVES).find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|n| n.1)
 }
 
 /// Whether `hash` is one of these.
 pub fn known(hash: u64) -> bool {
-    NATIVES.iter().any(|n| n.1 == hash)
+    NATIVES.iter().chain(&spawn::NATIVES).any(|n| n.1 == hash)
 }
 
 /// Why a call was not answered.
@@ -230,6 +235,8 @@ fn mission_flag(c: &Code) -> Option<usize> {
 pub unsafe fn locate(base: usize) {
     // SAFETY: the image's headers, by the caller.
     let sections = unsafe { super::code_sections(base) };
+    // SAFETY: as above.
+    let (size, _) = unsafe { super::image_identity(base) };
     let code = Code { base, sections };
     let _ = std::thread::Builder::new().name("larp: vise natives".into()).spawn(move || {
         let game = Game { objective: objective(&code), prompt: prompt(&code), outfits: outfits(&code), mission_flag: mission_flag(&code), hud_prompt: hud_prompt(&code) };
@@ -242,6 +249,7 @@ pub unsafe fn locate(base: usize) {
             "script: VISE's own natives found in the title (false: that one is refused)"
         );
         let _ = GAME.set(game);
+        spawn::locate(&code, size);
         if let Some(rva) = code.find(GET_WORDS, &[]) {
             GET_WORDS_AT.store(base + rva, Ordering::Relaxed);
         }
@@ -283,6 +291,9 @@ static OFF: AtomicBool = AtomicBool::new(false);
 pub fn call(hash: u64, args: &[u64]) -> Option<Result<[u64; 4], Refused>> {
     if !known(hash) {
         return None;
+    }
+    if let Some(r) = spawn::call(hash, args) {
+        return Some(r);
     }
     let Some(game) = GAME.get() else { return Some(Err(Refused::Unavailable)) };
     if OFF.load(Ordering::Relaxed) {
@@ -685,6 +696,9 @@ mod tests {
         assert_eq!(hash_of("VISE::_SHOW_OBJECTIVE"), Some(0x564953454F424A31));
         assert_eq!(hash_of("vise::_is_mission_active"), Some(MISSION_ACTIVE));
         assert!(known(INTERACTION_TEXT) && !known(0x5649534543524F31), "no _CREATE_OBJECT");
+        assert_eq!(hash_of("VISE::_CREATE_PED_TRACKED"), Some(0x5649534554525031));
+        assert_eq!(hash_of("vise::_pool_snapshot_at"), Some(0x56495345504C5341));
+        assert!(known(0x5649534554525231) && known(0x56495345504C534E));
         // "VISEOBJ1", "VISEIPT1", "VISEMOR1": VISE's hashes spell their names.
         assert_eq!(&SHOW_OBJECTIVE.to_be_bytes(), b"VISEOBJ1");
         assert_eq!(&INTERACTION_TEXT.to_be_bytes(), b"VISEIPT1");

@@ -6,6 +6,13 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **RealDeath's ambulance, crew and helicopter appear.** The runner answers VISE's tracked spawns
+  (`VISE::_CREATE_PED_TRACKED`, `_CREATE_VEHICLE_TRACKED`, `_CREATE_OBJECT_TRACKED`, `_CREATE_RESULT`,
+  `_CREATE_RELEASE`) and entity pool snapshots (`VISE::_POOL_SNAPSHOT`, `_POOL_SNAPSHOT_AT`), after VISE 1.2.1
+  (MIT, letilav0), which plugins had been refused. A spawn is the title's own async create native, called with the
+  running script program's task token and its task pinned in the script's collector until it ends; every title
+  address it uses is checked by its bytes first, and if one does not match these natives are refused. As in VISE,
+  the script tick now prefers the script thread whose program has the ped, object and vehicle task types.
 * **A VISE plugin's phone app runs in the runner, in the phone's dock.** The runner now answers what such a plugin
   asks of VISE's core (`vise_core.dll`: its exports and its game UI table, VISE 1.2.1), so a phone app plugin such
   as Leonida Exchange runs without VISE. Its app is a third icon in the dock, drawn from a `larp-dock-icon.txt` in the
