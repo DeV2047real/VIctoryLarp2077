@@ -15,7 +15,6 @@
 //! called from inside a tick of ours and only those in the table.
 
 pub mod natives;
-mod natlog;
 pub mod vise_own;
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
@@ -42,6 +41,8 @@ static WARNED_FAULT: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static IN_TICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The script thread (`scrThread*`) whose interpreter run the tick is in.
+    static THREAD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A tick callback: the seconds since its previous tick.
@@ -83,6 +84,11 @@ pub fn installed() -> bool {
 /// Whether this thread is inside a tick of ours (natives can be called now).
 pub fn in_tick() -> bool {
     IN_TICK.with(|t| t.get())
+}
+
+/// The script thread (`scrThread*`) the current tick runs in; 0 outside a tick.
+pub fn script_thread() -> usize {
+    if in_tick() { THREAD.with(|t| t.get()) } else { 0 }
 }
 
 /// How many ticks have run.
@@ -238,23 +244,34 @@ fn context_ready() -> bool {
 
 extern "C" fn interp(thread: usize) {
     if !in_tick() && title_thread() && context_ready() {
-        tick();
+        tick(thread);
     }
     // SAFETY: the interpreter as it was, with its own argument.
     let original: extern "C" fn(usize) = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
     original(thread);
 }
 
-fn tick() {
+fn tick(thread: usize) {
     IN_TICK.with(|t| t.set(true));
+    THREAD.with(|t| t.set(thread));
     struct Out;
     impl Drop for Out {
         fn drop(&mut self) {
             IN_TICK.with(|t| t.set(false));
+            THREAD.with(|t| t.set(0));
         }
     }
     let _out = Out;
     let frame = call_named("MISC::GET_FRAME_COUNT", &[]).map(|r| r[0] as u32 as i32 as i64);
+    // As VISE: the tick prefers the "rich" script thread, whose program has the ped, object and
+    // vehicle task types (spawns need its tokens); others get it only while none was seen lately.
+    let done = frame.is_some_and(|f| LAST_FRAME.load(Ordering::Relaxed) == f);
+    if done && vise_own::rich_recent() {
+        return;
+    }
+    if !vise_own::tick_here(thread) || done {
+        return;
+    }
     if let Some(frame) = frame
         && LAST_FRAME.swap(frame, Ordering::Relaxed) == frame
     {
@@ -371,8 +388,6 @@ pub unsafe fn install(base: usize) -> bool {
             tracing::info!(natives = natives::NATIVES.len(), "script: the title's script interpreter is hooked for mod ports");
             // SAFETY: the mapped title image, by the caller.
             unsafe { vise_own::locate(base) };
-            // SAFETY: as above; no title thread runs yet.
-            unsafe { natlog::install(base) };
             true
         }
         Err(e) => {

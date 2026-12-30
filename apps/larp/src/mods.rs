@@ -214,6 +214,8 @@ mod xinput {
     pub unsafe fn bridge(base: usize, homestead: bool, meritline: bool) -> bool {
         use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
         let read32 = |at: usize| unsafe { (at as *const u32).read_unaligned() } as usize;
+        // SAFETY: the loaded module's export table, read by the loader's own lookup.
+        let vise_plugin = unsafe { windows_sys::Win32::System::LibraryLoader::GetProcAddress(base as _, c"vise_plugin_init".as_ptr().cast()) }.is_some();
         let lfanew = read32(base + 0x3C);
         // PE32+: the import directory is the optional header's second data directory.
         let optional = base + lfanew + 4 + 20;
@@ -348,6 +350,10 @@ mod xinput {
                     // (`super::vise_gameui`).
                     let ours = match symbol.to_bytes() {
                         b"GetProcAddress" => get_proc as *const () as usize,
+                        // ViceHook's drawing (`super::vicehook`) is for VISE plugins only: a mod
+                        // built on ViceHook itself (Homestead) finds none, and runs on its own.
+                        b"GetModuleHandleW" if vise_plugin => module_w_plugin as *const () as usize,
+                        b"GetModuleHandleA" if vise_plugin => module_a_plugin as *const () as usize,
                         b"GetModuleHandleW" => module_w as *const () as usize,
                         b"GetModuleHandleA" => module_a as *const () as usize,
                         // Meritline's reads of the pad: the PS button as a tap only.
@@ -486,13 +492,35 @@ mod xinput {
         if !name.is_null() {
             // SAFETY: the caller's NUL-terminated name.
             let wide = unsafe { std::slice::from_raw_parts(name, (0..).take_while(|&i| *name.add(i) != 0).count()) };
-            let name = String::from_utf16_lossy(wide);
-            if let Some(core) = super::vise_gameui::core_module(name.as_bytes()).or_else(|| super::vicehook::module(name.as_bytes())) {
+            if let Some(core) = super::vise_gameui::core_module(String::from_utf16_lossy(wide).as_bytes()) {
                 return core;
             }
         }
         // SAFETY: the real function, with the caller's argument.
         unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(name) as usize }
+    }
+
+    /// [`module_w`] for a VISE plugin: `ViceHook.dll` too (`super::vicehook`).
+    unsafe extern "system" fn module_w_plugin(name: *const u16) -> usize {
+        if !name.is_null() {
+            // SAFETY: the caller's NUL-terminated name.
+            let wide = unsafe { std::slice::from_raw_parts(name, (0..).take_while(|&i| *name.add(i) != 0).count()) };
+            if let Some(ours) = super::vicehook::module(String::from_utf16_lossy(wide).as_bytes()) {
+                return ours;
+            }
+        }
+        // SAFETY: as `module_w`'s.
+        unsafe { module_w(name) }
+    }
+
+    /// [`module_a`] for a VISE plugin: `ViceHook.dll` too (`super::vicehook`).
+    unsafe extern "system" fn module_a_plugin(name: *const u8) -> usize {
+        // SAFETY: the caller's NUL-terminated name.
+        if !name.is_null() && let Some(ours) = super::vicehook::module(unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_bytes()) {
+            return ours;
+        }
+        // SAFETY: as `module_a`'s.
+        unsafe { module_a(name) }
     }
 
     /// `GetModuleHandleA`, as [`module_w`].
@@ -501,7 +529,7 @@ mod xinput {
         if !name.is_null() {
             // SAFETY: the caller's NUL-terminated name.
             let name = unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_bytes();
-            if let Some(core) = super::vise_gameui::core_module(name).or_else(|| super::vicehook::module(name)) {
+            if let Some(core) = super::vise_gameui::core_module(name) {
                 return core;
             }
         }

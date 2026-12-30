@@ -20,9 +20,10 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   `GetProcAddress`) gets the runner's `drawRect`, `drawText` and `getTextWidth` when no ViceHook is loaded, after VISE
   1.2.1's ViceHook layer (MIT, letilav0): what it draws in a script tick is drawn over the game, under the runner's
   panels, so Refuel's fuel gauge shows. ViceHook's bone rotations are not there.
-* **Research for the phone's app order (temporary).** The first three times the phone comes out, the play log lists
-  the title's UI natives (`DATABINDING::`, `UIEVENTS::`, `UIAPPS::`) its scripts call in the next 15 seconds, with
-  their arguments, to find how the home screen's app list is filled.
+* **Homestead runs again, and Meritline's list closes with the PS button.** ViceHook's drawing goes to VISE plugins
+  only: Homestead, which found a `ViceHook.dll` without its `scriptRegister`, had stopped, so a held PS button was
+  the title's View (its map). While Meritline's list is open it reads the PS button as it is: its lock hides the
+  pad from the runner, so the tap it was shown never came, the list stayed open and the game had no pad.
 * **Meritline sees the PS button only as a tap.** Meritline reads the DualSense itself, so the reports it reads
   (its `ReadFile`, `ReadFileEx` and `GetOverlappedResult` on the pad's HID device) show the PS button up while it is
   down and down for a moment once a tap of it is let go: a tap opens the achievements, a hold is Homestead's wheel
