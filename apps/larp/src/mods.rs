@@ -26,6 +26,7 @@ pub mod florida;
 pub mod stream;
 pub mod textures;
 pub mod homestead;
+mod meritline;
 mod prompts;
 pub mod vise_abi;
 pub mod vise_gameui;
@@ -126,6 +127,8 @@ fn load_mod(path: &Path) -> Result<(), u32> {
         name: String,
         /// Homestead: its XInput shows the PS button held as View (`xinput::state_homestead`).
         homestead: bool,
+        /// Meritline: its reads of the pad show the PS button only as a tap (`meritline`).
+        meritline: bool,
         hooked: AtomicBool,
     }
     unsafe extern "system" fn notify(reason: u32, data: *const Loaded, context: *const c_void) {
@@ -137,7 +140,7 @@ fn load_mod(path: &Path) -> Result<(), u32> {
             let (data, waited) = (&*data, &*context.cast::<Waited>());
             let name = &*data.base_name;
             let text = std::slice::from_raw_parts(name.text, name.bytes as usize / 2);
-            if String::from_utf16_lossy(text).eq_ignore_ascii_case(&waited.name) && xinput::bridge(data.base, waited.homestead) {
+            if String::from_utf16_lossy(text).eq_ignore_ascii_case(&waited.name) && xinput::bridge(data.base, waited.homestead, waited.meritline) {
                 waited.hooked.store(true, Ordering::Relaxed);
             }
         }
@@ -146,7 +149,8 @@ fn load_mod(path: &Path) -> Result<(), u32> {
     tracing::info!(path = %path.display(), "mod: loading");
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let homestead = path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("homestead"));
-    let waited = Waited { name, homestead, hooked: AtomicBool::new(false) };
+    let meritline = path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("achievements"));
+    let waited = Waited { name, homestead, meritline, hooked: AtomicBool::new(false) };
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let mut cookie = std::ptr::null_mut();
     // SAFETY: `waited` outlives the registration, which ends below.
@@ -161,7 +165,7 @@ fn load_mod(path: &Path) -> Result<(), u32> {
     if let Ok(module) = result {
         // Already in from the notification; here for a Windows that did not send one.
         // SAFETY: a module just loaded and kept loaded.
-        if unsafe { xinput::bridge(module as usize, homestead) } || waited.hooked.load(Ordering::Relaxed) {
+        if unsafe { xinput::bridge(module as usize, homestead, meritline) } || waited.hooked.load(Ordering::Relaxed) {
             tracing::info!(path = %path.display(), "mod: its XInput sees the host's pad (a DualSense too; PS held is Guide)");
         }
         // [nvfix] A VISE plugin (the drift smoke mod) starts once the title is mapped (`vise_abi`).
@@ -202,10 +206,11 @@ mod xinput {
 
     /// Points the `GetProcAddress` import of the module at `base` at [`get_proc`]. Whether it had one.
     /// `homestead`: the module is Homestead, whose own XInput import gets [`state_homestead`].
+    /// `meritline`: the module is Meritline, whose reads of the pad go through `super::meritline`.
     ///
     /// # Safety
     /// `base` is a loaded module's base.
-    pub unsafe fn bridge(base: usize, homestead: bool) -> bool {
+    pub unsafe fn bridge(base: usize, homestead: bool, meritline: bool) -> bool {
         use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
         let read32 = |at: usize| unsafe { (at as *const u32).read_unaligned() } as usize;
         let lfanew = read32(base + 0x3C);
@@ -344,7 +349,11 @@ mod xinput {
                         b"GetProcAddress" => get_proc as *const () as usize,
                         b"GetModuleHandleW" => module_w as *const () as usize,
                         b"GetModuleHandleA" => module_a as *const () as usize,
-                        _ => continue,
+                        // Meritline's reads of the pad: the PS button as a tap only.
+                        other => match super::meritline::hook_for(other) {
+                            Some(ours) if meritline => ours,
+                            _ => continue,
+                        },
                     };
                     let slot = (base + slots + i * 8) as *mut usize;
                     let mut old = 0;

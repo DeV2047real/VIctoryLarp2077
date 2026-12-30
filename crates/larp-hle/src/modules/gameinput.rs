@@ -759,6 +759,31 @@ fn close_after_hold() {
 
 /// [nvfix] How long the PS button is down before it is Homestead's View (a tap is the mods').
 const PS_VIEW_AFTER: Duration = Duration::from_millis(300);
+
+/// [nvfix] Until when (ms since [`EPOCH`]) Meritline sees the PS button down: a tap of it was let go.
+static MERITLINE_PS_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// [nvfix] How long Meritline sees a tap of the PS button, once it is let go.
+const MERITLINE_TAP: Duration = Duration::from_millis(150);
+
+/// [nvfix] Whether Meritline, which reads the pad itself (`mods::meritline`), sees the PS button
+/// down: only for a moment after a tap is let go, never while it is down (a hold is Homestead's).
+pub fn meritline_ps() -> bool {
+    (EPOCH.elapsed().as_millis() as u64) < MERITLINE_PS_UNTIL.load(Ordering::Relaxed)
+}
+
+/// [nvfix] Times the PS button for Meritline: let go before [`PS_VIEW_AFTER`], it was a tap.
+fn note_ps_for_meritline(ps: Option<Duration>) {
+    static LAST_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+    match ps {
+        Some(d) => LAST_MS.store(d.as_millis() as u64, Ordering::Relaxed),
+        None => {
+            if LAST_MS.swap(u64::MAX, Ordering::Relaxed) < PS_VIEW_AFTER.as_millis() as u64 {
+                let now = EPOCH.elapsed().as_millis() as u64;
+                MERITLINE_PS_UNTIL.store(now + MERITLINE_TAP.as_millis() as u64, Ordering::Relaxed);
+            }
+        }
+    }
+}
 /// [nvfix] With Homestead, how long the title sees View of a touchpad press: a tap, the map's,
 /// however long the press, so holding the touchpad never opens Homestead's wheel.
 const TOUCHPAD_TAP: Duration = Duration::from_millis(120);
@@ -776,7 +801,7 @@ fn held_for(buttons: u32) -> (Option<Duration>, Option<Duration>) {
     static SINCE: Mutex<(Option<Instant>, Option<Instant>)> = Mutex::new((None, None));
     let mut since = SINCE.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
-    let mut time = |at: &mut Option<Instant>, down: bool| {
+    let time = |at: &mut Option<Instant>, down: bool| {
         if !down {
             *at = None;
             return None;
@@ -1040,6 +1065,7 @@ fn menu_input(
     let (touchpad_for, ps_for) = held_for(first);
     let homestead_pad = homestead::loaded() && last_input() == Some(LastInput::PlayStationPad);
     let ps_view = ps_for.is_some_and(|d| d >= PS_VIEW_AFTER);
+    note_ps_for_meritline(ps_for);
     if PS_HELD.swap(ps_view, Ordering::Relaxed) != ps_view {
         tracing::info!(held = ps_view, homestead = homestead::loaded(), playstation = homestead_pad, "homestead: the PS button as its View and its key");
         if !ps_view {

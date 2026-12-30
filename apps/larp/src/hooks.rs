@@ -3886,11 +3886,32 @@ extern "system" fn text_lookup_detour(table: *mut u64, hash: u32, exact: u8, fou
         return entry;
     }
     // SAFETY: the original, same signature.
-    unsafe {
+    let entry = unsafe {
         std::mem::transmute::<usize, extern "system" fn(*mut u64, u32, u8, *mut u64) -> *const c_void>(
             TEXT_LOOKUP.load(Ordering::Acquire),
         )(table, hash, exact, found)
+    };
+    // [nvfix] The title's own words shown as others (`labels::renamed`: Contacts is Phone): the
+    // label gets a text of ours, which this lookup gives from then on.
+    // SAFETY: the entry the title's lookup just returned.
+    if let Some(words) = unsafe { larp_hle::script::vise_own::words_of(entry.cast()) }
+        && let Some(ours) = larp_hle::labels::renamed(words.to_bytes())
+        && larp_hle::labels::set(hash, ours)
+        && let Some(renamed) = larp_hle::labels::lookup(hash)
+    {
+        tracing::info!(label = format_args!("{hash:#010x}"), words = %words.to_string_lossy(), ours, "labels: the title's words renamed");
+        // SAFETY: the caller's out slots, where given (as for the entries above).
+        unsafe {
+            if !table.is_null() {
+                table.write_unaligned(ANY_TEXT_TABLE);
+            }
+            if !found.is_null() {
+                found.write_unaligned(ANY_TEXT_TABLE);
+            }
+        }
+        return renamed;
     }
+    entry
 }
 
 /// [nvfix] Places the pause menu's rows of ours for the build we have them for, after checking

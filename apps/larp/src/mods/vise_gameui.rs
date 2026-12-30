@@ -189,6 +189,11 @@ fn table() -> &'static Table {
         let mut slots = [unsupported as *const () as usize; SLOTS];
         let mut set = |offset: usize, f: usize| slots[(offset - 0x18) / 8] = f;
         set(0x18, status as *const () as usize);
+        set(0x40, prompt_show as *const () as usize);
+        set(0x48, prompt_pressed as *const () as usize);
+        set(0x50, prompt_hide as *const () as usize);
+        set(0x2B0, prompt_show_for as *const () as usize);
+        set(0x2B8, prompt_shown as *const () as usize);
         set(0x90, phone_app_add as *const () as usize);
         set(0x98, phone_app_remove as *const () as usize);
         set(0x120, picture_load as *const () as usize);
@@ -213,6 +218,52 @@ fn table() -> &'static Table {
 unsafe extern "C" fn status(_: *mut c_void, out: *mut *const c_char) -> i32 {
     put(out, c"larp runner: phone app, pictures, save data".as_ptr());
     OK
+}
+
+// --- Prompts: the title's prompt manager, as VISE makes them (`larp_hle::script::vise_own`) --------------
+
+use larp_hle::script::vise_own;
+
+fn status_of(r: Result<(), i32>) -> i32 {
+    r.err().unwrap_or(vise_own::status::OK)
+}
+
+unsafe extern "C" fn prompt_show(_: *mut c_void, desc: *const c_char, out: *mut u32) -> i32 {
+    unsafe { prompt_show_for(std::ptr::null_mut(), desc, vise_own::PROMPT_CONTEXT_A, out) }
+}
+
+unsafe extern "C" fn prompt_show_for(_: *mut c_void, desc: *const c_char, action: u32, out: *mut u32) -> i32 {
+    if out.is_null() {
+        return INVALID_ARG;
+    }
+    put(out, 0u32);
+    let r = vise_own::prompt_show(desc.cast(), action);
+    if let Ok(id) = r {
+        put(out, id);
+    }
+    status_of(r.map(drop))
+}
+
+unsafe extern "C" fn prompt_pressed(_: *mut c_void, id: u32, out: *mut i32) -> i32 {
+    if out.is_null() {
+        return INVALID_ARG;
+    }
+    let r = vise_own::prompt_pressed(id);
+    put(out, r.unwrap_or(false) as i32);
+    status_of(r.map(drop))
+}
+
+unsafe extern "C" fn prompt_hide(_: *mut c_void, id: u32) -> i32 {
+    status_of(vise_own::prompt_hide(id))
+}
+
+unsafe extern "C" fn prompt_shown(_: *mut c_void, id: u32, out: *mut i32) -> i32 {
+    if out.is_null() {
+        return INVALID_ARG;
+    }
+    let r = vise_own::prompt_shown(id);
+    put(out, r.unwrap_or(false) as i32);
+    status_of(r.map(drop))
 }
 
 unsafe extern "C" fn phone_app_add(_: *mut c_void, name: *const c_char, label: *const c_char, icon: u64, out: *mut u32) -> i32 {

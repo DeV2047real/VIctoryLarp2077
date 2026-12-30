@@ -242,6 +242,15 @@ unsafe extern "C" fn invoke_native(_: *mut c_void, hash: u64, call: *mut NativeC
     if !larp_hle::script::known(hash) {
         return NOT_FOUND;
     }
+    // Each of the title's natives a plugin calls, once: what plugins do to the game shows in the log.
+    {
+        static SEEN: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+        let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !seen.contains(&hash) {
+            seen.push(hash);
+            tracing::info!(native = larp_hle::script::name_of(hash).unwrap_or("?"), "vise plugin: calls a title native (said once)");
+        }
+    }
     // A mod's app's phone screen (`super::vise_gameui`): its phone, target and sprites are ours.
     let mut ours = [0u64; 4];
     if let Some(status) = super::vise_gameui::native(hash, &call.args[..call.arg_count as usize], &mut ours) {
@@ -271,7 +280,13 @@ unsafe extern "C" fn resolve_native_name(_: *mut c_void, name: StrView, out: *mu
             OK
         }
         None => {
-            tracing::warn!(native = %name, "vise plugin: a native the runner's ports do not know");
+            // Once a name: a plugin that asks again each frame would fill the play log.
+            static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+            let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !seen.contains(&name) {
+                tracing::warn!(native = %name, "vise plugin: a native the runner's ports do not know (said once)");
+                seen.push(name.clone());
+            }
             NOT_FOUND
         }
     }

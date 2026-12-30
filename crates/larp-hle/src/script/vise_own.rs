@@ -89,6 +89,8 @@ struct Game {
     outfits: Option<Outfits>,
     /// The byte the title sets while a story mission runs.
     mission_flag: Option<usize>,
+    /// The title's prompt manager words, for the game UI table's prompts.
+    hud_prompt: Option<HudPrompt>,
 }
 
 static GAME: OnceLock<Game> = OnceLock::new();
@@ -230,19 +232,49 @@ pub unsafe fn locate(base: usize) {
     let sections = unsafe { super::code_sections(base) };
     let code = Code { base, sections };
     let _ = std::thread::Builder::new().name("larp: vise natives".into()).spawn(move || {
-        let game = Game { objective: objective(&code), prompt: prompt(&code), outfits: outfits(&code), mission_flag: mission_flag(&code) };
+        let game = Game { objective: objective(&code), prompt: prompt(&code), outfits: outfits(&code), mission_flag: mission_flag(&code), hud_prompt: hud_prompt(&code) };
         tracing::info!(
             objective = game.objective.is_some(),
             prompt = game.prompt.is_some(),
             outfits = game.outfits.is_some(),
             mission = game.mission_flag.is_some(),
+            hud_prompt = game.hud_prompt.is_some(),
             "script: VISE's own natives found in the title (false: that one is refused)"
         );
         let _ = GAME.set(game);
+        if let Some(rva) = code.find(GET_WORDS, &[]) {
+            GET_WORDS_AT.store(base + rva, Ordering::Relaxed);
+        }
     });
 }
 
 // --- The natives -------------------------------------------------------------------------------
+
+/// The title's "words of a plain text entry" method (VISE's `hooks.text_labels` `get_words`): a
+/// text entry whose second method is this one holds its words at +8.
+const GET_WORDS: &str = "48 8B 41 08 C5 F8 57 C0 49 89 40 18 C4 C1 78 11 00 66 41 C7 40 10 00 00 48 83 79 08 00 0F 95 C0 C3";
+static GET_WORDS_AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The words of a text entry the title's lookup returned, where it is a plain one (its second
+/// method [`GET_WORDS`]); `None` for another kind or before the title is searched.
+///
+/// # Safety
+/// `entry` is null or an entry the title's text lookup just returned.
+pub unsafe fn words_of(entry: *const usize) -> Option<&'static std::ffi::CStr> {
+    let get = GET_WORDS_AT.load(Ordering::Relaxed);
+    if get == 0 || entry.is_null() {
+        return None;
+    }
+    // SAFETY: a title text entry: its vtable, then (plain ones) its words.
+    unsafe {
+        let vtable = entry.read() as *const usize;
+        if vtable.is_null() || vtable.add(1).read() != get {
+            return None;
+        }
+        let words = entry.add(1).read() as *const std::ffi::c_char;
+        (!words.is_null()).then(|| std::ffi::CStr::from_ptr(words))
+    }
+}
 
 /// Set after a call found the title not as expected: these natives are refused from then on.
 static OFF: AtomicBool = AtomicBool::new(false);
@@ -482,6 +514,167 @@ fn model_outfit(o: &Outfits, args: &[u64]) -> Result<[u64; 4], Refused> {
         None => [0; 4],
     })
 }
+
+// --- The game UI table's prompts (VISE `game_ui.cpp`: prompt_show, _pressed, _hide, _show_for, _shown) ----
+
+/// The prompt manager's words: VISE's `prompt_symbols` and its HUD lock, at their 1.0.2.1 addresses.
+#[derive(Debug, Clone, Copy)]
+struct HudPrompt {
+    native_lock: usize,
+    lock: usize,
+    unlock: usize,
+    lookup: usize,
+    set_text: usize,
+}
+
+const HUD_LOCK_OBJECT: usize = 0x0AAD_44E0;
+const HUD_LOCK: (usize, &str) = (0x4B40, "41 57 41 56 56 57 55 53 48 83 EC 28 8B 69 1C");
+const HUD_UNLOCK: (usize, &str) = (0x04D9_DAB0, "48 8B 01 FF 49 10 75 2A 49 B8 00 00 00 00 FF FF");
+const PROMPT_LOOKUP: (usize, &str) = (0x029E_8D30, "56 48 83 EC 20 E8");
+const PROMPT_SET_TEXT: (usize, &str) = (0x0050_8D30, "48 85 C9 74 12 4D 85 C0 75 05 E9");
+
+fn hud_prompt(c: &Code) -> Option<HudPrompt> {
+    let at = |(rva, bytes): (usize, &str)| c.matches(rva, &super::parse_pattern(bytes)).then_some(c.base + rva);
+    Some(HudPrompt {
+        native_lock: c.base + HUD_LOCK_OBJECT,
+        lock: at(HUD_LOCK)?,
+        unlock: at(HUD_UNLOCK)?,
+        lookup: at(PROMPT_LOOKUP)?,
+        set_text: at(PROMPT_SET_TEXT)?,
+    })
+}
+
+const PROMPT_REGISTER_BEGIN: u64 = 0xA5AE_6BE6_FB06_821B;
+const PROMPT_SET_CONTROL_ACTION: u64 = 0x6B5F_7DA7_4ACA_D48B;
+const PROMPT_SET_TYPE: u64 = 0x6406_DC4E_0B5A_3BAF;
+const PROMPT_SET_STANDARD_MODE: u64 = 0x6688_8BE4_3399_A986;
+const PROMPT_END_REGISTRATION: u64 = 0x5DD5_2746_0855_D969;
+const PROMPT_IS_VALID: u64 = 0x22EA_7656_CB8B_9604;
+const PROMPT_IS_JUST_PRESSED: u64 = 0xE2C0_533A_D878_339E;
+const PROMPT_DELETE: u64 = 0xB2EC_30A6_FF12_1772;
+
+/// The button VISE's `prompt_show` uses: INPUT_CONTEXT_A.
+pub const PROMPT_CONTEXT_A: u32 = 0x5181_713D;
+
+/// VISE's status codes, as the game UI table returns them.
+pub mod status {
+    pub const OK: i32 = 0;
+    pub const INVALID_ARG: i32 = 1;
+    pub const NOT_SUPPORTED: i32 = 3;
+    pub const NOT_FOUND: i32 = 6;
+    pub const UNAVAILABLE: i32 = 7;
+    pub const INTERNAL: i32 = 8;
+}
+
+/// The prompts the table made (VISE tracks them so a plugin can only press or hide its own).
+fn prompts() -> &'static Mutex<Vec<u32>> {
+    static P: OnceLock<Mutex<Vec<u32>>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// The prompt words, ready to call: `NOT_SUPPORTED` when not found in the title, `UNAVAILABLE` outside a tick.
+fn hud() -> Result<HudPrompt, i32> {
+    let p = GAME.get().and_then(|g| g.hud_prompt).ok_or(status::NOT_SUPPORTED)?;
+    if OFF.load(Ordering::Relaxed) || !super::in_tick() {
+        return Err(status::UNAVAILABLE);
+    }
+    Ok(p)
+}
+
+fn native(hash: u64, args: &[u64]) -> Result<[u64; 4], i32> {
+    super::call(hash, args).ok_or(status::INTERNAL)
+}
+
+/// `prompt_show` (`action` [`PROMPT_CONTEXT_A`]) and `prompt_show_for`: a prompt-manager prompt with
+/// `text`, the way VISE's `prompt_create_impl` makes one. Its handle.
+pub fn prompt_show(text: *const u8, action: u32) -> Result<u32, i32> {
+    if text.is_null() || action == 0 {
+        return Err(status::INVALID_ARG);
+    }
+    let words = prompt_words(text as u64).filter(|w| w.len() > 1).ok_or(status::INVALID_ARG)?;
+    let h = hud()?;
+    let handle = native(PROMPT_REGISTER_BEGIN, &[])?[0] as u32 as i32;
+    if handle == 0 {
+        return Err(status::INTERNAL);
+    }
+    let id = u64::from(handle as u32);
+    let fail = |s: i32| {
+        let _ = native(PROMPT_DELETE, &[id]);
+        Err(s)
+    };
+    // Types 7 and 17: what the title's own "Leave" prompt uses (shows anywhere, no input test).
+    for (hash, value) in [(PROMPT_SET_TYPE, 7u64), (PROMPT_SET_TYPE, 17), (PROMPT_SET_CONTROL_ACTION, u64::from(action)), (PROMPT_SET_STANDARD_MODE, 0)] {
+        if native(hash, &[id, value]).is_err() {
+            return fail(status::INTERNAL);
+        }
+    }
+    let set = locked(h.native_lock, h.lock, h.unlock, || {
+        // SAFETY: the title's prompt lookup and its plain-string label setter, their bytes checked,
+        // on its script thread under the scripts' UI lock, as VISE calls them.
+        unsafe {
+            let lookup: extern "C" fn(i32) -> usize = std::mem::transmute(h.lookup);
+            let set_text: extern "C" fn(usize, u32, *const u8) = std::mem::transmute(h.set_text);
+            let prompt = lookup(handle);
+            if prompt == 0 {
+                return false;
+            }
+            set_text(prompt, 0, words.as_ptr());
+            true
+        }
+    });
+    if !set {
+        return fail(status::INTERNAL);
+    }
+    if native(PROMPT_END_REGISTRATION, &[id]).is_err() {
+        return fail(status::INTERNAL);
+    }
+    let mut p = prompts().lock().unwrap_or_else(PoisonError::into_inner);
+    if p.len() >= 64 {
+        p.remove(0);
+    }
+    p.push(handle as u32);
+    Ok(handle as u32)
+}
+
+fn tracked(id: u32) -> bool {
+    prompts().lock().unwrap_or_else(PoisonError::into_inner).contains(&id)
+}
+
+/// `prompt_pressed`: whether the prompt's button went down this frame.
+pub fn prompt_pressed(id: u32) -> Result<bool, i32> {
+    if id == 0 {
+        return Err(status::INVALID_ARG);
+    }
+    hud()?;
+    if !tracked(id) {
+        return Err(status::NOT_FOUND);
+    }
+    Ok(native(PROMPT_IS_JUST_PRESSED, &[u64::from(id)])?[0] as u32 != 0)
+}
+
+/// `prompt_hide`: deletes a prompt the table made.
+pub fn prompt_hide(id: u32) -> Result<(), i32> {
+    if id == 0 {
+        return Err(status::INVALID_ARG);
+    }
+    hud()?;
+    if !tracked(id) {
+        return Err(status::NOT_FOUND);
+    }
+    native(PROMPT_DELETE, &[u64::from(id)])?;
+    prompts().lock().unwrap_or_else(PoisonError::into_inner).retain(|&p| p != id);
+    Ok(())
+}
+
+/// `prompt_shown`: whether the prompt is still a live one.
+pub fn prompt_shown(id: u32) -> Result<bool, i32> {
+    if id == 0 {
+        return Err(status::INVALID_ARG);
+    }
+    hud()?;
+    Ok(native(PROMPT_IS_VALID, &[u64::from(id)])?[0] as u32 != 0)
+}
+
 
 #[cfg(test)]
 mod tests {

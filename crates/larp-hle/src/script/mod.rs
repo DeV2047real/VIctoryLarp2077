@@ -106,6 +106,11 @@ fn entry(hash: u64) -> Option<&'static (&'static str, u64, usize)> {
     natives::NATIVES.binary_search_by_key(&hash, |n| n.1).ok().map(|i| &natives::NATIVES[i])
 }
 
+/// The name of native `hash`, as VISE's map has it.
+pub fn name_of(hash: u64) -> Option<&'static str> {
+    entry(hash).map(|e| e.0)
+}
+
 /// Whether the title has native `hash` (the table knows its handler).
 pub fn known(hash: u64) -> bool {
     entry(hash).is_some()
