@@ -49,6 +49,15 @@ fn table() -> &'static RwLock<HashMap<u32, usize>> {
     TABLE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+/// [nvfix] The title's words shown as others wherever its text lookup gives them: the phone's
+/// Contacts app is "Phone", as on an iPhone.
+const RENAMED: [(&str, &str); 1] = [("Contacts", "Phone")];
+
+/// What the title's `words` are shown as, where they are renamed ([`RENAMED`]).
+pub fn renamed(words: &[u8]) -> Option<&'static str> {
+    RENAMED.iter().find(|(from, _)| from.as_bytes() == words).map(|r| r.1)
+}
+
 /// The longest text a label takes, as VISE's store (`text_label_max`).
 pub const MAX_TEXT: usize = 255;
 

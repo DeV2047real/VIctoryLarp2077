@@ -16,6 +16,16 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   Script save data (`save_data_get` / `set`) goes in the story saves, written with each save and read at each load.
   The host table is ABI 1.11, takes event subscriptions, and calls any of the title's natives in VISE 1.2.1's map
   (6,829, before 106).
+* **Meritline sees the PS button only as a tap.** Meritline reads the DualSense itself, so the reports it reads
+  (its `ReadFile`, `ReadFileEx` and `GetOverlappedResult` on the pad's HID device) show the PS button up while it is
+  down and down for a moment once a tap of it is let go: a tap opens the achievements, a hold is Homestead's wheel
+  alone. Bluetooth reports get their CRC put right.
+* **Prompts of the game UI table.** `prompt_show`, `prompt_show_for`, `prompt_pressed`, `prompt_hide` and
+  `prompt_shown` make the title's prompt-manager prompts as VISE 1.2.1 does (its `game_ui.cpp`), so RealDeath's
+  prompts show.
+* **The phone's Contacts app is named Phone.** Where the title's text lookup gives the words "Contacts", it gives
+  "Phone".
+* **The play log names each title native a VISE plugin calls**, once, and an unknown native once, not each frame.
 * **VISE's own natives for RealDeath and Refuel.** A VISE plugin can now call `VISE::_SHOW_OBJECTIVE`,
   `_CLEAR_OBJECTIVE`, `_SET_INTERACTION_PROMPT_TEXT`, `_REQUEST_MODEL_OUTFIT` and `_IS_MISSION_ACTIVE`, answered
   as VISE 1.2.1 answers them (MIT, letilav0): the title's functions they call are found by the bytes of VISE's
