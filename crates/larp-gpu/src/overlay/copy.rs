@@ -272,7 +272,7 @@ pub(crate) fn record(
             Place::Corner => room.reserve(output.position, panel.fit, f.Width, f.Height),
             Place::Top => room.top_bottom = panel.fit.y + f.Height,
             Place::Middle => batch.menu = Some(job),
-            Place::Alert => {}
+            Place::Alert | Place::Mods => {}
         }
         batch.panels.push((panel, first));
     }
@@ -366,7 +366,8 @@ mod tests {
     #[test]
     fn settings_change_only_the_affected_outputs() {
         use crate::overlay::*;
-        let snapshot = || PLACES.map(|p| Output::new(p, (1920, 1080)));
+        // The runner's panels (what mods draw, first, has no settings).
+        let snapshot = || [PLACES[1], PLACES[2], PLACES[3], PLACES[4]].map(|p| Output::new(p, (1920, 1080)));
         let initial = snapshot();
         assert_eq!(initial[0].position, PanelPosition::TopLeft);
         assert_eq!(initial[3].percent, 100);

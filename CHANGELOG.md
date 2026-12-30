@@ -16,6 +16,13 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
   Script save data (`save_data_get` / `set`) goes in the story saves, written with each save and read at each load.
   The host table is ABI 1.11, takes event subscriptions, and calls any of the title's natives in VISE 1.2.1's map
   (6,829, before 106).
+* **ViceHook's drawing for VISE plugins.** A plugin that asks for `ViceHook.dll` (`GetModuleHandleW`, then
+  `GetProcAddress`) gets the runner's `drawRect`, `drawText` and `getTextWidth` when no ViceHook is loaded, after VISE
+  1.2.1's ViceHook layer (MIT, letilav0): what it draws in a script tick is drawn over the game, under the runner's
+  panels, so Refuel's fuel gauge shows. ViceHook's bone rotations are not there.
+* **Research for the phone's app order (temporary).** The first three times the phone comes out, the play log lists
+  the title's UI natives (`DATABINDING::`, `UIEVENTS::`, `UIAPPS::`) its scripts call in the next 15 seconds, with
+  their arguments, to find how the home screen's app list is filled.
 * **Meritline sees the PS button only as a tap.** Meritline reads the DualSense itself, so the reports it reads
   (its `ReadFile`, `ReadFileEx` and `GetOverlappedResult` on the pad's HID device) show the PS button up while it is
   down and down for a moment once a tap of it is let go: a tap opens the achievements, a hold is Homestead's wheel

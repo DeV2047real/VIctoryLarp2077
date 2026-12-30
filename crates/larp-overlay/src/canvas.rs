@@ -113,6 +113,20 @@ impl Canvas {
         }
     }
 
+    /// [nvfix] A canvas that covers nothing until drawn on (a mod's drawing over the game).
+    pub fn transparent(size: Size, scale: f32) -> Self {
+        let mut canvas = Self::panel(size, scale, Rgb([0, 0, 0]), 100);
+        canvas.pixels.fill([0; 3]);
+        canvas.alpha.fill(0);
+        canvas
+    }
+
+    /// [nvfix] A rectangle of `colour` covering by `alpha` (0 to 255) what is under it.
+    pub fn fill_alpha(&mut self, rect: Rect, colour: Rgb, alpha: u8) {
+        let colour = Rgb(premultiply(colour, alpha));
+        self.draw_rect(rect, 0.0, 0.0, 0.0, colour, colour, alpha);
+    }
+
     pub fn scale(&self) -> f32 {
         self.scale
     }

@@ -18,11 +18,13 @@ pub(super) enum Place {
     Corner,
     Top,
     Alert,
+    /// [nvfix] What mods draw over the game (`super::moddraw`), under the runner's panels.
+    Mods,
 }
 
 // Notices avoid the panels recorded before them. F10 has the advisor's
 // information already and must stay above the non-interactive F9 panel.
-pub(super) const PLACES: [Place; 4] = [Place::Corner, Place::Top, Place::Alert, Place::Middle];
+pub(super) const PLACES: [Place; 5] = [Place::Mods, Place::Corner, Place::Top, Place::Alert, Place::Middle];
 
 enum Scene {
     Settings(SettingsView),
@@ -30,7 +32,12 @@ enum Scene {
     Notice(Notice),
     /// [nvfix] A picture its owner paints for the output's size.
     Painted(Painter),
+    /// [nvfix] A picture its owner paints and places (`super::moddraw`).
+    Placed(PlacedPainter),
 }
+
+/// [nvfix] A picture for an output of `width` x `height`, and where its top left goes.
+pub type PlacedPainter = Arc<dyn Fn(u32, u32) -> Option<(larp_overlay::Picture, u32, u32)> + Send + Sync>;
 
 /// [nvfix] A picture its owner paints for an output of `width` x `height`: its size and its
 /// pixels (RGBA in display values, rows top to bottom; the alpha is how much of the picture
@@ -70,7 +77,7 @@ struct Drawn {
     panel: Option<Arc<Prepared>>,
 }
 
-static SLOTS: [Mutex<Option<Slot>>; 4] = [const { Mutex::new(None) }; 4];
+static SLOTS: [Mutex<Option<Slot>>; 5] = [const { Mutex::new(None) }; 5];
 static SHOWN: AtomicU32 = AtomicU32::new(0);
 
 impl Place {
@@ -88,7 +95,7 @@ impl Place {
             // notice was replaced.
             let follows = match (&*slot.scene, &*scene) {
                 (Scene::Settings(a), Scene::Settings(b)) => a.tab == b.tab,
-                (Scene::Perf(_), Scene::Perf(_)) | (Scene::Painted(_), Scene::Painted(_)) => true,
+                (Scene::Perf(_), Scene::Perf(_)) | (Scene::Painted(_), Scene::Painted(_)) | (Scene::Placed(_), Scene::Placed(_)) => true,
                 _ => false,
             };
             if !follows {
@@ -198,11 +205,16 @@ impl Job {
             let Some((picture, fit)) = painted(size, painter) else { return Ok(None) };
             return copy::prepare(host, &self.pool, self.output, &picture, fit).map(Some).ok_or(());
         }
+        if let Scene::Placed(painter) = &*self.scene {
+            let Some((picture, x, y)) = painter(size.0, size.1) else { return Ok(None) };
+            let fit = fit::Fit { x, y, scale: 1.0, most: picture.width as f32 };
+            return copy::prepare(host, &self.pool, self.output, &picture, fit).map(Some).ok_or(());
+        }
         let fit = match &*self.scene {
             Scene::Settings(_) => fit::settings(size, self.output.percent),
             Scene::Perf(view) => fit::corner(size, view.size(), self.output.percent, self.output.position),
             Scene::Notice(view) => fit::notice(size, self.room, view),
-            Scene::Painted(_) => None,
+            Scene::Painted(_) | Scene::Placed(_) => None,
         };
         let Some(fit) = fit else { return Ok(None) };
         static THEME: OnceLock<Theme> = OnceLock::new();
@@ -212,7 +224,7 @@ impl Job {
             Scene::Settings(view) => view.draw_with_opacity(theme, fit.scale, self.output.opacity),
             Scene::Perf(view) => view.draw_with_opacity(theme, fit.scale, self.output.opacity),
             Scene::Notice(view) => view.draw_with_opacity(theme, fit.scale, fit.most, self.output.opacity),
-            Scene::Painted(_) => return Ok(None),
+            Scene::Painted(_) | Scene::Placed(_) => return Ok(None),
         };
         copy::prepare(host, &self.pool, self.output, &picture, fit).map(Some).ok_or(())
     }
@@ -321,6 +333,16 @@ fn same_target(old: &SettingsView, new: &SettingsView, point: Point) -> bool {
 
 pub fn hide() {
     Place::Middle.hide();
+}
+
+/// [nvfix] Shows what mods draw (`super::moddraw`) from the next present on.
+pub(super) fn show_placed(painter: PlacedPainter) {
+    Place::Mods.show(Scene::Placed(painter));
+}
+
+/// [nvfix] Hides what mods drew.
+pub(super) fn hide_placed() {
+    Place::Mods.hide();
 }
 
 pub(crate) fn show_perf(view: PerfView) {

@@ -7,6 +7,7 @@ pub mod advisor;
 mod blend;
 mod copy;
 mod fit;
+pub mod moddraw;
 pub mod perf;
 mod places;
 
