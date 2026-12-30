@@ -17,6 +17,11 @@ pub fn log_open() -> bool {
     LOG_OPEN.load(Ordering::Relaxed)
 }
 
+/// Homestead is loaded (its log is followed).
+pub fn loaded() -> bool {
+    LOG.get().is_some()
+}
+
 /// How often the log is looked at.
 const EVERY: Duration = Duration::from_millis(30);
 
