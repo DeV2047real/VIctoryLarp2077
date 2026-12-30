@@ -402,6 +402,26 @@ pub fn ps_held() -> bool {
     PS_HELD.load(Ordering::Relaxed)
 }
 
+/// [nvfix] Until when (ms since [`EPOCH`]; 0 none) a list another mod opens is closed: the PS
+/// button's hold was just let go, and Meritline may open its achievements as it is.
+static CLOSE_AFTER_HOLD_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// [nvfix] How long after a hold of the PS button a list opening is closed.
+const CLOSE_AFTER_HOLD: Duration = Duration::from_millis(1500);
+
+/// [nvfix] Closes the others' list (Homestead's wheel spared) once it is open after a hold.
+fn close_after_hold() {
+    let until = CLOSE_AFTER_HOLD_UNTIL.load(Ordering::Relaxed);
+    if until == 0 {
+        return;
+    }
+    if EPOCH.elapsed().as_millis() as u64 > until {
+        CLOSE_AFTER_HOLD_UNTIL.store(0, Ordering::Relaxed);
+    } else if modlist::state() == modlist::State::Open {
+        CLOSE_AFTER_HOLD_UNTIL.store(0, Ordering::Relaxed);
+        close_mod_overlays_but_homestead();
+    }
+}
+
 /// [nvfix] How long the PS button is down before it is Homestead's View (a tap is the mods').
 const PS_VIEW_AFTER: Duration = Duration::from_millis(300);
 /// [nvfix] With Homestead, how long the title sees View of a touchpad press: a tap, the map's,
@@ -636,8 +656,18 @@ fn menu_input(mut pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Opti
     // mods' (Meritline's achievements): held half a second, the list a tap opened is closed, with
     // B kept from Homestead so its wheel stays.
     let (touchpad_for, ps_for) = held_for(first.unwrap_or(0) | if guide { GUIDE } else { 0 });
-    PS_HELD.store(ps_for.is_some_and(|d| d >= PS_VIEW_AFTER), Ordering::Relaxed);
-    if homestead::loaded() && LAST_PRESS_PLAYSTATION.load(Ordering::Relaxed) {
+    let homestead_pad = homestead::loaded() && LAST_PRESS_PLAYSTATION.load(Ordering::Relaxed);
+    let ps_view = ps_for.is_some_and(|d| d >= PS_VIEW_AFTER);
+    if PS_HELD.swap(ps_view, Ordering::Relaxed) != ps_view {
+        tracing::info!(held = ps_view, homestead = homestead::loaded(), playstation = homestead_pad, "homestead: the PS button as its View and its key");
+        if !ps_view {
+            // Meritline reads the PS button from the pad itself: a list it opens as a hold is let
+            // go is closed once its log says it is open (`close_after_hold`).
+            CLOSE_AFTER_HOLD_UNTIL.store(EPOCH.elapsed().as_millis() as u64 + CLOSE_AFTER_HOLD.as_millis() as u64, Ordering::Relaxed);
+        }
+    }
+    close_after_hold();
+    if homestead_pad {
         // [nvfix] The title's View, which Homestead reads too: the touchpad's as a tap (the map),
         // the PS button's held (Homestead's wheel, as its XInput shows it).
         let view = homestead_title_view(touchpad_for, ps_for);

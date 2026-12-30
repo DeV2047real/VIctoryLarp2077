@@ -277,9 +277,12 @@ mod xinput {
                         continue;
                     }
                     let symbol = unsafe { std::ffi::CStr::from_ptr((base + entry as usize + 2) as *const std::ffi::c_char) };
-                    if symbol.to_bytes() != b"GetForegroundWindow" {
-                        continue;
-                    }
+                    // Homestead's key (`key_state_homestead`): the PS button held is it.
+                    let ours = match symbol.to_bytes() {
+                        b"GetForegroundWindow" => foreground as *const () as usize,
+                        b"GetAsyncKeyState" if homestead => key_state_homestead as *const () as usize,
+                        _ => continue,
+                    };
                     let slot = (base + slots + i * 8) as *mut usize;
                     let mut old = 0;
                     // SAFETY: the module's own import slot, bound by the loader; made writable for the one write.
@@ -288,7 +291,7 @@ mod xinput {
                             continue;
                         }
                         REAL_FOREGROUND.store(windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow as *const () as usize, Ordering::Relaxed);
-                        slot.write(foreground as *const () as usize);
+                        slot.write(ours);
                         VirtualProtect(slot.cast(), 8, old, &mut old);
                     }
                     hooked = true;
@@ -332,6 +335,26 @@ mod xinput {
     }
 
     static REAL_FOREGROUND: AtomicUsize = AtomicUsize::new(0);
+
+    /// Homestead's key as it ships (H; its settings keep the one chosen, the user's is H too):
+    /// held, it opens Homestead's wheel, as View held does on a pad.
+    const HOMESTEAD_KEY: i32 = 0x48;
+
+    /// `GetAsyncKeyState` for Homestead: its key is down while the PS button is held as its View
+    /// (`larp_hle::modules::gameinput::ps_held`), so the hold opens its wheel whichever of its
+    /// inputs it reads.
+    unsafe extern "system" fn key_state_homestead(key: i32) -> i16 {
+        // SAFETY: user32's own function.
+        let state = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(key) };
+        if key != HOMESTEAD_KEY || !larp_hle::modules::gameinput::ps_held() {
+            return state;
+        }
+        static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if TOLD.fetch_add(1, Ordering::Relaxed) == 0 {
+            tracing::info!("homestead: it asked for its key while the PS button is held; it is down");
+        }
+        state | i16::MIN
+    }
 
     /// Classes of this process's windows that are not the game's: the runner's backdrops, a
     /// console, and Homestead's own (the windows Homestead itself leaves out when it looks for
@@ -512,6 +535,12 @@ mod xinput {
         // mod has open closes (`close_mod_overlays`).
         let close = larp_hle::modules::gameinput::xinput_close_press_for(homestead);
         let ps = homestead && larp_hle::modules::gameinput::ps_held();
+        if homestead {
+            static ASKED: AtomicUsize = AtomicUsize::new(0);
+            if ASKED.fetch_add(1, Ordering::Relaxed) == 0 {
+                tracing::info!(code, "homestead: its XInput is asked for the pad");
+            }
+        }
         if code == 0 {
             // XInput's own pad (an Xbox pad, or DS4Windows' stand-in for a DualSense): its Guide
             // presses are the mod's as XInput gives them (a tap opens Meritline's list; holding
