@@ -132,6 +132,11 @@ unsafe extern "system" fn completed(error: u32, read: u32, overlapped: *mut c_vo
 /// # Safety
 /// `buffer` holds `len` bytes.
 unsafe fn report(buffer: *mut u8, len: u32) {
+    // Its list open, Meritline's lock hides the pad from the runner: the PS button as it is, so a
+    // press of it closes the list (it would stay open, and the game without the pad, otherwise).
+    if larp_hle::modules::gameinput::meritline_open() {
+        return;
+    }
     // SAFETY: by the caller.
     let r = unsafe { std::slice::from_raw_parts_mut(buffer, len as usize) };
     ps_in(r, larp_hle::modules::gameinput::meritline_ps());

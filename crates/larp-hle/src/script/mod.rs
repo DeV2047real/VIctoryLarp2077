@@ -15,7 +15,6 @@
 //! called from inside a tick of ours and only those in the table.
 
 pub mod natives;
-mod natlog;
 pub mod vise_own;
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
@@ -371,8 +370,6 @@ pub unsafe fn install(base: usize) -> bool {
             tracing::info!(natives = natives::NATIVES.len(), "script: the title's script interpreter is hooked for mod ports");
             // SAFETY: the mapped title image, by the caller.
             unsafe { vise_own::locate(base) };
-            // SAFETY: as above; no title thread runs yet.
-            unsafe { natlog::install(base) };
             true
         }
         Err(e) => {

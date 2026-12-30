@@ -436,6 +436,13 @@ pub fn meritline_ps() -> bool {
     (EPOCH.elapsed().as_millis() as u64) < MERITLINE_PS_UNTIL.load(Ordering::Relaxed)
 }
 
+/// [nvfix] Whether Meritline's list is open (its log says so). Open, its lock keeps the pad's
+/// reports from the runner, which then never sees the PS button: Meritline reads it as it is,
+/// and a press closes the list.
+pub fn meritline_open() -> bool {
+    modlist::state() == modlist::State::Open
+}
+
 /// [nvfix] Times the PS button for Meritline: let go before [`PS_VIEW_AFTER`], it was a tap.
 fn note_ps_for_meritline(ps: Option<Duration>) {
     static LAST_MS: AtomicU64 = AtomicU64::new(u64::MAX);
