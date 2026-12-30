@@ -57,6 +57,8 @@ pub use registry::{HleExport, HleModule, registry};
 pub use larp_gpu::bvh;
 pub use larp_gpu::{frames_presented, set_window_icon};
 pub use larp_gpu::cardmem;
+/// [nvfix] What mods draw over the game (ViceHook's drawing for VISE plugins).
+pub use larp_gpu::overlay::moddraw;
 pub use larp_gpu::{fence::wait_on_address, opt_fence_wait};
 pub use larp_gpu::cardzones;
 pub use larp_gpu::dlss;

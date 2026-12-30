@@ -18,6 +18,7 @@ mod meritline;
 mod prompts;
 pub mod vise_abi;
 pub mod vise_gameui;
+mod vicehook;
 
 static MFG_LOADED: AtomicBool = AtomicBool::new(false);
 
@@ -454,7 +455,8 @@ mod xinput {
         if !name.is_null() {
             // SAFETY: the caller's NUL-terminated name.
             let wide = unsafe { std::slice::from_raw_parts(name, (0..).take_while(|&i| *name.add(i) != 0).count()) };
-            if let Some(core) = super::vise_gameui::core_module(String::from_utf16_lossy(wide).as_bytes()) {
+            let name = String::from_utf16_lossy(wide);
+            if let Some(core) = super::vise_gameui::core_module(name.as_bytes()).or_else(|| super::vicehook::module(name.as_bytes())) {
                 return core;
             }
         }
@@ -465,8 +467,12 @@ mod xinput {
     /// `GetModuleHandleA`, as [`module_w`].
     unsafe extern "system" fn module_a(name: *const u8) -> usize {
         // SAFETY: the caller's NUL-terminated name.
-        if !name.is_null() && let Some(core) = super::vise_gameui::core_module(unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_bytes()) {
-            return core;
+        if !name.is_null() {
+            // SAFETY: the caller's NUL-terminated name.
+            let name = unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_bytes();
+            if let Some(core) = super::vise_gameui::core_module(name).or_else(|| super::vicehook::module(name)) {
+                return core;
+            }
         }
         // SAFETY: the real function, with the caller's argument.
         unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(name) as usize }
@@ -475,8 +481,13 @@ mod xinput {
     unsafe extern "system" fn get_proc(module: usize, name: *const u8) -> usize {
         // VISE's core's exports, when the module is its stand-in.
         // SAFETY: a name pointer (not an ordinal) is the caller's NUL-terminated name.
-        if name as usize > 0xFFFF && let Some(ours) = super::vise_gameui::export(module, unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_bytes()) {
-            return ours;
+        if name as usize > 0xFFFF {
+            // SAFETY: as above.
+            let symbol = unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_bytes();
+            // ViceHook's drawing (`super::vicehook`), when the module is what `ViceHook.dll` gave.
+            if let Some(ours) = super::vise_gameui::export(module, symbol).or_else(|| super::vicehook::export(module, symbol)) {
+                return ours;
+            }
         }
         // SAFETY: the import's own function, saved before it was replaced.
         let real: GetProc = unsafe { std::mem::transmute(REAL_GET_PROC.load(Ordering::Relaxed)) };

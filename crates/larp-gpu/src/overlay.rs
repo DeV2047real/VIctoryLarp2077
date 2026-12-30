@@ -14,6 +14,7 @@
 //! the present reads one flag and nothing else is done.
 
 mod font;
+pub mod moddraw;
 pub mod perf;
 
 use std::sync::Mutex;
@@ -94,9 +95,11 @@ enum Place {
     Middle = 0,
     Corner = 1,
     Top = 2,
+    /// [nvfix] What mods draw over the game ([`moddraw`]): blended where it is drawn, first.
+    Mods = 3,
 }
 
-const PLACES: [Place; 3] = [Place::Middle, Place::Corner, Place::Top];
+const PLACES: [Place; 4] = [Place::Mods, Place::Middle, Place::Corner, Place::Top];
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -115,9 +118,15 @@ pub type Painter = std::sync::Arc<dyn Fn(u32, u32) -> Option<(u32, u32, Vec<[u8;
 enum Content {
     Panel(Panel),
     Painted(Painter),
+    /// [nvfix] A picture painted and placed by its owner ([`moddraw`]).
+    Placed(PlacedPainter),
 }
 
-static SLOTS: [Slot; 3] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 3];
+/// [nvfix] A picture for an output of `width` x `height` as [`Painter`] gives it, and where its
+/// top left goes.
+pub(crate) type PlacedPainter = std::sync::Arc<dyn Fn(u32, u32) -> Option<(u32, u32, Vec<[u8; 4]>, u32, u32)> + Send + Sync>;
+
+static SLOTS: [Slot; 4] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 4];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -158,6 +167,16 @@ impl From<Panel> for Content {
 /// background and copied, as a panel is).
 pub fn show_painted(painter: Painter) {
     put(Place::Middle, Content::Painted(painter));
+}
+
+/// [nvfix] Shows what mods draw ([`moddraw`]) from the next present on, where the present blends.
+fn show_placed(painter: PlacedPainter) {
+    put(Place::Mods, Content::Placed(painter));
+}
+
+/// [nvfix] Hides what mods drew.
+fn hide_placed() {
+    take_away(Place::Mods);
 }
 
 /// Shows no panel in the middle from the next present on.
@@ -362,6 +381,8 @@ pub(crate) struct Picture {
     pub(crate) pixels: Vec<[u8; 3]>,
     /// [nvfix] A painted picture's own pixels with their alpha, to blend over the frame.
     pub(crate) rgba: Option<Vec<[u8; 4]>>,
+    /// [nvfix] Where a placed picture's top left goes ([`moddraw`]).
+    pub(crate) at: Option<[u32; 2]>,
 }
 
 /// Draws `panel` as `look` has it. An edge is its place before scaling
@@ -597,6 +618,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         height,
         pixels,
         rgba: None,
+        at: None,
     }
 }
 
@@ -613,7 +635,7 @@ fn painted_picture(width: u32, height: u32, rgba: Vec<[u8; 4]>) -> Option<Pictur
             [over(r, BACKGROUND[0]), over(g, BACKGROUND[1]), over(b, BACKGROUND[2])]
         })
         .collect();
-    Some(Picture { width, height, pixels, rgba: Some(rgba) })
+    Some(Picture { width, height, pixels, rgba: Some(rgba), at: None })
 }
 
 /// How a back buffer's texel is laid out.
@@ -719,6 +741,15 @@ fn picture(
         Content::Painted(painter) => {
             let (w, h, rgba) = painter(width, height)?;
             Some((number, painted_picture(w.min(width), h.min(height), rgba)?, None))
+        }
+        Content::Placed(painter) => {
+            let (w, h, rgba, x, y) = painter(width, height)?;
+            if w > width.saturating_sub(x) || h > height.saturating_sub(y) {
+                return None;
+            }
+            let mut picture = painted_picture(w, h, rgba)?;
+            picture.at = Some([x, y]);
+            Some((number, picture, None))
         }
     }
 }
@@ -934,6 +965,8 @@ mod copy {
         inset: u32,
         /// [nvfix] The buffer holds RGBA blended over the frame, not a texture copied.
         blend: bool,
+        /// [nvfix] Where a placed picture goes.
+        at: [u32; 2],
     }
 
     /// Between the corner's panel and the output's edges, before scaling.
@@ -952,7 +985,7 @@ mod copy {
         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)
     }
 
-    static DRAWN: [Mutex<Option<Drawn>>; 3] = [const { Mutex::new(None) }; 3];
+    static DRAWN: [Mutex<Option<Drawn>>; 4] = [const { Mutex::new(None) }; 4];
 
     #[derive(Clone)]
     struct PanelCopy {
@@ -1070,17 +1103,22 @@ mod copy {
         place: Place,
         may_blend: bool,
     ) -> Option<PanelCopy> {
+        // [nvfix] What mods draw is blended or not drawn: copied, it would hide the frame around it.
+        if place == Place::Mods && !may_blend {
+            return None;
+        }
         let mut drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
         let output = (width, height, format.0);
         if drawn.as_ref().is_some_and(|d| d.output != output || (d.blend && !may_blend)) {
             *drawn = None;
         }
-        let d = drawn.get_or_insert_with(|| Drawn { output, buffer: None, number: 0, inset: 0, blend: false });
+        let d = drawn.get_or_insert_with(|| Drawn { output, buffer: None, number: 0, inset: 0, blend: false, at: [0; 2] });
         let look_of = |panel: &Panel| match place {
             Place::Middle => {
                 let s = scale(panel, width, height);
                 (s > 0.0).then(|| Look::menu(s))
             }
+            Place::Mods => None,
             Place::Corner | Place::Top => {
                 let look = Look::corner(corner_scale(height));
                 let (w, h) = size(panel, &look);
@@ -1126,6 +1164,7 @@ mod copy {
                 d.blend = false;
             }
             d.number = number;
+            d.at = picture.at.unwrap_or_default();
             d.inset = match (place, look) {
                 (Place::Corner | Place::Top, Some(look)) => look.px(CORNER_INSET),
                 _ => 0,
@@ -1141,6 +1180,7 @@ mod copy {
             Place::Middle => [(width - f.Width) / 2, (height - f.Height) / 2],
             Place::Corner => [inset, inset],
             Place::Top => [(width - f.Width) / 2, inset],
+            Place::Mods => d.at,
         };
         Some(PanelCopy { buffer: buffer.clone(), footprint: *footprint, offset, blend: d.blend })
     }
