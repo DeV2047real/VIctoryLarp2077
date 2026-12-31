@@ -7,6 +7,11 @@
 //! What a plugin draws in one script tick is one frame of its drawing: the runner's own tick, put
 //! after the plugin's by the plugin's first draw, hands it to the overlay
 //! (`larp_gpu::overlay::moddraw`) when it differs from the last.
+//!
+//! A plugin that links ViceHook.dll itself (VIewpoint) needs a file of that name to load at all: the
+//! runner then writes a small DLL of its own making (`stub`), whose exports jump into the runner
+//! (`host`), and loads it before the mods. Scripts registered with `scriptRegister` run as fibers in
+//! the runner's script tick, as ViceHook runs them.
 
 use std::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,11 +63,16 @@ static FRAMES: Mutex<Frames> = Mutex::new(Frames { building: Vec::new(), shown: 
 /// The most a frame keeps: a plugin that draws without end stays bounded.
 const MOST: usize = 512;
 
-fn add(draw: Draw) {
+/// Puts [`flush`] in the ticks, once.
+fn flush_tick() {
     static TICK: AtomicBool = AtomicBool::new(false);
     if !TICK.swap(true, Ordering::AcqRel) {
         larp_hle::script::on_tick(Arc::new(|_| flush()));
     }
+}
+
+fn add(draw: Draw) {
+    flush_tick();
     let mut f = FRAMES.lock().unwrap_or_else(PoisonError::into_inner);
     if f.building.len() < MOST {
         f.building.push(draw);
@@ -72,7 +82,8 @@ fn add(draw: Draw) {
 /// One frame of drawing done: shown if it changed (nothing drawn hides it).
 fn flush() {
     let mut f = FRAMES.lock().unwrap_or_else(PoisonError::into_inner);
-    let frame = std::mem::take(&mut f.building);
+    let mut frame = std::mem::take(&mut f.building);
+    host::notes(&mut frame);
     if frame == f.shown {
         return;
     }
@@ -114,3 +125,6 @@ extern "C" fn draw_text(utf8: *const c_char, x: f32, y: f32, size: f32, rgba: u3
 extern "C" fn text_width(utf8: *const c_char, size: f32) -> f32 {
     text(utf8).map_or(0.0, |t| moddraw::text_width(&t, size))
 }
+
+mod host;
+pub use host::stub_for;

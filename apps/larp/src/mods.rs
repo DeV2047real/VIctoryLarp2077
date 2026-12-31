@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod florida;
 pub mod stream;
+pub mod luau;
 pub mod textures;
 pub mod homestead;
 mod meritline;
@@ -765,6 +766,8 @@ pub fn load_mods() {
         }
     }
 
+    // [nvfix] A mod that links ViceHook.dll (VIewpoint) finds the runner's loaded (`vicehook`).
+    vicehook::stub_for(&dlls);
     for dll in dlls {
         let name = dll
             .file_stem()

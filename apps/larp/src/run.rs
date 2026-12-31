@@ -226,6 +226,7 @@ pub fn run(
         // SAFETY: the mapped 1.0.2.1 image (its interpreter's bytes are checked), before the title runs.
         if unsafe { larp_hle::script::install(image.base()) } {
             crate::mods::vise_abi::start();
+            crate::mods::luau::start();
             crate::mods::florida::start();
             crate::mods::stream::start(image.base());
         }

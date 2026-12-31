@@ -39,14 +39,19 @@ pub const CREATE_RELEASE: u64 = 0x5649_5345_5452_5831;
 /// (VISE `object_spawn.hpp`, "VISECRO1"), which Refuel's nozzle uses. Here the tracked spawn,
 /// let go at once: the task stays pinned until the object is made, and nothing is kept after.
 pub const CREATE_OBJECT_UNTRACKED: u64 = 0x5649_5345_4352_4F31;
+/// `VISE::_GIVE_ITEM_TO_PED` (ped, item, count [, fit] -> taken): one inventory item for a ped
+/// (VISE `item_give.cpp`, "VISEGIV1"), which Glock 17 hands its gun over with. The title's give
+/// task with the running program's vehicle task token, pinned until it ends, as the spawns are.
+pub const GIVE_ITEM: u64 = 0x5649_5345_4749_5631;
 /// `VISE::_POOL_SNAPSHOT` (kind -> count).
 pub const POOL_SNAPSHOT: u64 = 0x5649_5345_504C_534E;
 /// `VISE::_POOL_SNAPSHOT_AT` (kind, index -> entity handle).
 pub const POOL_SNAPSHOT_AT: u64 = 0x5649_5345_504C_5341;
 
 /// The names plugins resolve, and their hashes (VISE's).
-pub const NATIVES: [(&str, u64); 8] = [
+pub const NATIVES: [(&str, u64); 9] = [
     ("VISE::_CREATE_OBJECT", CREATE_OBJECT_UNTRACKED),
+    ("VISE::_GIVE_ITEM_TO_PED", GIVE_ITEM),
     ("VISE::_CREATE_PED_TRACKED", CREATE_PED),
     ("VISE::_CREATE_VEHICLE_TRACKED", CREATE_VEHICLE),
     ("VISE::_CREATE_OBJECT_TRACKED", CREATE_OBJECT),
@@ -62,6 +67,8 @@ const CREATE_PED_OUTFIT_VARIANT: u64 = 0x84FA_C91E_D5FE_7B56;
 const CREATE_VEHICLE_FROM_SETUP_ASYNC: u64 = 0xE964_9529_58DE_F7B3;
 const CREATE_OBJECT_NO_OFFSET: u64 = 0xB5D9_3148_0F97_5EE7;
 const REQUEST_MODEL: u64 = 0x9DB9_03CF_05D7_01C5;
+/// `WEAPON::_GIVE_WEAPON_TO_PED_WITH_OPTIONS`, the title's own give-item task, and its handler.
+const GIVE_WEAPON_WITH_OPTIONS: (u64, usize) = (0xF6B9_0B9A_3B4F_8493, 0x04A8_7F20);
 const HAS_MODEL_LOADED: u64 = 0x622A_2E49_ED7C_4747;
 
 /// The create natives' handlers: hash, the offset VISE verified, their first bytes.
@@ -689,6 +696,65 @@ fn create(kind: Kind, args: &[u64]) -> Result<[u64; 4], Refused> {
     Ok([u64::from(id), 0, 0, 0])
 }
 
+/// `VISE::_GIVE_ITEM_TO_PED`: 1 when the title took the give, 0 when it did not (VISE
+/// `item_give_native`). The task is pinned in a slot let go at once, so it is unpinned when it ends.
+fn give(args: &[u64]) -> Result<[u64; 4], Refused> {
+    if !(4..=5).contains(&args.len()) {
+        return Err(Refused::InvalidArg);
+    }
+    let (lo, hi, item, count) = (args[0], args[1], args[2], args[3]);
+    let fit = args.get(4).copied().unwrap_or(2);
+    if (lo == 0 && hi == 0) || item == 0 || item > u64::from(u32::MAX) || !(1..=65535).contains(&count) || fit > 3 {
+        return Err(Refused::InvalidArg);
+    }
+    // The task's fit cell, as the title's own menu fills it: keep, swap and drop, swap and remove, store.
+    const FIT: [u64; 4] = [0, 1 | (1 << 32), 1 | (2 << 32), 2];
+    if !super::super::natives::NATIVES.iter().any(|n| n.1 == GIVE_WEAPON_WITH_OPTIONS.0 && n.2 == GIVE_WEAPON_WITH_OPTIONS.1) {
+        return Err(Refused::Unavailable);
+    }
+    let t = TITLE.get().ok_or(Refused::Unavailable)?;
+    let thread = super::super::script_thread();
+    let mut s = tracked().lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(owner) = collector(t, thread) else { return NONE };
+    s.collect(t, owner);
+    if DISABLED.load(Ordering::Relaxed) {
+        return Err(Refused::Unavailable);
+    }
+    let Some(index) = s.slots.iter().position(|s| !s.occupied) else { return NONE };
+    let Some(program) = program(t, thread) else { return NONE };
+    let token = u64::from(s.token(program, TYPE_VEHICLE));
+    if token == 0 {
+        return NONE;
+    }
+    // {ped, 0, 0, item, count | -1 << 32, 0xE4DF46D5 << 32, fit, 0, vehicle task token}: 10 cells.
+    let inner = [lo, hi, 0, 0, item, count | (0xFFFF_FFFF << 32), 0xE4DF_46D5 << 32, FIT[fit as usize], 0, token];
+    let Some(r) = super::super::call(GIVE_WEAPON_WITH_OPTIONS.0, &inner) else { return NONE };
+    let task = r[0] as usize;
+    if task < 0x10000 {
+        return NONE;
+    }
+    let slot = &mut s.slots[index];
+    *slot = Slot::default();
+    // SAFETY: the title's pin (bytes checked), on its script thread right after the give native
+    // returned `task` there, with a holder that stays put until unpinned (boxed slots).
+    unsafe {
+        let pin: extern "C" fn(*mut Holder, usize) = std::mem::transmute(t.pin);
+        pin(&mut slot.holder, task);
+    }
+    if slot.holder.0[0] == 0 {
+        // Already finished: nothing to unpin.
+        *slot = Slot::default();
+        return Ok([1, 0, 0, 0]);
+    }
+    slot.collector = owner;
+    slot.pinned = true;
+    slot.occupied = true;
+    slot.state = 1;
+    slot.detached = true;
+    s.live |= 1u64 << index;
+    Ok([1, 0, 0, 0])
+}
+
 /// `VISE::_CREATE_OBJECT`: 1 and the request id when the title queued it, 0 when it did not.
 fn create_untracked(args: &[u64]) -> Result<[u64; 4], Refused> {
     let id = create(Kind::Object, args)?[0];
@@ -873,6 +939,7 @@ pub(super) fn call(hash: u64, args: &[u64]) -> Option<Result<[u64; 4], Refused>>
         CREATE_VEHICLE => create(Kind::Vehicle, args),
         CREATE_OBJECT => create(Kind::Object, args),
         CREATE_OBJECT_UNTRACKED => create_untracked(args),
+        GIVE_ITEM => give(args),
         CREATE_RESULT => result(args),
         CREATE_RELEASE => release(args),
         POOL_SNAPSHOT => pool_snapshot(args),
@@ -932,6 +999,7 @@ mod tests {
         assert_eq!(&CREATE_RELEASE.to_be_bytes(), b"VISETRX1");
         assert_eq!(&POOL_SNAPSHOT.to_be_bytes(), b"VISEPLSN");
         assert_eq!(&POOL_SNAPSHOT_AT.to_be_bytes(), b"VISEPLSA");
+        assert_eq!(&GIVE_ITEM.to_be_bytes(), b"VISEGIV1");
     }
 
     #[test]
@@ -939,6 +1007,7 @@ mod tests {
         for (hash, rva, _) in CREATE_HANDLERS {
             assert!(super::super::super::natives::NATIVES.iter().any(|n| n.1 == hash && n.2 == rva), "{hash:#x}");
         }
+        assert!(super::super::super::natives::NATIVES.iter().any(|n| n.1 == GIVE_WEAPON_WITH_OPTIONS.0 && n.2 == GIVE_WEAPON_WITH_OPTIONS.1));
         for hash in [REQUEST_MODEL, HAS_MODEL_LOADED] {
             assert!(super::super::super::known(hash));
         }

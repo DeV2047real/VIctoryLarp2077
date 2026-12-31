@@ -86,6 +86,9 @@ unsafe extern "C-unwind" {
     pub fn lua_ref(L: *mut lua_State, idx: c_int) -> c_int;
     pub fn lua_unref(L: *mut lua_State, r: c_int) -> c_int;
     pub fn lua_callbacks(L: *mut lua_State) -> *mut lua_Callbacks;
+    pub fn lua_checkstack(L: *mut lua_State, sz: c_int) -> c_int;
+    /// Raises the error on top of the stack (a C++ exception, caught by the `lua_pcall` below).
+    pub fn lua_error(L: *mut lua_State) -> !;
     pub fn luaL_newstate() -> *mut lua_State;
     pub fn luaL_openlibs(L: *mut lua_State);
     pub fn luaL_sandbox(L: *mut lua_State);

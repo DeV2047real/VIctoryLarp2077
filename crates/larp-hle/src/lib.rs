@@ -32,6 +32,7 @@ pub mod district;
 pub mod filelog;
 pub mod firstperson;
 pub mod labels;
+pub mod modmenu;
 mod host;
 pub mod maplayout;
 pub mod weaponwheel;

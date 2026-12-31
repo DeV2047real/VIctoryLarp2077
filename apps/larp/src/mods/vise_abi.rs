@@ -139,7 +139,7 @@ fn plugin_name(ctx: *mut c_void) -> String {
 
 /// `vise.log` beside the first VISE plugin: the plugins' starts and all their messages, so a
 /// plugin's trouble can be read after the play log has moved on.
-fn file_log(line: &str) {
+pub(super) fn file_log(line: &str) {
     use std::io::Write;
     static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
     static DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
@@ -227,17 +227,39 @@ unsafe extern "C" fn invoke_native(_: *mut c_void, hash: u64, call: *mut NativeC
     if (call.size as usize) < size_of::<NativeCtx>() || call.arg_count > 32 {
         return INVALID_ARG;
     }
+    match invoke(hash, &call.args[..call.arg_count as usize]) {
+        Ok(r) => {
+            call.returns = r;
+            call.return_count = 4;
+            OK
+        }
+        Err(status) => status,
+    }
+}
+
+/// A status's name, as VISE's `vise_status_name` gives it.
+pub(super) fn status_name(status: i32) -> &'static str {
+    match status {
+        OK => "ok",
+        INVALID_ARG => "invalid argument",
+        ABI_MISMATCH => "abi mismatch",
+        NOT_SUPPORTED => "not supported",
+        NOT_FOUND => "not found",
+        UNAVAILABLE => "unavailable",
+        _ => "error",
+    }
+}
+
+/// Native `hash` with `args` for a plugin or a Luau script (`super::luau`): VISE's own natives,
+/// a mod app's phone screen, then the title's. Its four result words, or VISE's status.
+pub(super) fn invoke(hash: u64, args: &[u64]) -> Result<[u64; 4], i32> {
     // VISE's own natives (`VISE::_SHOW_OBJECTIVE` and the like), answered as VISE does.
-    if let Some(r) = larp_hle::script::vise_own::call(hash, &call.args[..call.arg_count as usize]) {
+    if let Some(r) = larp_hle::script::vise_own::call(hash, args) {
         note_vise_own(hash, &r);
         return match r {
-            Ok(r) => {
-                call.returns = r;
-                call.return_count = 4;
-                OK
-            }
-            Err(larp_hle::script::vise_own::Refused::InvalidArg) => INVALID_ARG,
-            Err(larp_hle::script::vise_own::Refused::Unavailable) => UNAVAILABLE,
+            Ok(r) => Ok(r),
+            Err(larp_hle::script::vise_own::Refused::InvalidArg) => Err(INVALID_ARG),
+            Err(larp_hle::script::vise_own::Refused::Unavailable) => Err(UNAVAILABLE),
         };
     }
     if !larp_hle::script::known(hash) {
@@ -250,7 +272,7 @@ unsafe extern "C" fn invoke_native(_: *mut c_void, hash: u64, call: *mut NativeC
             let text = bytes.iter().all(|b| b.is_ascii_graphic()).then(|| String::from_utf8_lossy(&bytes).into_owned());
             tracing::warn!(hash = format_args!("{hash:#018X}"), as_text = text.as_deref().unwrap_or("-"), "vise plugin: calls a native by a hash the runner does not know (said once)");
         }
-        return NOT_FOUND;
+        return Err(NOT_FOUND);
     }
     // Each of the title's natives a plugin calls, once: what plugins do to the game shows in the log.
     {
@@ -263,19 +285,10 @@ unsafe extern "C" fn invoke_native(_: *mut c_void, hash: u64, call: *mut NativeC
     }
     // A mod's app's phone screen (`super::vise_gameui`): its phone, target and sprites are ours.
     let mut ours = [0u64; 4];
-    if let Some(status) = super::vise_gameui::native(hash, &call.args[..call.arg_count as usize], &mut ours) {
-        call.returns = ours;
-        call.return_count = 4;
-        return status;
+    if let Some(status) = super::vise_gameui::native(hash, args, &mut ours) {
+        return if status == OK { Ok(ours) } else { Err(status) };
     }
-    match larp_hle::script::call(hash, &call.args[..call.arg_count as usize]) {
-        Some(r) => {
-            call.returns = r;
-            call.return_count = 4;
-            OK
-        }
-        None => UNAVAILABLE,
-    }
+    larp_hle::script::call(hash, args).ok_or(UNAVAILABLE)
 }
 
 /// Each of VISE's own natives a plugin calls, once for each kind of answer it gets: refused (the
@@ -360,7 +373,8 @@ unsafe extern "C" fn unsupported() -> i32 {
     NOT_SUPPORTED
 }
 
-/// Events: taken, and none sent (the runner has none of VISE's).
+/// Events: taken, and none sent to plugins (the runner has none of VISE's); what a plugin sends
+/// reaches the Luau scripts (`super::luau`), as VISE's bus forwards it.
 unsafe extern "C" fn subscribe_event(_: *mut c_void, _: StrView, _: *const c_void, _: *mut c_void, out: *mut Handle) -> i32 {
     if !out.is_null() {
         let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed) as u32;
@@ -374,7 +388,12 @@ unsafe extern "C" fn unsubscribe_event(_: *mut c_void, _: Handle) -> i32 {
     OK
 }
 
-unsafe extern "C" fn emit_event(_: *mut c_void, _: StrView, _: StrView, _: u32) -> i32 {
+unsafe extern "C" fn emit_event(_: *mut c_void, name: StrView, payload: StrView, _: u32) -> i32 {
+    let name = name.text();
+    if name.is_empty() || name.len() > 128 {
+        return INVALID_ARG;
+    }
+    super::luau::from_plugin(&name, &payload.text());
     OK
 }
 

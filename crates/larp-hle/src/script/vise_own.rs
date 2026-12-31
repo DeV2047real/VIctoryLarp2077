@@ -27,8 +27,13 @@ pub const MODEL_OUTFIT: u64 = 0x5649_5345_4D4F_5231;
 /// `VISE::_IS_MISSION_ACTIVE` (-> bool).
 pub const MISSION_ACTIVE: u64 = 0x5649_5345_5354_4F02;
 
+/// `VISE::_TEXT_SET` (text hash, words -> set): the title's text lookup answers `words` for the
+/// hash (VISE `native_items.cpp` `text_set_native`), through the runner's [`crate::labels`].
+pub const TEXT_SET: u64 = 0x5649_5345_5458_5354;
+
 /// The names plugins resolve, and their hashes (VISE's).
-pub const NATIVES: [(&str, u64); 5] = [
+pub const NATIVES: [(&str, u64); 6] = [
+    ("VISE::_TEXT_SET", TEXT_SET),
     ("VISE::_SHOW_OBJECTIVE", SHOW_OBJECTIVE),
     ("VISE::_CLEAR_OBJECTIVE", CLEAR_OBJECTIVE),
     ("VISE::_SET_INTERACTION_PROMPT_TEXT", INTERACTION_TEXT),
@@ -299,6 +304,9 @@ pub fn call(hash: u64, args: &[u64]) -> Option<Result<[u64; 4], Refused>> {
     if let Some(r) = spawn::call(hash, args) {
         return Some(r);
     }
+    if hash == TEXT_SET {
+        return Some(text_set(args));
+    }
     let Some(game) = GAME.get() else { return Some(Err(Refused::Unavailable)) };
     if OFF.load(Ordering::Relaxed) {
         return Some(Err(Refused::Unavailable));
@@ -312,6 +320,22 @@ pub fn call(hash: u64, args: &[u64]) -> Option<Result<[u64; 4], Refused>> {
         MODEL_OUTFIT => game.outfits.ok_or(Refused::Unavailable).and_then(|o| model_outfit(&o, args)),
         _ => Err(Refused::Unavailable),
     })
+}
+
+/// `VISE::_TEXT_SET`: 1 to 255 bytes, NUL-terminated, no control characters (VISE `read_words_arg`).
+fn text_set(args: &[u64]) -> Result<[u64; 4], Refused> {
+    if args.len() != 2 || args[0] as u32 == 0 {
+        return Err(Refused::InvalidArg);
+    }
+    let mut words = read_text(args[1], 255).ok_or(Refused::InvalidArg)?;
+    words.pop();
+    if words.is_empty() || words.iter().any(|&b| b < 0x20 || b == 0x7F) {
+        return Err(Refused::InvalidArg);
+    }
+    let text = String::from_utf8_lossy(&words).into_owned();
+    let set = crate::labels::set(args[0] as u32, &text);
+    tracing::info!(hash = format_args!("{:08X}", args[0] as u32), text = %text, set, "script: VISE::_TEXT_SET");
+    Ok([set as u64, 0, 0, 0])
 }
 
 fn mission_active(game: &Game, args: &[u64]) -> Result<[u64; 4], Refused> {
