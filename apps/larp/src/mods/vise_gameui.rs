@@ -7,7 +7,7 @@
 //!   the first VISE plugin's own module ([`stand_in`]), so a plugin that keeps its files beside
 //!   the core keeps them beside itself, in the mods folder, and its exports of the core's names
 //!   are ours ([`export`]).
-//! - **The table.** The phone app (`larp_hle::modapp`, the dock's third icon), pictures from RGBA
+//! - **The table.** The phone app (`larp_hle::modapp`, the dock's middle icon), pictures from RGBA
 //!   ([`picture_rgba`]), script save data in the story saves (`larp_hle::modules::saveblobs`),
 //!   the screen state and its holder. Every other entry says "not supported".
 //! - **The phone's screen.** A plugin shows its app by drawing its pictures into a render target

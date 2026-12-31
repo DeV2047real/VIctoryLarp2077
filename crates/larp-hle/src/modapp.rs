@@ -1,4 +1,4 @@
-//! [nvfix] A mod's app in the phone's dock: the third icon there, for a VISE plugin's phone app
+//! [nvfix] A mod's app in the phone's dock: the middle icon there (Safari, it, Spotify), for a VISE plugin's phone app
 //! (`apps/larp` `mods::vise_gameui`, VISE's `phone_app_add`).
 //!
 //! The icon is drawn from a file of the player's (`crate::phonelayout::dock_icon`), so the dock

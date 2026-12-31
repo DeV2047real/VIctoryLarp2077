@@ -81,7 +81,7 @@ fn has_mod_app() -> bool {
 
 /// Our apps in the dock, from the left.
 fn ours() -> Vec<&'static App> {
-    if has_mod_app() { vec![&BROWSER, &SPOTIFY, &MODAPP] } else { vec![&BROWSER, &SPOTIFY] }
+    if has_mod_app() { vec![&BROWSER, &MODAPP, &SPOTIFY] } else { vec![&BROWSER, &SPOTIFY] }
 }
 /// The title's texture the browser's picture goes over (`larp_gpu::live`): the phone's flow keeps
 /// it loaded, and the only place of the home screen that shows it, the status bar with headphones
@@ -482,8 +482,8 @@ fn dock() -> Node {
             ]
         }
         Some(shapes) => {
-            // Three, the middle one centred and the others an iOS gap from it; each takes the
-            // dock up to halfway to the next icon.
+            // Three (Safari, the mod's app, Spotify), the middle one centred and the others an
+            // iOS gap from it; each takes the dock up to halfway to the next icon.
             let middle = (DOCK_W - DOCK_ICON_W) / 2.0;
             let lefts = [middle - ICON_GAP - DOCK_ICON_W, middle, middle + DOCK_ICON_W + ICON_GAP];
             let cut = |a: f64| a + DOCK_ICON_W + ICON_GAP / 2.0;
@@ -499,7 +499,7 @@ fn dock() -> Node {
                     }
                 })
                 .collect();
-            [(&BROWSER, browser), (&SPOTIFY, spotify), (&MODAPP, modapp)]
+            [(&BROWSER, browser), (&MODAPP, modapp), (&SPOTIFY, spotify)]
                 .into_iter()
                 .enumerate()
                 .map(|(i, (app, picture))| icon(app, edges[i + 1] - edges[i], lefts[i] - edges[i], picture))
