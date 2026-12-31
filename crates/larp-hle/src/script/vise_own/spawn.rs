@@ -35,13 +35,18 @@ pub const CREATE_OBJECT: u64 = 0x5649_5345_5452_4F31;
 pub const CREATE_RESULT: u64 = 0x5649_5345_5452_5231;
 /// `VISE::_CREATE_RELEASE` (request id -> dropped).
 pub const CREATE_RELEASE: u64 = 0x5649_5345_5452_5831;
+/// `VISE::_CREATE_OBJECT` (model, v3 [, dynamic] -> queued, request id): the untracked spawn
+/// (VISE `object_spawn.hpp`, "VISECRO1"), which Refuel's nozzle uses. Here the tracked spawn,
+/// let go at once: the task stays pinned until the object is made, and nothing is kept after.
+pub const CREATE_OBJECT_UNTRACKED: u64 = 0x5649_5345_4352_4F31;
 /// `VISE::_POOL_SNAPSHOT` (kind -> count).
 pub const POOL_SNAPSHOT: u64 = 0x5649_5345_504C_534E;
 /// `VISE::_POOL_SNAPSHOT_AT` (kind, index -> entity handle).
 pub const POOL_SNAPSHOT_AT: u64 = 0x5649_5345_504C_5341;
 
 /// The names plugins resolve, and their hashes (VISE's).
-pub const NATIVES: [(&str, u64); 7] = [
+pub const NATIVES: [(&str, u64); 8] = [
+    ("VISE::_CREATE_OBJECT", CREATE_OBJECT_UNTRACKED),
     ("VISE::_CREATE_PED_TRACKED", CREATE_PED),
     ("VISE::_CREATE_VEHICLE_TRACKED", CREATE_VEHICLE),
     ("VISE::_CREATE_OBJECT_TRACKED", CREATE_OBJECT),
@@ -684,6 +689,16 @@ fn create(kind: Kind, args: &[u64]) -> Result<[u64; 4], Refused> {
     Ok([u64::from(id), 0, 0, 0])
 }
 
+/// `VISE::_CREATE_OBJECT`: 1 and the request id when the title queued it, 0 when it did not.
+fn create_untracked(args: &[u64]) -> Result<[u64; 4], Refused> {
+    let id = create(Kind::Object, args)?[0];
+    if id == 0 {
+        return Ok([0; 4]);
+    }
+    release(&[id])?;
+    Ok([1, id, 0, 0])
+}
+
 fn result(args: &[u64]) -> Result<[u64; 4], Refused> {
     let id = *args.first().ok_or(Refused::InvalidArg)? as u32;
     let t = TITLE.get().ok_or(Refused::Unavailable)?;
@@ -857,6 +872,7 @@ pub(super) fn call(hash: u64, args: &[u64]) -> Option<Result<[u64; 4], Refused>>
         CREATE_PED => create(Kind::Ped, args),
         CREATE_VEHICLE => create(Kind::Vehicle, args),
         CREATE_OBJECT => create(Kind::Object, args),
+        CREATE_OBJECT_UNTRACKED => create_untracked(args),
         CREATE_RESULT => result(args),
         CREATE_RELEASE => release(args),
         POOL_SNAPSHOT => pool_snapshot(args),

@@ -6,6 +6,13 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **Meritline's achievements list takes the pad again.** The runner's watch on Meritline's own pad reads called
+  kernel32 through the runner's imports, which Meritline's input lock hooks: with its list open, Meritline's own
+  reads were blanked too, so the list could neither be moved in nor closed. They now call the functions Meritline's
+  own imports held. Refuel's nozzle: `VISE::_CREATE_OBJECT` (after VISE 1.2.1, MIT, letilav0) is answered with the
+  object spawn. The play log says once what each of VISE's own natives answered a plugin, and each native hash a
+  plugin calls that the runner does not know, and which labels say "contact" (where the phone's Contacts comes from).
+
 * **RealDeath's ambulance, crew and helicopter appear.** The runner answers VISE's tracked spawns
   (`VISE::_CREATE_PED_TRACKED`, `_CREATE_VEHICLE_TRACKED`, `_CREATE_OBJECT_TRACKED`, `_CREATE_RESULT`,
   `_CREATE_RELEASE`) and entity pool snapshots (`VISE::_POOL_SNAPSHOT`, `_POOL_SNAPSHOT_AT`), after VISE 1.2.1
