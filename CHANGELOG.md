@@ -6,6 +6,8 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **The phone's dock is Safari, the mod's app, then Spotify.** A VISE plugin's phone app now sits in the middle.
+
 * **Meritline's achievements list takes the pad again.** The runner's watch on Meritline's own pad reads called
   kernel32 through the runner's imports, which Meritline's input lock hooks: with its list open, Meritline's own
   reads were blanked too, so the list could neither be moved in nor closed. They now call the functions Meritline's
