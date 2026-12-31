@@ -60,15 +60,18 @@ pub(super) enum Item {
     Import,
     /// Ends the game (two presses), the shader cache kept.
     Exit,
+    /// [nvfix] Row `.1` of mod page `.0` (`crate::modmenu`), in the Mods tab.
+    Mod(usize, usize),
 }
 
 struct Section {
-    title: &'static str,
+    /// A message key, or (the mods' pages) the text itself.
+    title: String,
     items: Vec<Item>,
 }
 
 struct Tab {
-    name: &'static str,
+    name: String,
     sections: Vec<Section>,
 }
 
@@ -141,11 +144,11 @@ fn tabs(s: &State) -> Vec<Tab> {
     let mut tabs: Vec<Tab> = LAYOUT
         .iter()
         .map(|(name, sections)| Tab {
-            name,
+            name: (*name).to_owned(),
             sections: sections
                 .iter()
                 .map(|(title, keys)| Section {
-                    title,
+                    title: (*title).to_owned(),
                     items: keys
                         .iter()
                         .filter_map(|&k| {
@@ -173,7 +176,7 @@ fn tabs(s: &State) -> Vec<Tab> {
         .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture)
         .map(Item::Opt)
         .collect();
-    tabs[0].sections.push(Section { title: "look.section.other", items: other });
+    tabs[0].sections.push(Section { title: "look.section.other".to_owned(), items: other });
     let mut untested: Vec<Vec<Item>> = vec![Vec::new(); UNTESTED_TABS.len()];
     for (o, opt) in s.opts.iter().enumerate() {
         if opt.def.page == Page::Untested {
@@ -181,7 +184,19 @@ fn tabs(s: &State) -> Vec<Tab> {
         }
     }
     for (name, items) in UNTESTED_TABS.iter().zip(untested) {
-        tabs.push(Tab { name, sections: vec![Section { title: "look.section.untested", items }] });
+        tabs.push(Tab { name: (*name).to_owned(), sections: vec![Section { title: "look.section.untested".to_owned(), items }] });
+    }
+    // [nvfix] The mods' own pages (Luau scripts' `vise.menu.sync`), each a section of their tab.
+    let pages = crate::modmenu::pages();
+    if !pages.is_empty() {
+        tabs.push(Tab {
+            name: "Mods".to_owned(),
+            sections: pages
+                .iter()
+                .enumerate()
+                .map(|(p, page)| Section { title: page.title.clone(), items: (0..page.items.len()).map(|i| Item::Mod(p, i)).collect() })
+                .collect(),
+        });
     }
     for t in &mut tabs {
         t.sections.retain(|s| !s.items.is_empty());
@@ -242,8 +257,15 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         Item::Text => menu::set_value(s, "text", (to != 0).then_some(TEXTS[to].0)),
         Item::See => menu::set_see(s, menu::SEES[to]),
         Item::Prompts => menu::set_prompts(s, to),
-        Item::Exit | Item::Export | Item::Import => {}
+        Item::Exit | Item::Export | Item::Import | Item::Mod(..) => {}
     }
+}
+
+/// [nvfix] Mod page `p`'s row `i` as it stands.
+fn mod_row(p: usize, i: usize) -> Option<(crate::modmenu::Page, crate::modmenu::Item)> {
+    let page = crate::modmenu::pages().into_iter().nth(p)?;
+    let item = page.items.get(i)?.clone();
+    Some((page, item))
 }
 
 /// The new look's share of a press: `act`, the actions pressed or repeating.
@@ -330,6 +352,23 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 }
             }
             Some(Item::Exit) => {}
+            Some(&Item::Mod(p, i)) => {
+                if let Some((page, item)) = mod_row(p, i) {
+                    match item.toggle {
+                        Some(on) => {
+                            let to = if act & RESET != 0 { false } else { !on };
+                            if to != on {
+                                crate::modmenu::press(&page.id, &item.id, Some(to));
+                            }
+                        }
+                        None if act & CONFIRM != 0 => {
+                            crate::modmenu::press(&page.id, &item.id, None);
+                            s.menu.note = Some(format!("{}: {}", page.title, item.label));
+                        }
+                        None => {}
+                    }
+                }
+            }
             Some(Item::Style) => {
                 if act & RESET == 0 || menu::classic(s) {
                     menu::switch_style(s);
@@ -478,7 +517,7 @@ fn view(s: &State) -> View {
     let mut n = 0;
     let mut pending_any = false;
     for section in &tabs[tab].sections {
-        lines.push(Line::Heading(upper(t(section.title), chinese)));
+        lines.push(Line::Heading(upper(t(&section.title), chinese)));
         for item in &section.items {
             if n == at {
                 picked = lines.len();
@@ -496,6 +535,20 @@ fn view(s: &State) -> View {
                 Item::Export => action_row(t("look.share.export.label"), t("look.share.export.value")),
                 Item::Import => action_row(t("look.share.import.label"), t("look.share.import.value")),
                 Item::Exit => action_row(menu::EXIT_LABEL, exit_value),
+                Item::Mod(p, i) => match mod_row(p, i) {
+                    Some((_, item)) => match item.toggle {
+                        Some(on) => Line::Row {
+                            label: item.label.clone(),
+                            value: if on { "On" } else { "Off" }.to_owned(),
+                            values: vec!["Off".to_owned(), "On".to_owned()],
+                            control: Control::Switch(on),
+                            dim: false,
+                            pending: false,
+                        },
+                        None => action_row(&item.label, "Select"),
+                    },
+                    None => action_row("", ""),
+                },
                 Item::Text => Line::Row {
                     label: t("look.text.label").to_owned(),
                     value: t(text_size(s).1).to_owned(),
@@ -573,6 +626,13 @@ fn view(s: &State) -> View {
             vec![t("look.share.effect").to_owned()],
         ),
         Some(Item::Exit) => (menu::EXIT_LABEL.to_owned(), menu::EXIT_ABOUT.to_owned(), Vec::new(), Vec::new()),
+        Some(&Item::Mod(p, i)) => match mod_row(p, i) {
+            Some((page, item)) => {
+                let notes = if page.description.is_empty() { Vec::new() } else { vec![format!("\t{}: {}", page.title, page.description)] };
+                (item.label, item.description, Vec::new(), notes)
+            }
+            None => (String::new(), String::new(), Vec::new(), Vec::new()),
+        },
         Some(Item::Text) => (
             t("look.text.label").to_owned(),
             t("look.text.about").to_owned(),
@@ -660,7 +720,7 @@ fn view(s: &State) -> View {
     View {
         chinese,
         title: t("look.title").to_owned(),
-        tabs: tabs.iter().map(|t_| upper(t(t_.name), chinese)).collect(),
+        tabs: tabs.iter().map(|t_| upper(t(&t_.name), chinese)).collect(),
         tab,
         lines,
         picked,

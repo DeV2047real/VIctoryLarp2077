@@ -6,6 +6,17 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **VISE Luau scripts run (Glock 17).** The runner hosts the `.luau` scripts of a mod's `scripts\` folder as VISE
+  1.2.1 does: its `vise` table (natives by name with VISE's signatures, hashes, storage, events, ticks), `require` of
+  the folder's `lib\` and VISE's `menu_bridge` (MIT, letilav0, in `third-party/vise-1.2.1`). A script's menu pages
+  show in a new **Mods** tab of the F10 settings menu. Two VISE natives are new: `VISE::_GIVE_ITEM_TO_PED` and
+  `VISE::_TEXT_SET`. A plugin's events reach the scripts. `LARP_LUAU=0` turns the host off.
+* **Plugins that link ViceHook.dll load (VIewpoint).** Where a mod imports ViceHook.dll and none is installed, the
+  runner writes a small ViceHook.dll whose exports jump into the runner (`%LOCALAPPDATA%\larp\vicehook`) and loads it
+  first. It runs `scriptRegister` scripts as fibers in the script tick and has natives by hash, key and pad-button
+  events, `getPadState`, the overlay, notifications and the title's base. Raycasts, the camera view mode and input
+  blocking are not there yet: a plugin sees them missing, as under an older ViceHook.
+
 * **The phone's dock is Safari, the mod's app, then Spotify.** A VISE plugin's phone app now sits in the middle.
 
 * **Meritline's achievements list takes the pad again.** The runner's watch on Meritline's own pad reads called
