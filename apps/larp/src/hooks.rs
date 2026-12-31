@@ -2727,6 +2727,19 @@ extern "system" fn text_lookup_detour(table: *mut u64, hash: u32, exact: u8, fou
             TEXT_LOOKUP.load(Ordering::Acquire),
         )(table, hash, exact, found)
     };
+    // [nvfix] Where the phone's "Contacts" comes from: each label whose text has it, once.
+    // SAFETY: the entry the title's lookup just returned.
+    if let Some(words) = unsafe { larp_hle::script::vise_own::words_of(entry.cast()) }
+        && words.to_bytes().len() < 64
+        && words.to_string_lossy().to_ascii_lowercase().contains("contact")
+    {
+        static SEEN: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+        let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !seen.contains(&hash) && seen.len() < 64 {
+            seen.push(hash);
+            tracing::info!(label = format_args!("{hash:#010x}"), words = %words.to_string_lossy(), "labels: a text with \"contact\" in it (said once each)");
+        }
+    }
     // [nvfix] The title's own words shown as others (`labels::renamed`: Contacts is Phone): the
     // label gets a text of ours, which this lookup gives from then on.
     // SAFETY: the entry the title's lookup just returned.

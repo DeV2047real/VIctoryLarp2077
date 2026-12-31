@@ -326,10 +326,14 @@ mod xinput {
                         b"GetModuleHandleW" => module_w as *const () as usize,
                         b"GetModuleHandleA" => module_a as *const () as usize,
                         // Meritline's reads of the pad: the PS button as a tap only.
-                        other => match super::meritline::hook_for(other) {
-                            Some(ours) if meritline => ours,
-                            _ => continue,
+                        // Its own kernel32 is kept for them: the runner's imports are hooked by
+                        // Meritline's input lock.
+                        // SAFETY: the module's own import slot, read.
+                        other if meritline => match super::meritline::hook_for(other, unsafe { *((base + slots + i * 8) as *const usize) }) {
+                            Some(ours) => ours,
+                            None => continue,
                         },
+                        _ => continue,
                     };
                     let slot = (base + slots + i * 8) as *mut usize;
                     let mut old = 0;

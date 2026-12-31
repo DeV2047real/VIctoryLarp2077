@@ -7,8 +7,7 @@
 //! title's script thread ([`super::in_tick`]).
 //!
 //! The tracked spawns (`VISE::_CREATE_PED_TRACKED` and the like, with VISE's script task tokens
-//! and task pins) and entity pool snapshots are in [`spawn`]. Not here: the untracked
-//! `VISE::_CREATE_OBJECT`.
+//! and task pins), the untracked `VISE::_CREATE_OBJECT` and entity pool snapshots are in [`spawn`].
 
 mod spawn;
 
@@ -40,6 +39,11 @@ pub const NATIVES: [(&str, u64); 5] = [
 /// A native of these by its name, as plugins write it.
 pub fn hash_of(name: &str) -> Option<u64> {
     NATIVES.iter().chain(&spawn::NATIVES).find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|n| n.1)
+}
+
+/// The name of one of these, by its hash.
+pub fn name_of(hash: u64) -> Option<&'static str> {
+    NATIVES.iter().chain(&spawn::NATIVES).find(|n| n.1 == hash).map(|n| n.0)
 }
 
 /// Whether `hash` is one of these.
@@ -695,7 +699,8 @@ mod tests {
     fn names_and_hashes_are_vise_s() {
         assert_eq!(hash_of("VISE::_SHOW_OBJECTIVE"), Some(0x564953454F424A31));
         assert_eq!(hash_of("vise::_is_mission_active"), Some(MISSION_ACTIVE));
-        assert!(known(INTERACTION_TEXT) && !known(0x5649534543524F31), "no _CREATE_OBJECT");
+        assert_eq!(hash_of("VISE::_CREATE_OBJECT"), Some(0x5649534543524F31));
+        assert!(known(INTERACTION_TEXT) && !known(0x5649534543524F32), "no _CREATE_OBJECT_POLL");
         assert_eq!(hash_of("VISE::_CREATE_PED_TRACKED"), Some(0x5649534554525031));
         assert_eq!(hash_of("vise::_pool_snapshot_at"), Some(0x56495345504C5341));
         assert!(known(0x5649534554525231) && known(0x56495345504C534E));

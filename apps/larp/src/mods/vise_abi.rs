@@ -229,6 +229,7 @@ unsafe extern "C" fn invoke_native(_: *mut c_void, hash: u64, call: *mut NativeC
     }
     // VISE's own natives (`VISE::_SHOW_OBJECTIVE` and the like), answered as VISE does.
     if let Some(r) = larp_hle::script::vise_own::call(hash, &call.args[..call.arg_count as usize]) {
+        note_vise_own(hash, &r);
         return match r {
             Ok(r) => {
                 call.returns = r;
@@ -240,6 +241,15 @@ unsafe extern "C" fn invoke_native(_: *mut c_void, hash: u64, call: *mut NativeC
         };
     }
     if !larp_hle::script::known(hash) {
+        // Once a hash: a plugin that calls by hash (RealDeath) never resolves a name we would warn of.
+        static UNKNOWN: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+        let mut unknown = UNKNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !unknown.contains(&hash) && unknown.len() < 256 {
+            unknown.push(hash);
+            let bytes = hash.to_be_bytes();
+            let text = bytes.iter().all(|b| b.is_ascii_graphic()).then(|| String::from_utf8_lossy(&bytes).into_owned());
+            tracing::warn!(hash = format_args!("{hash:#018X}"), as_text = text.as_deref().unwrap_or("-"), "vise plugin: calls a native by a hash the runner does not know (said once)");
+        }
         return NOT_FOUND;
     }
     // Each of the title's natives a plugin calls, once: what plugins do to the game shows in the log.
@@ -265,6 +275,26 @@ unsafe extern "C" fn invoke_native(_: *mut c_void, hash: u64, call: *mut NativeC
             OK
         }
         None => UNAVAILABLE,
+    }
+}
+
+/// Each of VISE's own natives a plugin calls, once for each kind of answer it gets: refused (the
+/// title's bytes differ, or not on the script tick), a bad argument, nothing (0), or an answer.
+fn note_vise_own(hash: u64, r: &Result<[u64; 4], larp_hle::script::vise_own::Refused>) {
+    use larp_hle::script::vise_own::Refused;
+    let kind = match r {
+        Err(Refused::Unavailable) => "refused: unavailable",
+        Err(Refused::InvalidArg) => "refused: a bad argument",
+        Ok(v) if v[0] == 0 => "answered 0 (nothing, or not yet)",
+        Ok(_) => "answered",
+    };
+    static SEEN: std::sync::Mutex<Vec<(u64, &str)>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !seen.contains(&(hash, kind)) {
+        seen.push((hash, kind));
+        let name = larp_hle::script::vise_own::name_of(hash).unwrap_or("?");
+        let first = r.as_ref().map(|v| v[0]).unwrap_or(0);
+        tracing::info!(native = name, first, "vise plugin: VISE's own native {kind} (said once each)");
     }
 }
 

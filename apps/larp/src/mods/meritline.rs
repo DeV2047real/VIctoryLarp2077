@@ -11,23 +11,47 @@ use std::sync::{Mutex, PoisonError};
 type Handle = *mut c_void;
 type Completion = unsafe extern "system" fn(u32, u32, *mut c_void);
 
-#[link(name = "kernel32", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn CreateFileW(name: *const u16, access: u32, share: u32, security: *const c_void, disposition: u32, flags: u32, template: Handle) -> Handle;
-    fn ReadFile(file: Handle, buffer: *mut u8, len: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
-    fn ReadFileEx(file: Handle, buffer: *mut u8, len: u32, overlapped: *mut c_void, done: Option<Completion>) -> i32;
-    fn GetOverlappedResult(file: Handle, overlapped: *mut c_void, read: *mut u32, wait: i32) -> i32;
+use std::sync::atomic::AtomicUsize;
+
+/// Meritline's own kernel32 functions, as its import slots held them before ours went in. Not the
+/// runner's imports: Meritline hooks those (its input lock), and its own reads through them would
+/// be blanked while its list is open, which then sees no pad at all.
+static REAL_CREATE: AtomicUsize = AtomicUsize::new(0);
+static REAL_READ: AtomicUsize = AtomicUsize::new(0);
+static REAL_READ_EX: AtomicUsize = AtomicUsize::new(0);
+static REAL_RESULT: AtomicUsize = AtomicUsize::new(0);
+
+type CreateFn = unsafe extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle;
+type ReadFn = unsafe extern "system" fn(Handle, *mut u8, u32, *mut u32, *mut c_void) -> i32;
+type ReadExFn = unsafe extern "system" fn(Handle, *mut u8, u32, *mut c_void, Option<Completion>) -> i32;
+type ResultFn = unsafe extern "system" fn(Handle, *mut c_void, *mut u32, i32) -> i32;
+
+/// The function kept in `slot`.
+///
+/// # Safety
+/// `slot` holds a function of type `F` (set by [`hook_for`] before its hook is in).
+unsafe fn real<F: Copy>(slot: &AtomicUsize) -> F {
+    let at = slot.load(Ordering::Relaxed);
+    debug_assert!(at != 0);
+    // SAFETY: by the caller; a fn pointer is a usize wide.
+    unsafe { std::mem::transmute_copy::<usize, F>(&at) }
 }
 
-/// The hooks for an import of Meritline's kernel32, by name.
-pub fn hook_for(symbol: &[u8]) -> Option<usize> {
-    Some(match symbol {
-        b"CreateFileW" => create_file_w as *const () as usize,
-        b"ReadFile" => read_file as *const () as usize,
-        b"ReadFileEx" => read_file_ex as *const () as usize,
-        b"GetOverlappedResult" => overlapped_result as *const () as usize,
+/// The hooks for an import of Meritline's kernel32, by name; `original` is what its slot holds
+/// now (kept, and what the hook calls). None (and nothing kept) for an import not hooked.
+pub fn hook_for(symbol: &[u8], original: usize) -> Option<usize> {
+    let (keep, ours) = match symbol {
+        b"CreateFileW" => (&REAL_CREATE, create_file_w as *const () as usize),
+        b"ReadFile" => (&REAL_READ, read_file as *const () as usize),
+        b"ReadFileEx" => (&REAL_READ_EX, read_file_ex as *const () as usize),
+        b"GetOverlappedResult" => (&REAL_RESULT, overlapped_result as *const () as usize),
         _ => return None,
-    })
+    };
+    if original == 0 || original == ours {
+        return None;
+    }
+    keep.store(original, Ordering::Relaxed);
+    Some(ours)
 }
 
 /// Meritline's handles on a HID device.
@@ -42,7 +66,7 @@ fn is_hid(file: Handle) -> bool {
 
 unsafe extern "system" fn create_file_w(name: *const u16, access: u32, share: u32, security: *const c_void, disposition: u32, flags: u32, template: Handle) -> Handle {
     // SAFETY: Meritline's call, passed on as made.
-    let file = unsafe { CreateFileW(name, access, share, security, disposition, flags, template) };
+    let file = unsafe { real::<CreateFn>(&REAL_CREATE)(name, access, share, security, disposition, flags, template) };
     if !name.is_null() && file as isize != -1 {
         // SAFETY: Meritline's NUL-terminated path.
         let path: String = unsafe { (0..).map(|i| *name.add(i)).take_while(|&c| c != 0).take(260) }.map(|c| char::from_u32(u32::from(c)).unwrap_or('?')).collect();
@@ -83,7 +107,7 @@ unsafe extern "system" fn read_file(file: Handle, buffer: *mut u8, len: u32, rea
         remember(overlapped, buffer, len, 0);
     }
     // SAFETY: Meritline's call, passed on as made.
-    let ok = unsafe { ReadFile(file, buffer, len, read, overlapped) };
+    let ok = unsafe { real::<ReadFn>(&REAL_READ)(file, buffer, len, read, overlapped) };
     if ok != 0 && hid {
         // SAFETY: the report just read into Meritline's buffer of `len` bytes.
         unsafe { report(buffer, len) };
@@ -93,7 +117,7 @@ unsafe extern "system" fn read_file(file: Handle, buffer: *mut u8, len: u32, rea
 
 unsafe extern "system" fn overlapped_result(file: Handle, overlapped: *mut c_void, read: *mut u32, wait: i32) -> i32 {
     // SAFETY: Meritline's call, passed on as made.
-    let ok = unsafe { GetOverlappedResult(file, overlapped, read, wait) };
+    let ok = unsafe { real::<ResultFn>(&REAL_RESULT)(file, overlapped, read, wait) };
     if ok != 0
         && let Some((buffer, len, _)) = take(overlapped)
     {
@@ -106,11 +130,11 @@ unsafe extern "system" fn overlapped_result(file: Handle, overlapped: *mut c_voi
 unsafe extern "system" fn read_file_ex(file: Handle, buffer: *mut u8, len: u32, overlapped: *mut c_void, done: Option<Completion>) -> i32 {
     let (Some(f), false, true) = (done, buffer.is_null(), is_hid(file)) else {
         // SAFETY: Meritline's call, passed on as made.
-        return unsafe { ReadFileEx(file, buffer, len, overlapped, done) };
+        return unsafe { real::<ReadExFn>(&REAL_READ_EX)(file, buffer, len, overlapped, done) };
     };
     remember(overlapped, buffer, len, f as usize);
     // SAFETY: Meritline's call, with ours as its completion, which calls Meritline's.
-    let ok = unsafe { ReadFileEx(file, buffer, len, overlapped, Some(completed)) };
+    let ok = unsafe { real::<ReadExFn>(&REAL_READ_EX)(file, buffer, len, overlapped, Some(completed)) };
     if ok == 0 {
         take(overlapped);
     }
