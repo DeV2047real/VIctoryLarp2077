@@ -43,6 +43,58 @@ use data::Val;
 
 /// The menu library VISE gives scripts (MIT, letilav0).
 const MENU_BRIDGE: &str = include_str!("../../../../third-party/vise-1.2.1/menu_bridge.luau");
+/// VISE 1.2.1's Luau library (`scripts/lib`, MIT, letilav0), for `require` when a script's own
+/// `lib` has no such module (`third-party/vise-1.2.1/lib`, unchanged; `menu_bridge` is [`MENU_BRIDGE`]).
+const VISE_LIB: &[(&str, &str)] = &[
+    ("anim_graph", include_str!("../../../../third-party/vise-1.2.1/lib/anim_graph.luau")),
+    ("anim_visualizer", include_str!("../../../../third-party/vise-1.2.1/lib/anim_visualizer.luau")),
+    ("audio", include_str!("../../../../third-party/vise-1.2.1/lib/audio.luau")),
+    ("body_prop", include_str!("../../../../third-party/vise-1.2.1/lib/body_prop.luau")),
+    ("body_rig", include_str!("../../../../third-party/vise-1.2.1/lib/body_rig.luau")),
+    ("debug_draw", include_str!("../../../../third-party/vise-1.2.1/lib/debug_draw.luau")),
+    ("debug_inspect", include_str!("../../../../third-party/vise-1.2.1/lib/debug_inspect.luau")),
+    ("door_helpers", include_str!("../../../../third-party/vise-1.2.1/lib/door_helpers.luau")),
+    ("entity_meta", include_str!("../../../../third-party/vise-1.2.1/lib/entity_meta.luau")),
+    ("game_ui", include_str!("../../../../third-party/vise-1.2.1/lib/game_ui.luau")),
+    ("game_ui_icons", include_str!("../../../../third-party/vise-1.2.1/lib/game_ui_icons.luau")),
+    ("game_ui_native", include_str!("../../../../third-party/vise-1.2.1/lib/game_ui_native.luau")),
+    ("game_ui_sprites", include_str!("../../../../third-party/vise-1.2.1/lib/game_ui_sprites.luau")),
+    ("game_ui_styles", include_str!("../../../../third-party/vise-1.2.1/lib/game_ui_styles.luau")),
+    ("list_menu_helpers", include_str!("../../../../third-party/vise-1.2.1/lib/list_menu_helpers.luau")),
+    ("math_helpers", include_str!("../../../../third-party/vise-1.2.1/lib/math_helpers.luau")),
+    ("mission_flow", include_str!("../../../../third-party/vise-1.2.1/lib/mission_flow.luau")),
+    ("npc_director", include_str!("../../../../third-party/vise-1.2.1/lib/npc_director.luau")),
+    ("phone_app", include_str!("../../../../third-party/vise-1.2.1/lib/phone_app.luau")),
+    ("phone_comms", include_str!("../../../../third-party/vise-1.2.1/lib/phone_comms.luau")),
+    ("pose_helpers", include_str!("../../../../third-party/vise-1.2.1/lib/pose_helpers.luau")),
+    ("prompt_helpers", include_str!("../../../../third-party/vise-1.2.1/lib/prompt_helpers.luau")),
+    ("prompt_hub", include_str!("../../../../third-party/vise-1.2.1/lib/prompt_hub.luau")),
+    ("shop", include_str!("../../../../third-party/vise-1.2.1/lib/shop.luau")),
+    ("social_feed", include_str!("../../../../third-party/vise-1.2.1/lib/social_feed.luau")),
+    ("spawn_hooks", include_str!("../../../../third-party/vise-1.2.1/lib/spawn_hooks.luau")),
+    ("ui_kit", include_str!("../../../../third-party/vise-1.2.1/lib/ui_kit.luau")),
+    ("ui_kit_alert", include_str!("../../../../third-party/vise-1.2.1/lib/ui_kit_alert.luau")),
+    ("ui_kit_cards", include_str!("../../../../third-party/vise-1.2.1/lib/ui_kit_cards.luau")),
+    ("ui_kit_draw", include_str!("../../../../third-party/vise-1.2.1/lib/ui_kit_draw.luau")),
+    ("ui_kit_extras", include_str!("../../../../third-party/vise-1.2.1/lib/ui_kit_extras.luau")),
+    ("ui_kit_font", include_str!("../../../../third-party/vise-1.2.1/lib/ui_kit_font.luau")),
+    ("ui_kit_game", include_str!("../../../../third-party/vise-1.2.1/lib/ui_kit_game.luau")),
+    ("ui_kit_input", include_str!("../../../../third-party/vise-1.2.1/lib/ui_kit_input.luau")),
+    ("ui_kit_look", include_str!("../../../../third-party/vise-1.2.1/lib/ui_kit_look.luau")),
+    ("ui_kit_page", include_str!("../../../../third-party/vise-1.2.1/lib/ui_kit_page.luau")),
+    ("ui_kit_parts", include_str!("../../../../third-party/vise-1.2.1/lib/ui_kit_parts.luau")),
+    ("ui_kit_pause", include_str!("../../../../third-party/vise-1.2.1/lib/ui_kit_pause.luau")),
+    ("ui_kit_pieces", include_str!("../../../../third-party/vise-1.2.1/lib/ui_kit_pieces.luau")),
+    ("ui_kit_world", include_str!("../../../../third-party/vise-1.2.1/lib/ui_kit_world.luau")),
+    ("vehicle_helpers", include_str!("../../../../third-party/vise-1.2.1/lib/vehicle_helpers.luau")),
+    ("vise_helpers", include_str!("../../../../third-party/vise-1.2.1/lib/vise_helpers.luau")),
+    ("vise_test", include_str!("../../../../third-party/vise-1.2.1/lib/vise_test.luau")),
+    ("wardrobe_shop", include_str!("../../../../third-party/vise-1.2.1/lib/wardrobe_shop.luau")),
+    ("weapon_helpers", include_str!("../../../../third-party/vise-1.2.1/lib/weapon_helpers.luau")),
+    ("world_helpers", include_str!("../../../../third-party/vise-1.2.1/lib/world_helpers.luau")),
+    ("world_nav", include_str!("../../../../third-party/vise-1.2.1/lib/world_nav.luau")),
+    ("xml_patch", include_str!("../../../../third-party/vise-1.2.1/lib/xml_patch.luau")),
+];
 
 /// What runs first in each script's state: `vise`, `require` and `print` over the host table.
 const PRELUDE: &str = r#"
@@ -1441,7 +1493,8 @@ unsafe extern "C-unwind" fn h_menu_poll(l: *mut lua_State) -> c_int {
     1
 }
 
-/// `require(name)`: the script's `lib\<name>.luau`, or VISE's `menu_bridge`; loaded once per state.
+/// `require(name)`: the script's `lib\<name>.luau`, or VISE's own library module of that name
+/// ([`MENU_BRIDGE`], [`VISE_LIB`]); loaded once per state.
 unsafe extern "C-unwind" fn h_require(l: *mut lua_State) -> c_int {
     let Some(s) = current() else { return 0 };
     // SAFETY: the script's state; the stack is kept balanced to what is returned.
@@ -1480,6 +1533,7 @@ unsafe extern "C-unwind" fn h_require(l: *mut lua_State) -> c_int {
             Ok(b) if b.len() <= 4 * 1024 * 1024 => String::from_utf8_lossy(&b).into_owned(),
             Ok(_) => return fail(l, "require() module exceeds source size limit"),
             Err(_) if name == "menu_bridge" => MENU_BRIDGE.to_owned(),
+            Err(_) if let Some((_, source)) = VISE_LIB.iter().find(|(n, _)| *n == name) => (*source).to_owned(),
             Err(_) => return fail(l, &format!("require() could not open module '{name}'")),
         };
         let code = compile(&source);
@@ -1635,6 +1689,32 @@ mod tests {
         let me = std::ptr::from_ref::<Script>(&script) as usize;
         EXPORTS.lock().unwrap().retain(|x| x.1 != me);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vises_library_modules_load_in_a_script() {
+        let dir = std::env::temp_dir().join(format!("larp-luau-lib-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let names: Vec<String> = VISE_LIB.iter().map(|(n, _)| format!("{n:?}")).collect();
+        let source = format!(
+            r#"
+            local failed = {{}}
+            for _, name in ipairs({{ {} }}) do
+                local ok, err = pcall(require, name)
+                if not ok then table.insert(failed, name .. ": " .. tostring(err)) end
+            end
+            vise.storage.set("failed", table.concat(failed, "\n"))
+        "#,
+            names.join(", ")
+        );
+        let mut script = new_script("lib.luau", &dir).unwrap();
+        start_script(&mut script, &source).unwrap();
+        let failed = match script.storage.get("failed") {
+            Some(Val::Str(s)) => String::from_utf8_lossy(s).into_owned(),
+            other => format!("{other:?}"),
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(failed, "", "VISE library modules that did not load");
     }
 
     #[test]
