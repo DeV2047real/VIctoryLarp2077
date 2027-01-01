@@ -40,7 +40,7 @@ pub fn show() {
 
 /// A picture file's size and texels: red, green, blue, straight alpha, from the top.
 #[cfg(windows)]
-fn read(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+pub(crate) fn read(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Graphics::GdiPlus::*;
     /// `PixelFormat32bppARGB`: blue, green, red, alpha in memory, straight alpha.
@@ -86,7 +86,7 @@ fn read(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 #[cfg(not(windows))]
-fn read(_: &Path) -> Option<(u32, u32, Vec<u8>)> {
+pub(crate) fn read(_: &Path) -> Option<(u32, u32, Vec<u8>)> {
     None
 }
 
