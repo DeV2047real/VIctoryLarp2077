@@ -6,6 +6,11 @@ Since VIctoryLarp2077 1.0 this file continues as the fork's changelog; earlier e
 
 ## [Unreleased]
 
+* **A logging probe for the phone grid and interaction prompts.** It changes nothing: it writes `probe:` lines to the
+  play log. They show the UI list calls of the home grid's rebuild (four phone openings) and the interaction
+  definitions the game registers, to find the grid's list and a square-button prompt for Refuel. `LARP_PROBE=0`
+  turns it off.
+
 * **VISE Luau scripts run (Glock 17).** The runner hosts the `.luau` scripts of a mod's `scripts\` folder as VISE
   1.2.1 does: its `vise` table (natives by name with VISE's signatures, hashes, storage, events, ticks), `require` of
   the folder's `lib\` and VISE's `menu_bridge` (MIT, letilav0, in `third-party/vise-1.2.1`). A script's menu pages
