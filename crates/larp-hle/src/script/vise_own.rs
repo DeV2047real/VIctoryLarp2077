@@ -7,8 +7,10 @@
 //! title's script thread ([`super::in_tick`]).
 //!
 //! The tracked spawns (`VISE::_CREATE_PED_TRACKED` and the like, with VISE's script task tokens
-//! and task pins), the untracked `VISE::_CREATE_OBJECT` and entity pool snapshots are in [`spawn`].
+//! and task pins), the untracked `VISE::_CREATE_OBJECT` and entity pool snapshots are in [`spawn`];
+//! the money natives (`VISE::_ADD_CASH` and the bank's) are in [`cash`].
 
+mod cash;
 mod spawn;
 
 pub use spawn::{rich_recent, tick_here};
@@ -31,9 +33,16 @@ pub const MISSION_ACTIVE: u64 = 0x5649_5345_5354_4F02;
 /// hash (VISE `native_items.cpp` `text_set_native`), through the runner's [`crate::labels`].
 pub const TEXT_SET: u64 = 0x5649_5345_5458_5354;
 
+/// `VISE::_SET_TEXT_LABEL` (label hash, words -> set): as [`TEXT_SET`] (VISE `text_labels.hpp`).
+pub const SET_TEXT_LABEL: u64 = 0x5649_5345_5458_4C31;
+/// `VISE::_CLEAR_TEXT_LABEL` (label hash -> had words): the title's own words again.
+pub const CLEAR_TEXT_LABEL: u64 = 0x5649_5345_5458_4C30;
+
 /// The names plugins resolve, and their hashes (VISE's).
-pub const NATIVES: [(&str, u64); 6] = [
+pub const NATIVES: [(&str, u64); 8] = [
     ("VISE::_TEXT_SET", TEXT_SET),
+    ("VISE::_SET_TEXT_LABEL", SET_TEXT_LABEL),
+    ("VISE::_CLEAR_TEXT_LABEL", CLEAR_TEXT_LABEL),
     ("VISE::_SHOW_OBJECTIVE", SHOW_OBJECTIVE),
     ("VISE::_CLEAR_OBJECTIVE", CLEAR_OBJECTIVE),
     ("VISE::_SET_INTERACTION_PROMPT_TEXT", INTERACTION_TEXT),
@@ -43,17 +52,17 @@ pub const NATIVES: [(&str, u64); 6] = [
 
 /// A native of these by its name, as plugins write it.
 pub fn hash_of(name: &str) -> Option<u64> {
-    NATIVES.iter().chain(&spawn::NATIVES).find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|n| n.1)
+    NATIVES.iter().chain(&spawn::NATIVES).chain(&cash::NATIVES).find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|n| n.1)
 }
 
 /// The name of one of these, by its hash.
 pub fn name_of(hash: u64) -> Option<&'static str> {
-    NATIVES.iter().chain(&spawn::NATIVES).find(|n| n.1 == hash).map(|n| n.0)
+    NATIVES.iter().chain(&spawn::NATIVES).chain(&cash::NATIVES).find(|n| n.1 == hash).map(|n| n.0)
 }
 
 /// Whether `hash` is one of these.
 pub fn known(hash: u64) -> bool {
-    NATIVES.iter().chain(&spawn::NATIVES).any(|n| n.1 == hash)
+    NATIVES.iter().chain(&spawn::NATIVES).chain(&cash::NATIVES).any(|n| n.1 == hash)
 }
 
 /// Why a call was not answered.
@@ -259,6 +268,7 @@ pub unsafe fn locate(base: usize) {
         );
         let _ = GAME.set(game);
         spawn::locate(&code, size);
+        cash::locate(&code, size);
         if let Some(rva) = code.find(GET_WORDS, &[]) {
             GET_WORDS_AT.store(base + rva, Ordering::Relaxed);
         }
@@ -304,8 +314,17 @@ pub fn call(hash: u64, args: &[u64]) -> Option<Result<[u64; 4], Refused>> {
     if let Some(r) = spawn::call(hash, args) {
         return Some(r);
     }
-    if hash == TEXT_SET {
+    if let Some(r) = cash::call(hash, args) {
+        return Some(r);
+    }
+    if hash == TEXT_SET || hash == SET_TEXT_LABEL {
         return Some(text_set(args));
+    }
+    if hash == CLEAR_TEXT_LABEL {
+        if args.len() != 1 || args[0] as u32 == 0 {
+            return Some(Err(Refused::InvalidArg));
+        }
+        return Some(Ok([crate::labels::clear(args[0] as u32) as u64, 0, 0, 0]));
     }
     let Some(game) = GAME.get() else { return Some(Err(Refused::Unavailable)) };
     if OFF.load(Ordering::Relaxed) {
