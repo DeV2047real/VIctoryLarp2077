@@ -58,6 +58,10 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[build-dependencies]
+# The VISE money natives' crash guard (`build.rs`, `src/script/vise_own/guard.c`).
+cc = "1"
+
 [features]
 # Debugging switches (scripted keys and the like).
 diagnostics = ["larp-gpu/diagnostics", "larp-loader/diagnostics"]

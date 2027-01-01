@@ -5,12 +5,15 @@
 //! (MIT attribution, as VISE gives it).
 //!
 //! The title's inventory functions are at VISE's 1.0.2.1 offsets, each checked byte for byte
-//! before use; a group whose bytes differ is left out and its natives are refused. VISE runs each
-//! step under a fault guard; Rust has none here, so these run only inside a tick of ours on the
-//! title's script thread, every read of memory the title did not hand us goes through the kernel,
-//! and the money display is written only after it is read back holding the old totals.
+//! before use; a group whose bytes differ is left out and its natives are refused. They run only
+//! inside a tick of ours on the title's script thread, every read of memory the title did not hand
+//! us goes through the kernel, and the money display is written only after it is read back holding
+//! the old totals. As VISE's `invoke_guarded`, each call into the title's code runs under a crash
+//! guard (`guard.c`, Windows' `__try` / `__except`): a crash in it is logged and these natives
+//! answer -1 until the game restarts, instead of the game ending.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
@@ -155,6 +158,63 @@ static GAME: OnceLock<Option<Game>> = OnceLock::new();
 /// The money display's bank field found last (VISE `money_field`).
 static MONEY_FIELD: AtomicUsize = AtomicUsize::new(0);
 
+// --- The crash guard ---------------------------------------------------------------------------
+
+/// Set after a crash in the title's money code: these natives answer -1 from then on.
+static OFF: AtomicBool = AtomicBool::new(false);
+
+/// What crashed (`guard.c` `larp_fault`, VISE `CapturedFault`).
+#[repr(C)]
+#[derive(Debug, Default)]
+struct Fault {
+    code: u32,
+    has_access: u32,
+    address: u64,
+    ip: u64,
+    access: u64,
+    target: u64,
+}
+
+unsafe extern "C-unwind" {
+    /// Runs `f(user)`; 1 when it crashed (described in `out`), 0 when it returned (`guard.c`).
+    fn larp_hle_guarded(f: unsafe extern "C-unwind" fn(*mut c_void), user: *mut c_void, out: *mut Fault) -> i32;
+}
+
+/// `f`'s result, or `None` when it crashed: then the crash is logged and these natives turn off.
+/// Nothing that must be let go (a lock) may be held inside `f`: a crash skips what comes after it.
+fn guarded<F: FnOnce() -> R, R>(step: &'static str, f: F) -> Option<R> {
+    struct Call<F, R> {
+        f: Option<F>,
+        r: Option<R>,
+    }
+    unsafe extern "C-unwind" fn run<F: FnOnce() -> R, R>(user: *mut c_void) {
+        // SAFETY: `guarded`'s `Call`, alive across this call.
+        let call = unsafe { &mut *user.cast::<Call<F, R>>() };
+        if let Some(f) = call.f.take() {
+            call.r = Some(f());
+        }
+    }
+    let mut call = Call { f: Some(f), r: None };
+    let mut fault = Fault::default();
+    // SAFETY: `run` for this `Call`, which outlives the call; `fault` is ours.
+    let crashed = unsafe { larp_hle_guarded(run::<F, R>, (&raw mut call).cast(), &mut fault) } != 0;
+    if !crashed {
+        return call.r;
+    }
+    OFF.store(true, Ordering::Release);
+    let base = super::super::image_base();
+    let rva = |a: u64| if base != 0 && a as usize >= base { format!("title+{:#X}", a as usize - base) } else { format!("{a:#X}") };
+    tracing::error!(
+        step,
+        code = format_args!("{:#010X}", fault.code),
+        at = %rva(fault.ip),
+        reading = fault.has_access != 0 && fault.access == 0,
+        target = format_args!("{:#X}", fault.target),
+        "script: VISE's money natives: the title's code crashed (caught); they answer -1 until the game restarts"
+    );
+    None
+}
+
 /// Finds the title's inventory functions in `c` (the code the other natives were found in).
 pub(super) fn locate(c: &Code, image_size: usize) {
     let game = resolve(c, image_size);
@@ -248,9 +308,13 @@ pub(super) fn call(hash: u64, args: &[u64]) -> Option<Result<[u64; 4], Refused>>
         return Some(Err(Refused::Unavailable));
     }
     let word = |v: i64| Ok([v as u64, 0, 0, 0]);
+    if OFF.load(Ordering::Acquire) {
+        return Some(word(-1));
+    }
+    let whole = |name, f: fn(&Game, &[u64]) -> Result<i64, Refused>| guarded(name, || f(game, args)).unwrap_or(Ok(-1));
     Some(match hash {
-        ADD_CASH => add_cash(game, args).and_then(word),
-        BANK_BALANCE | LX_BANK => bank_balance(game, args).and_then(word),
+        ADD_CASH => whole("VISE::_ADD_CASH", add_cash).and_then(word),
+        BANK_BALANCE | LX_BANK => whole("VISE::_GET_BANK_BALANCE", bank_balance).and_then(word),
         BANK_CREDIT => bank_credit(game, args).and_then(word),
         BANK_ROOM => bank_room(game, args).and_then(word),
         BANK_DEBIT => bank_debit(game, args).and_then(word),
@@ -302,7 +366,7 @@ struct Collector {
 }
 
 /// VISE's `collect_cash_callback`: each element's CURRENCY_CASH stack, up to eight different.
-extern "C" fn collect_cash(payload: *mut usize, element: *const u8, variant: u32) -> u32 {
+extern "C-unwind" fn collect_cash(payload: *mut usize, element: *const u8, variant: u32) -> u32 {
     if payload.is_null() || element.is_null() {
         return 1;
     }
@@ -312,7 +376,7 @@ extern "C" fn collect_cash(payload: *mut usize, element: *const u8, variant: u32
         let Some(c) = collector.as_mut() else { return 1 };
         let list = element.add(8).cast::<usize>().read_unaligned();
         let count = element.add(0x10).cast::<u16>().read_unaligned();
-        let lookup: extern "C" fn(usize, u16, u32, u32) -> usize = std::mem::transmute(c.item_lookup);
+        let lookup: extern "C-unwind" fn(usize, u16, u32, u32) -> usize = std::mem::transmute(c.item_lookup);
         let found = lookup(list, count, CURRENCY_CASH, variant);
         if found != 0 && c.count < MAX_STACKS && !c.items[..c.count].contains(&found) {
             c.items[c.count] = found;
@@ -337,17 +401,17 @@ fn ready(g: &Game, inv: usize) -> bool {
         return false;
     };
     // SAFETY: the title's readiness check, found by its bytes, on its script thread.
-    unsafe { std::mem::transmute::<usize, extern "C" fn(u32, u64) -> u32>(g.inventory_ready)(id, storage) != 0 }
+    unsafe { std::mem::transmute::<usize, extern "C-unwind" fn(u32, u64) -> u32>(g.inventory_ready)(id, storage) != 0 }
 }
 
 fn walk(g: &Game, inv: usize, definition: usize) -> Vec<usize> {
     // SAFETY: the title's walk over the inventory, with a closure laid out as it takes one; its
     // callback (ours or the title's) runs before it returns, while `collector`/`first` live.
     unsafe {
-        let for_each: extern "C" fn(usize, usize, *mut Closure) = std::mem::transmute(g.for_each);
+        let for_each: extern "C-unwind" fn(usize, usize, *mut Closure) = std::mem::transmute(g.for_each);
         if let Some(lookup) = g.item_lookup {
             let mut collector = Collector { item_lookup: lookup, items: [0; MAX_STACKS], count: 0 };
-            let mut ctx = Closure { payload: [0; 10], callback: collect_cash as extern "C" fn(*mut usize, *const u8, u32) -> u32 as usize, copy: g.callback_copy, destroy: g.callback_destroy, tail: 0 };
+            let mut ctx = Closure { payload: [0; 10], callback: collect_cash as extern "C-unwind" fn(*mut usize, *const u8, u32) -> u32 as usize, copy: g.callback_copy, destroy: g.callback_destroy, tail: 0 };
             ctx.payload[0] = &raw mut collector as usize;
             for_each(inv, definition, &mut ctx);
             return collector.items[..collector.count].to_vec();
@@ -365,7 +429,7 @@ fn walk(g: &Game, inv: usize, definition: usize) -> Vec<usize> {
 fn find(g: &Game, pathset: u32) -> Found {
     let mut f = Found::default();
     // SAFETY: the title's functions, found by their bytes, on its script thread.
-    let inv = unsafe { std::mem::transmute::<usize, extern "C" fn() -> usize>(g.local_inventory)() };
+    let inv = unsafe { std::mem::transmute::<usize, extern "C-unwind" fn() -> usize>(g.local_inventory)() };
     if inv == 0 {
         f.no_inventory = true;
         return f;
@@ -376,7 +440,7 @@ fn find(g: &Game, pathset: u32) -> Found {
         return f;
     }
     // SAFETY: as above.
-    let definition = unsafe { std::mem::transmute::<usize, extern "C" fn(u32) -> usize>(g.item_definition)(pathset) };
+    let definition = unsafe { std::mem::transmute::<usize, extern "C-unwind" fn(u32) -> usize>(g.item_definition)(pathset) };
     if definition == 0 {
         f.no_definition = true;
         return f;
@@ -390,8 +454,8 @@ fn find(g: &Game, pathset: u32) -> Found {
     {
         // SAFETY: the inventory's own id method and the manager's lookup, on the script thread.
         let other = unsafe {
-            let id = std::mem::transmute::<usize, extern "C" fn(usize) -> u32>(get_id)(inv);
-            std::mem::transmute::<usize, extern "C" fn(usize, u32) -> usize>(by_id)(mgr, id)
+            let id = std::mem::transmute::<usize, extern "C-unwind" fn(usize) -> u32>(get_id)(inv);
+            std::mem::transmute::<usize, extern "C-unwind" fn(usize, u32) -> usize>(by_id)(mgr, id)
         };
         if other != 0 && other != inv {
             f.inventory = other;
@@ -442,11 +506,11 @@ fn add(items: &[usize], pathset: u32, delta: i64) -> i64 {
 fn totals(g: &Game, with_wallet: bool) -> Option<(i64, i64)> {
     // SAFETY: the title's functions, found by their bytes, on its script thread.
     unsafe {
-        let inv = std::mem::transmute::<usize, extern "C" fn() -> usize>(g.local_inventory)();
+        let inv = std::mem::transmute::<usize, extern "C-unwind" fn() -> usize>(g.local_inventory)();
         if inv == 0 {
             return None;
         }
-        let sum: extern "C" fn(usize, u32, u32) -> i64 = std::mem::transmute(g.quantity_sum);
+        let sum: extern "C-unwind" fn(usize, u32, u32) -> i64 = std::mem::transmute(g.quantity_sum);
         let wallet = if with_wallet { sum(inv, CURRENCY_CASH, PATHSET_WALLET) } else { 0 };
         let primary = sum(inv, CURRENCY_CASH, PATHSET_BANK);
         let secondary = sum(inv, CURRENCY_CASH, PATHSET_BANK_SECONDARY);
@@ -462,9 +526,9 @@ fn hud_updated(g: &Game) {
     let (Some(h), Some(bank)) = (g.hud, g.bank_total) else { return };
     // SAFETY: the title's totals and its HUD broadcast, found by their bytes, on its script thread.
     unsafe {
-        let total = |f: usize| std::mem::transmute::<usize, extern "C" fn() -> i64>(f)();
+        let total = |f: usize| std::mem::transmute::<usize, extern "C-unwind" fn() -> i64>(f)();
         let (cash, bank, stash, all) = (total(h.cash), total(bank), total(h.stash), total(h.all));
-        std::mem::transmute::<usize, extern "C" fn(i64, i64, i64, i64)>(h.updated)(all, cash, stash, bank);
+        std::mem::transmute::<usize, extern "C-unwind" fn(i64, i64, i64, i64)>(h.updated)(all, cash, stash, bank);
     }
 }
 
@@ -549,15 +613,21 @@ fn holds(g: &Game, field: usize, wallet: i32, bank: i32) -> bool {
 fn notify(g: &Game, field: usize) -> bool {
     let Some(n) = g.notify else { return false };
     // SAFETY: the title's lock, notify and unlock, found by their bytes, on its script thread.
-    unsafe {
-        let lock: extern "C" fn(usize) = std::mem::transmute(n.lock);
-        let unlock: extern "C" fn(usize) = std::mem::transmute(n.unlock);
-        let changed: extern "C" fn(usize) = std::mem::transmute(n.field);
-        lock(n.lock_object);
-        changed(field);
-        unlock(n.lock_object);
+    let (lock, unlock, changed) = unsafe {
+        (
+            std::mem::transmute::<usize, extern "C-unwind" fn(usize)>(n.lock),
+            std::mem::transmute::<usize, extern "C-unwind" fn(usize)>(n.unlock),
+            std::mem::transmute::<usize, extern "C-unwind" fn(usize)>(n.field),
+        )
+    };
+    // Each under its own guard (VISE `phone_notify_one`): the UI lock is let go even when the
+    // notify crashed.
+    if guarded("UI lock", || lock(n.lock_object)).is_none() {
+        return false;
     }
-    true
+    let notified = guarded("UI field notify", || changed(field)).is_some();
+    let unlocked = guarded("UI unlock", || unlock(n.lock_object)).is_some();
+    notified && unlocked
 }
 
 /// VISE's `find_money_field`: the display's bank field while it holds both totals.
@@ -657,7 +727,7 @@ fn add_cash(g: &Game, args: &[u64]) -> Result<i64, Refused> {
             let flags = 0u8;
             // SAFETY: the title's credit, found by its bytes, on its script thread.
             unsafe {
-                let f: extern "C" fn(u64, *mut u32, u32, i64, u32, *const u8) = std::mem::transmute(pay);
+                let f: extern "C-unwind" fn(u64, *mut u32, u32, i64, u32, *const u8) = std::mem::transmute(pay);
                 f(query, &mut tx, CURRENCY_CASH, amount, PAY_CREDIT_REASON, &flags);
             }
             if tx != none {
@@ -706,7 +776,7 @@ fn bank_balance(g: &Game, args: &[u64]) -> Result<i64, Refused> {
 /// The local inventory's query handle and the bank's definition, when its inventory is ready.
 fn bank_query(g: &Game) -> Option<(u64, usize)> {
     // SAFETY: the title's functions, found by their bytes, on its script thread.
-    let inv = unsafe { std::mem::transmute::<usize, extern "C" fn() -> usize>(g.local_inventory)() };
+    let inv = unsafe { std::mem::transmute::<usize, extern "C-unwind" fn() -> usize>(g.local_inventory)() };
     if inv == 0 {
         return None;
     }
@@ -715,7 +785,7 @@ fn bank_query(g: &Game) -> Option<(u64, usize)> {
         return None;
     }
     // SAFETY: as above.
-    let def = unsafe { std::mem::transmute::<usize, extern "C" fn(u32) -> usize>(g.item_definition)(PATHSET_BANK) };
+    let def = unsafe { std::mem::transmute::<usize, extern "C-unwind" fn(u32) -> usize>(g.item_definition)(PATHSET_BANK) };
     (def != 0).then_some((query, def))
 }
 
@@ -747,7 +817,7 @@ impl Slots {
     fn release(&mut self, free: usize) {
         if !self.data.is_null() && self.data != self.own.as_mut_ptr() {
             // SAFETY: the title's heap block for a list that outgrew its four entries.
-            unsafe { std::mem::transmute::<usize, extern "C" fn(*mut u8)>(free)(self.data) };
+            unsafe { std::mem::transmute::<usize, extern "C-unwind" fn(*mut u8)>(free)(self.data) };
         }
         self.data = std::ptr::null_mut();
     }
@@ -771,7 +841,7 @@ fn bank_tx(g: &Game, t: &BankTx, amount: i64, commit: bool) -> i64 {
     // SAFETY: the title's bank transaction functions, found by their bytes, on its script thread,
     // with the buffers laid out as they take them.
     unsafe {
-        let find_slots: extern "C" fn(u64, u32, i64, *mut Slots, usize, usize) -> u8 = std::mem::transmute(t.find_slots);
+        let find_slots: extern "C-unwind" fn(u64, u32, i64, *mut Slots, usize, usize) -> u8 = std::mem::transmute(t.find_slots);
         let mut slots = Slots::new();
         if !commit {
             let found = find_slots(query, CURRENCY_CASH, amount, &mut *slots, def, 0) != 0;
@@ -786,15 +856,15 @@ fn bank_tx(g: &Game, t: &BankTx, amount: i64, commit: bool) -> i64 {
             return if any { room } else { -1 };
         }
         let Some(none) = read::<u32>(g.no_transaction_id) else { return -1 };
-        let new_tx: extern "C" fn(u64, u32, u8, u32) -> u64 = std::mem::transmute(t.new_transaction);
+        let new_tx: extern "C-unwind" fn(u64, u32, u8, u32) -> u64 = std::mem::transmute(t.new_transaction);
         let mut tx = new_tx(query, PAY_CREDIT_REASON, 0, 0);
         if tx < 0x10000 {
             return -1;
         }
         let found = find_slots(query, CURRENCY_CASH, amount, &mut *slots, def, 0) != 0;
-        let make: extern "C" fn(*mut u8, u32, i64, *const u8, u32, u8, u32, *const u8, u64, u8) = std::mem::transmute(t.make_change);
-        let add: extern "C" fn(u64, *mut u8, u8) = std::mem::transmute(t.add_change);
-        let free_change: extern "C" fn(*mut u8) = std::mem::transmute(t.free_change);
+        let make: extern "C-unwind" fn(*mut u8, u32, i64, *const u8, u32, u8, u32, *const u8, u64, u8) = std::mem::transmute(t.make_change);
+        let add: extern "C-unwind" fn(u64, *mut u8, u8) = std::mem::transmute(t.add_change);
+        let free_change: extern "C-unwind" fn(*mut u8) = std::mem::transmute(t.free_change);
         let no_item: [u8; 16] = read(t.no_item_id).unwrap_or_default();
         let mut fits = 0;
         for k in 0..if found { slots.count as usize } else { 0 } {
@@ -814,10 +884,10 @@ fn bank_tx(g: &Game, t: &BankTx, amount: i64, commit: bool) -> i64 {
         let mut tx_id = none;
         let changes = read::<u32>(tx as usize + TX_CHANGES).unwrap_or(0);
         if changes != 0 {
-            let commit_fn: extern "C" fn(u64, *mut u32, *mut u64) = std::mem::transmute(t.commit);
+            let commit_fn: extern "C-unwind" fn(u64, *mut u32, *mut u64) = std::mem::transmute(t.commit);
             commit_fn(query, &mut tx_id, &mut tx);
         } else if let Some(delete) = read::<usize>(tx as usize).and_then(|vt| read::<usize>(vt + 3 * 8)).filter(|&f| f != 0) {
-            std::mem::transmute::<usize, extern "C" fn(u64, u32)>(delete)(tx, 1);
+            std::mem::transmute::<usize, extern "C-unwind" fn(u64, u32)>(delete)(tx, 1);
         }
         let any = found && slots.count > 0;
         slots.release(t.free);
@@ -853,7 +923,8 @@ fn bank_credit(g: &Game, args: &[u64]) -> Result<i64, Refused> {
     // Held across the credit too: a debit never reads a total that has this credit in it before
     // the pending debit's mark is moved up for it.
     let mut d = DEBIT.lock().unwrap_or_else(PoisonError::into_inner);
-    let paid = bank_tx(g, &t, amount, true);
+    // The lock is ours and held outside the guard, so a crash never leaves it held.
+    let paid = guarded("VISE::_BANK_CREDIT", || bank_tx(g, &t, amount, true)).unwrap_or(-1);
     if paid > 0 && d.pending {
         d.booked_at += paid;
     }
@@ -866,7 +937,7 @@ fn bank_room(g: &Game, args: &[u64]) -> Result<i64, Refused> {
         return Err(Refused::InvalidArg);
     }
     let Some(t) = g.bank_tx else { return Err(Refused::Unavailable) };
-    Ok(bank_tx(g, &t, MAX_BALANCE, false))
+    Ok(guarded("VISE::_BANK_ROOM", || bank_tx(g, &t, MAX_BALANCE, false)).unwrap_or(-1))
 }
 
 /// `VISE::_BANK_DEBIT` (amount): `amount` when all of it was taken from the bank, 0 when it
@@ -886,13 +957,17 @@ fn bank_debit(g: &Game, args: &[u64]) -> Result<i64, Refused> {
         d.pending = false;
     }
     // SAFETY: the title's bank total, found by its bytes, on its script thread.
-    let total_before = g.bank_total.map(|f| unsafe { std::mem::transmute::<usize, extern "C" fn() -> i64>(f)() });
+    let Some(total_before) =
+        guarded("VISE::_BANK_DEBIT", || g.bank_total.map(|f| unsafe { std::mem::transmute::<usize, extern "C-unwind" fn() -> i64>(f)() }))
+    else {
+        return Ok(-1);
+    };
     // Without the total, a pending debit holds until its time runs out.
     if d.pending && total_before.is_none_or(|t| t > d.booked_at) {
         return Ok(0);
     }
     d.pending = false; // the one before is booked (or there was none)
-    let result = debit(g, &t, find_held, add_removal, amount);
+    let Some(result) = guarded("VISE::_BANK_DEBIT", || debit(g, &t, find_held, add_removal, amount)) else { return Ok(-1) };
     if result == amount {
         d.pending = true;
         d.booked_at = total_before.map_or(0, |t| t - amount);
@@ -922,7 +997,7 @@ fn debit(g: &Game, t: &BankTx, find_held: usize, add_removal: usize, amount: i64
     let Some(none) = read::<u32>(g.no_transaction_id) else { return -1 };
     // SAFETY: the title's bank functions, found by their bytes, on its script thread.
     unsafe {
-        let find: extern "C" fn(u64, u32, i64, *mut Slots, usize, usize) -> u8 = std::mem::transmute(find_held);
+        let find: extern "C-unwind" fn(u64, u32, i64, *mut Slots, usize, usize) -> u8 = std::mem::transmute(find_held);
         let mut slots = Slots::new();
         let found = find(query, CURRENCY_CASH, amount, &mut *slots, def, 0) != 0;
         let mut held = 0;
@@ -937,11 +1012,11 @@ fn debit(g: &Game, t: &BankTx, find_held: usize, add_removal: usize, amount: i64
         if held < amount {
             result = 0;
         } else {
-            let new_tx: extern "C" fn(u64, u32, u8, u32) -> u64 = std::mem::transmute(t.new_transaction);
+            let new_tx: extern "C-unwind" fn(u64, u32, u8, u32) -> u64 = std::mem::transmute(t.new_transaction);
             let mut tx = new_tx(query, REMOVE_REASON, 0, 0);
             let mut tx_id = none;
             if tx >= 0x10000 {
-                let add: extern "C" fn(u64, *mut Removal, u8) -> u8 = std::mem::transmute(add_removal);
+                let add: extern "C-unwind" fn(u64, *mut Removal, u8) -> u8 = std::mem::transmute(add_removal);
                 let (mut added, mut refused) = (0, false);
                 for k in 0..slots.count as usize {
                     let Some(e) = slots.entry(k) else { break };
@@ -966,15 +1041,15 @@ fn debit(g: &Game, t: &BankTx, find_held: usize, add_removal: usize, amount: i64
                     added += 1;
                 }
                 if !refused && added != 0 {
-                    let commit: extern "C" fn(u64, *mut u32, *mut u64) = std::mem::transmute(t.commit);
+                    let commit: extern "C-unwind" fn(u64, *mut u32, *mut u64) = std::mem::transmute(t.commit);
                     commit(query, &mut tx_id, &mut tx);
                 } else if let Some(vt) = read::<usize>(tx as usize).filter(|&v| v != 0) {
                     // Dropped as the title drops one whose commit it refused: abort, then delete.
                     if let Some(abort) = read::<usize>(vt + 9 * 8).filter(|&f| f != 0) {
-                        std::mem::transmute::<usize, extern "C" fn(u64)>(abort)(tx);
+                        std::mem::transmute::<usize, extern "C-unwind" fn(u64)>(abort)(tx);
                     }
                     if let Some(delete) = read::<usize>(vt + 3 * 8).filter(|&f| f != 0) {
-                        std::mem::transmute::<usize, extern "C" fn(u64, u32)>(delete)(tx, 1);
+                        std::mem::transmute::<usize, extern "C-unwind" fn(u64, u32)>(delete)(tx, 1);
                     }
                 }
             }
@@ -999,6 +1074,21 @@ mod tests {
         assert_eq!(BANK_CREDIT.to_be_bytes(), *b"VISEBKCR");
         assert_eq!(BANK_ROOM.to_be_bytes(), *b"VISEBKRM");
         assert_eq!(BANK_DEBIT.to_be_bytes(), *b"VISEBKDB");
+    }
+
+    #[test]
+    fn the_guard_catches_a_crash_and_lets_panics_through() {
+        assert_eq!(guarded("test", || 7), Some(7));
+        // SAFETY: not safe at all: a read of address 8, which the guard must catch.
+        let crashed = guarded("test", || unsafe { std::ptr::read_volatile(8 as *const u64) });
+        assert_eq!(crashed, None);
+        assert!(OFF.swap(false, Ordering::AcqRel), "a crash turns the money natives off");
+        // A Rust panic is not a crash: it goes on to whoever catches it, and nothing turns off.
+        let panicked = std::panic::catch_unwind(|| guarded("test", || panic!("not a crash")));
+        assert!(panicked.is_err());
+        assert!(!OFF.load(Ordering::Acquire));
+        // And the guard still works after both.
+        assert_eq!(guarded("test", || 8), Some(8));
     }
 
     fn stacks(q: &[i64]) -> Vec<Box<[i64; 4]>> {
