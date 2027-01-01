@@ -6,12 +6,14 @@
 //! from `require("menu_bridge")` as it does in VISE; a copy is in `third-party/vise-1.2.1`).
 //!
 //! What a script gets: `vise.log`, `on_tick`, `on_unload`, `joaat`, `joaat_lit`, `mm3_64`,
-//! `version`, `platform`, `native.{available, resolve, handle_valid, call}`, `events.{on, off,
-//! emit}`, `storage.{get, set, remove, clear, keys}` (kept in `<mods>\scripts\.storage`),
-//! `menu.{sync, poll_cmd}` (its pages show in F10's Mods tab, `larp_hle::modmenu`),
-//! `time.{now, clock}`, `require` (its `scripts\lib\<name>.luau`), `print`. The rest of VISE's
-//! table (audio, ui, story, input, exports, timers, WAIT) is not there: a script that uses it gets
-//! an error where it does, which its own `pcall` or the tick catches.
+//! `version`, `platform`, `native.{available, resolve, handle_valid, call}`, `memory.{read,
+//! read_string}`, `events.{on, off, emit}` and `storage.{get, set, remove, clear, keys}` (plain
+//! values and tables; kept in `<mods>\scripts\.storage`), `menu.{sync, poll_cmd}` (its pages show
+//! in F10's Mods tab, `larp_hle::modmenu`), `time` (`time.rs`), `perf`, `timer.{after, every,
+//! cancel, clear}`, `input` (`input.rs`), `ui` (the HUD, `hud.rs`), `audio` (`audio.rs`), `hot`,
+//! `exports`, `require` (its `scripts\lib\<name>.luau`), `print`. VISE's feature sets are ported
+//! whole, set by set; what is not there yet (`gameui`, `story`, `wait`) a script finds missing
+//! (nil), which its own checks or `pcall` handle.
 //!
 //! Scripts start at the first script tick (natives are refused while a script loads, as in
 //! VISE). An event a script or a VISE plugin sends reaches the scripts listening at the start of
@@ -28,6 +30,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use larp_luau::*;
+
+mod api;
+mod audio;
+mod data;
+mod hud;
+mod input;
+mod paint;
+mod time;
+
+use data::Val;
 
 /// The menu library VISE gives scripts (MIT, letilav0).
 const MENU_BRIDGE: &str = include_str!("../../../../third-party/vise-1.2.1/menu_bridge.luau");
@@ -73,7 +85,85 @@ local v = {
         keys = H.st_keys,
     }),
     menu = frozen({ sync = H.menu_sync, poll_cmd = H.menu_poll }),
-    time = frozen({ now = H.now, clock = H.clock }),
+    memory = frozen({ read = wrap(H.mem_read), read_string = wrap(H.mem_string) }),
+    time = frozen({ now = wrap(H.t_now), date = wrap(H.t_date), clock = H.clock, diff = wrap(H.t_diff) }),
+    perf = frozen({ stats = wrap(H.perf_stats), reset = H.perf_reset, now_ms = H.perf_now }),
+    timer = frozen({ after = wrap(H.tm_after), every = wrap(H.tm_every), cancel = wrap(H.tm_cancel), clear = wrap(H.tm_clear) }),
+    input = frozen({
+        mods_key = function() return nil end,
+        is_key_down = wrap(H.in_key),
+        is_down = wrap(H.in_down),
+        just_pressed = wrap(H.in_pressed),
+        pad_connected = wrap(H.pad_connected),
+        pad_is_down = wrap(H.pad_down),
+        pad_just_pressed = wrap(H.pad_pressed),
+        pad_axis = wrap(H.pad_axis),
+        pad_type = wrap(H.pad_type),
+        pad_name = wrap(H.pad_name),
+        pad_backend = wrap(H.pad_backend),
+    }),
+    audio = frozen({
+        play = wrap(H.au_play),
+        play_at = wrap(H.au_play_at),
+        move = wrap(H.au_move),
+        stop = wrap(H.au_stop),
+        playing = wrap(H.au_playing),
+        listener = wrap(H.au_listener),
+        bank_register = function() return false end,
+        bank_loaded = function() return false end,
+        bank_unregister = function() return false end,
+        engine_bind = function() return nil end,
+        engine_unbind = function() return false end,
+    }),
+    ui = frozen({
+        available = function() return true end,
+        on_menu = wrap(H.ui_on_menu),
+        on_hud = wrap(H.ui_on_hud),
+        window = function() end,
+        text = function() end,
+        button = function() return false end,
+        checkbox = function(_, checked) return checked, false end,
+        slider_float = function(_, value) return value, false end,
+        slider_int = function(_, value) return value, false end,
+        separator = function() end,
+        same_line = function() end,
+        push_color = function() end,
+        pop_color = function() end,
+        draw_rect = wrap(H.ui_rect),
+        draw_rect_outline = wrap(H.ui_outline),
+        draw_rect_gradient = wrap(H.ui_gradient),
+        draw_line = wrap(H.ui_line),
+        draw_text = wrap(H.ui_text),
+        draw_text_px = wrap(H.ui_text_px),
+        measure_text = wrap(H.ui_measure),
+        measure_text_px = wrap(H.ui_measure_px),
+        draw_image = wrap(H.ui_image),
+        load_font = wrap(H.ui_load_font),
+        push_font = wrap(H.ui_push_font),
+        pop_font = wrap(H.ui_pop_font),
+        canvas_create = wrap(H.ui_canvas_create),
+        canvas_update = wrap(H.ui_canvas_update),
+        canvas_draw = wrap(H.ui_canvas_draw),
+        canvas_destroy = wrap(H.ui_canvas_destroy),
+        viewport_size = wrap(H.ui_viewport),
+        push_clip_rect = wrap(H.ui_push_clip),
+        pop_clip_rect = wrap(H.ui_pop_clip),
+        draw_game_atlas = function() return false end,
+    }),
+    hot = frozen({ keep = wrap(H.hot_keep), take = function() return nil end }),
+    exports = frozen({
+        provide = wrap(H.ex_provide),
+        revoke = wrap(H.ex_revoke),
+        has = H.ex_has,
+        call = function(name, ...)
+            local r = table.pack(H.ex_call(name, ...))
+            if not r[1] then
+                error(r[2], 2)
+            end
+            return table.unpack(r, 2, r.n)
+        end,
+        list = H.ex_list,
+    }),
 }
 vise = frozen(v)
 require = wrap(H.require)
@@ -103,14 +193,8 @@ const MOST_EVENTS: usize = 4096;
 /// Storage: keys a script keeps, and the longest value.
 const MOST_KEYS: usize = 512;
 const MOST_VALUE: usize = 16 * 1024;
-
-#[derive(Clone, Debug, PartialEq)]
-enum Val {
-    Nil,
-    Bool(bool),
-    Num(f64),
-    Str(Vec<u8>),
-}
+/// A table's JSON (VISE's whole store is 64 KiB).
+const MOST_TABLE: usize = 64 * 1024;
 
 struct Script {
     /// Its file name (`glock17.luau`).
@@ -127,11 +211,43 @@ struct Script {
     loading: bool,
     errors: u32,
     logs: u32,
+    /// `ui.on_hud` callbacks.
+    huds: Vec<c_int>,
+    timers: Vec<Timer>,
+    edges: input::Edges,
+    listener: Option<audio::Listener>,
+    /// `hot.keep`'s function (the runner does not reload a saved script, so it never runs).
+    hot: Option<c_int>,
+    perf: Perf,
 }
+
+struct Timer {
+    id: u64,
+    due: Instant,
+    every: Option<Duration>,
+    f: c_int,
+}
+
+/// What a script's calls took (`perf.stats`).
+#[derive(Default, Clone, Copy)]
+struct Perf {
+    ticks: u64,
+    last_ms: f64,
+    total_ms: f64,
+    max_ms: f64,
+}
+
+/// Timers a script keeps, and the names all scripts provide.
+const MOST_TIMERS: usize = 256;
+const MOST_EXPORTS: usize = 512;
 
 struct Host {
     scripts: Vec<Box<Script>>,
 }
+
+/// `exports.provide`d names: (name, the script (its address), the function).
+static EXPORTS: Mutex<Vec<(String, usize, c_int)>> = Mutex::new(Vec::new());
+static NEXT_TIMER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
 static EVENTS: Mutex<VecDeque<(String, Val)>> = Mutex::new(VecDeque::new());
@@ -142,6 +258,13 @@ thread_local! {
     static CURRENT: Cell<*mut Script> = const { Cell::new(std::ptr::null_mut()) };
     /// When the running call is stopped.
     static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The running scripts, while a tick runs them (`perf.stats`).
+    static ALL: std::cell::RefCell<Vec<*mut Script>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The scripts the tick runs now.
+fn all_scripts() -> Vec<*mut Script> {
+    ALL.with(|a| a.borrow().clone())
 }
 
 /// The scripts there are: `<mods>\scripts\*.luau` of each mods folder (the first of a name wins).
@@ -188,10 +311,7 @@ pub fn start() {
 pub fn from_plugin(name: &str, payload: &str) {
     let val = match serde_json::from_str::<serde_json::Value>(payload) {
         _ if payload.is_empty() => Val::Nil,
-        Ok(serde_json::Value::String(s)) => Val::Str(s.into_bytes()),
-        Ok(serde_json::Value::Bool(b)) => Val::Bool(b),
-        Ok(serde_json::Value::Number(n)) => n.as_f64().map_or(Val::Nil, Val::Num),
-        Ok(serde_json::Value::Null) => Val::Nil,
+        Ok(j) => Some(data::from_json(&j)).filter(data::fits).unwrap_or(Val::Nil),
         _ => Val::Str(payload.as_bytes().to_vec()),
     };
     queue(name, val);
@@ -211,6 +331,7 @@ fn tick(files: &[PathBuf], dt: f64) {
         tracing::info!(running = scripts.len(), of = files.len(), "luau: scripts started");
         Host { scripts }
     });
+    ALL.with(|a| *a.borrow_mut() = host.scripts.iter_mut().map(|b| std::ptr::from_mut::<Script>(b)).collect());
     let events: Vec<(String, Val)> = {
         let mut q = EVENTS.lock().unwrap_or_else(PoisonError::into_inner);
         let n = q.len().min(EVENTS_PER_TICK);
@@ -221,13 +342,56 @@ fn tick(files: &[PathBuf], dt: f64) {
         for (name, val) in &events {
             let handlers: Vec<c_int> = script.subs.iter().filter(|s| &s.1 == name).map(|s| s.2).collect();
             for f in handlers {
-                run(script, f, |l| unsafe { push_val(l, val) }, 1, "event");
+                run(script, f, |l| unsafe { data::push(l, val) }, 1, "event");
             }
         }
+        let started = Instant::now();
         let ticks = script.ticks.clone();
         for f in ticks {
             // SAFETY: the script's own state.
             run(script, f, |l| unsafe { lua_pushnumber(l, dt) }, 1, "tick");
+        }
+        run_timers(script);
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let p = &mut script.perf;
+        p.ticks += 1;
+        p.last_ms = ms;
+        p.total_ms += ms;
+        p.max_ms = p.max_ms.max(ms);
+    }
+    // The HUD: each script's callbacks, in order, into one list.
+    let mut ops = Vec::new();
+    for script in &mut host.scripts {
+        let huds = script.huds.clone();
+        for f in huds {
+            hud::collect(&mut ops, || run(script, f, |_| {}, 0, "HUD callback"));
+        }
+        script.edges.end_tick();
+    }
+    hud::submit(ops);
+    let listeners: Vec<(usize, Option<audio::Listener>)> =
+        host.scripts.iter().map(|s| (std::ptr::from_ref::<Script>(s) as usize, s.listener)).collect();
+    audio::tick(|owner| listeners.iter().find(|l| l.0 == owner).and_then(|l| l.1));
+}
+
+/// Runs the script's timers that are due (a timer made now waits for the next tick).
+fn run_timers(script: &mut Script) {
+    let now = Instant::now();
+    let due: Vec<u64> = script.timers.iter().filter(|t| t.due <= now).map(|t| t.id).collect();
+    for id in due {
+        let Some(i) = script.timers.iter().position(|t| t.id == id) else { continue };
+        let f = script.timers[i].f;
+        match script.timers[i].every {
+            Some(every) => script.timers[i].due = now + every,
+            None => {
+                script.timers.remove(i);
+            }
+        }
+        run(script, f, |_| {}, 0, "timer");
+        // A one-shot's function goes once it ran (unless the script cancelled it meanwhile).
+        if !script.timers.iter().any(|t| t.f == f) {
+            // SAFETY: the script's state; the reference is its own.
+            unsafe { lua_unref(script.state.raw(), f) };
         }
     }
 }
@@ -274,21 +438,13 @@ unsafe extern "C-unwind" fn interrupt(l: *mut lua_State, gc: c_int) {
     }
 }
 
-fn load(file: &Path) -> Option<Box<Script>> {
-    let name = file.file_name()?.to_string_lossy().into_owned();
-    let source = match std::fs::read(file) {
-        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-        Err(e) => {
-            tracing::warn!(script = %name, error = %e, "luau: script not read");
-            return None;
-        }
-    };
+/// A script's state with the host table on its stack, before its prelude runs.
+fn new_script(name: &str, dir: &Path) -> Option<Box<Script>> {
     let state = State::new()?;
-    let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
     let key: String = name.trim_end_matches(".luau").chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
     let storage_file = dir.join(".storage").join(format!("{key}.txt"));
-    let mut script = Box::new(Script {
-        name: name.clone(),
+    let script = Box::new(Script {
+        name: name.to_owned(),
         state,
         ticks: Vec::new(),
         unloads: Vec::new(),
@@ -300,6 +456,12 @@ fn load(file: &Path) -> Option<Box<Script>> {
         loading: true,
         errors: 0,
         logs: 0,
+        huds: Vec::new(),
+        timers: Vec::new(),
+        edges: input::Edges::default(),
+        listener: None,
+        hot: None,
+        perf: Perf::default(),
     });
     let l = script.state.raw();
     // SAFETY: a new state of ours.
@@ -307,16 +469,37 @@ fn load(file: &Path) -> Option<Box<Script>> {
         (*lua_callbacks(l)).interrupt = Some(interrupt);
         push_host_table(l);
     }
-    let r = within(&mut script, LOAD_BUDGET, |s| {
+    Some(script)
+}
+
+/// Runs the prelude and the script's source; it is loaded after.
+fn start_script(script: &mut Script, source: &str) -> Result<(), String> {
+    let name = script.name.clone();
+    let r = within(script, LOAD_BUDGET, |s| {
         // The prelude, given the host table (under its function on the stack).
         s.state.load("=larp-prelude", PRELUDE)?;
         // SAFETY: the prelude's function on top, the host table under it.
         unsafe { lua_insert(s.state.raw(), -2) };
         s.state.call(1, 0)?;
-        s.state.load(&format!("scripts/{name}"), &source)?;
+        s.state.load(&format!("scripts/{name}"), source)?;
         s.state.call(0, 0)
     });
     script.loading = false;
+    r
+}
+
+fn load(file: &Path) -> Option<Box<Script>> {
+    let name = file.file_name()?.to_string_lossy().into_owned();
+    let source = match std::fs::read(file) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) => {
+            tracing::warn!(script = %name, error = %e, "luau: script not read");
+            return None;
+        }
+    };
+    let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut script = new_script(&name, &dir)?;
+    let r = start_script(&mut script, &source);
     match r {
         Ok(()) => {
             tracing::info!(script = %name, ticks = script.ticks.len(), events = script.subs.len(), "luau: script loaded");
@@ -325,7 +508,10 @@ fn load(file: &Path) -> Option<Box<Script>> {
         }
         Err(e) => {
             // SAFETY: what is left on the stack goes.
-            unsafe { lua_settop(l, 0) };
+            unsafe { lua_settop(script.state.raw(), 0) };
+            let me = std::ptr::from_ref::<Script>(&script) as usize;
+            EXPORTS.lock().unwrap_or_else(PoisonError::into_inner).retain(|x| x.1 != me);
+            hud::forget(me);
             larp_hle::modmenu::publish(&name, Vec::new());
             tracing::warn!(script = %name, error = %e, "luau: script did not load");
             super::vise_abi::file_log(&format!("[{name}] did not load: {e}"));
@@ -337,7 +523,7 @@ fn load(file: &Path) -> Option<Box<Script>> {
 
 /// The host table the prelude builds `vise` over.
 unsafe fn push_host_table(l: *mut lua_State) {
-    let fns: [(&std::ffi::CStr, lua_CFunction); 23] = [
+    let fns: &[(&std::ffi::CStr, lua_CFunction)] = &[
         (c"log", h_log),
         (c"on_tick", h_on_tick),
         (c"on_unload", h_on_unload),
@@ -359,14 +545,68 @@ unsafe fn push_host_table(l: *mut lua_State) {
         (c"menu_sync", h_menu_sync),
         (c"menu_poll", h_menu_poll),
         (c"require", h_require),
-        (c"now", h_now),
         (c"clock", h_clock),
+        (c"mem_read", api::h_mem_read),
+        (c"mem_string", api::h_mem_string),
+        (c"t_now", api::h_t_now),
+        (c"t_date", api::h_t_date),
+        (c"t_diff", api::h_t_diff),
+        (c"perf_now", api::h_perf_now),
+        (c"perf_stats", api::h_perf_stats),
+        (c"perf_reset", api::h_perf_reset),
+        (c"tm_after", api::h_tm_after),
+        (c"tm_every", api::h_tm_every),
+        (c"tm_cancel", api::h_tm_cancel),
+        (c"tm_clear", api::h_tm_clear),
+        (c"in_key", api::h_in_key),
+        (c"in_down", api::h_in_down),
+        (c"in_pressed", api::h_in_pressed),
+        (c"pad_connected", api::h_pad_connected),
+        (c"pad_down", api::h_pad_down),
+        (c"pad_pressed", api::h_pad_pressed),
+        (c"pad_axis", api::h_pad_axis),
+        (c"pad_type", api::h_pad_type),
+        (c"pad_name", api::h_pad_name),
+        (c"pad_backend", api::h_pad_backend),
+        (c"au_play", api::h_au_play),
+        (c"au_play_at", api::h_au_play_at),
+        (c"au_move", api::h_au_move),
+        (c"au_stop", api::h_au_stop),
+        (c"au_playing", api::h_au_playing),
+        (c"au_listener", api::h_au_listener),
+        (c"hot_keep", api::h_hot_keep),
+        (c"ex_provide", api::h_ex_provide),
+        (c"ex_revoke", api::h_ex_revoke),
+        (c"ex_has", api::h_ex_has),
+        (c"ex_call", api::h_ex_call),
+        (c"ex_list", api::h_ex_list),
+        (c"ui_on_hud", hud::h_on_hud),
+        (c"ui_on_menu", hud::h_on_menu),
+        (c"ui_rect", hud::h_draw_rect),
+        (c"ui_outline", hud::h_draw_outline),
+        (c"ui_gradient", hud::h_draw_gradient),
+        (c"ui_line", hud::h_draw_line),
+        (c"ui_text", hud::h_draw_text),
+        (c"ui_text_px", hud::h_draw_text_px),
+        (c"ui_measure", hud::h_measure_text),
+        (c"ui_measure_px", hud::h_measure_text_px),
+        (c"ui_image", hud::h_draw_image),
+        (c"ui_load_font", hud::h_load_font),
+        (c"ui_push_font", hud::h_push_font),
+        (c"ui_pop_font", hud::h_pop_font),
+        (c"ui_canvas_create", hud::h_canvas_create),
+        (c"ui_canvas_update", hud::h_canvas_update),
+        (c"ui_canvas_draw", hud::h_canvas_draw),
+        (c"ui_canvas_destroy", hud::h_canvas_destroy),
+        (c"ui_viewport", hud::h_viewport),
+        (c"ui_push_clip", hud::h_push_clip),
+        (c"ui_pop_clip", hud::h_pop_clip),
     ];
     // SAFETY: the caller's state.
     unsafe {
         lua_createtable(l, 0, fns.len() as c_int);
         for (name, f) in fns {
-            lua_pushcclosurek(l, f, name.as_ptr(), 0, None);
+            lua_pushcclosurek(l, *f, name.as_ptr(), 0, None);
             lua_setfield(l, -2, name.as_ptr());
         }
     }
@@ -413,33 +653,6 @@ unsafe fn number_at(l: *mut lua_State, i: c_int) -> Option<f64> {
 unsafe fn push_bytes(l: *mut lua_State, b: &[u8]) {
     // SAFETY: the caller's state.
     unsafe { lua_pushlstring(l, b.as_ptr().cast(), b.len()) };
-}
-
-unsafe fn push_val(l: *mut lua_State, v: &Val) {
-    // SAFETY: the caller's state.
-    unsafe {
-        match v {
-            Val::Nil => lua_pushnil(l),
-            Val::Bool(b) => lua_pushboolean(l, *b as c_int),
-            Val::Num(n) => lua_pushnumber(l, *n),
-            Val::Str(s) => push_bytes(l, s),
-        }
-    }
-}
-
-/// The value at `i`, for events and storage: nil, a boolean, a number or a string.
-unsafe fn val_at(l: *mut lua_State, i: c_int) -> Option<Val> {
-    // SAFETY: the caller's state.
-    unsafe {
-        Some(match lua_type(l, i) {
-            LUA_TNIL => Val::Nil,
-            -1 => Val::Nil,
-            LUA_TBOOLEAN => Val::Bool(lua_toboolean(l, i) != 0),
-            LUA_TNUMBER => Val::Num(lua_tonumberx(l, i, std::ptr::null_mut())),
-            LUA_TSTRING => Val::Str(text_at(l, i)?),
-            _ => return None,
-        })
-    }
 }
 
 pub(super) fn joaat(text: &[u8], lower: bool) -> u32 {
@@ -973,16 +1186,11 @@ unsafe extern "C-unwind" fn h_ev_emit(l: *mut lua_State) -> c_int {
         let name = text_at(l, 1).filter(|n| !n.is_empty() && n.len() <= 128 && !n.contains(&0));
         let Some(name) = name else { return fail(l, "event name must be 1..128 bytes without NUL") };
         let name = String::from_utf8_lossy(&name).into_owned();
-        let val = match val_at(l, 2) {
-            Some(v) => v,
-            None => {
-                static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    tracing::warn!(script = %s.name, event = %name, "luau: an event's table payload is sent as nil (the runner's host carries plain values)");
-                }
-                Val::Nil
-            }
+        let val = match data::read(l, 2) {
+            Ok(v) => v,
+            Err(e) => return fail(l, &format!("event payload: {e}")),
         };
+        let _ = s;
         queue(&name, val);
         // VISE answers how many heard it; here they hear it at the next tick, so 0.
         lua_pushboolean(l, 1);
@@ -1004,6 +1212,10 @@ fn read_storage(file: &Path) -> BTreeMap<String, Val> {
                 Err(_) => continue,
             },
             Some(("b", rest)) => Val::Bool(rest == "1"),
+            Some(("j", rest)) => match serde_json::from_str::<serde_json::Value>(&unescape(rest)) {
+                Ok(j) => data::from_json(&j),
+                Err(_) => continue,
+            },
             _ => continue,
         };
         out.insert(k, val);
@@ -1041,6 +1253,7 @@ fn write_storage(s: &Script) {
             Val::Str(b) => format!("s{}", escape(&String::from_utf8_lossy(b))),
             Val::Num(n) => format!("n{n}"),
             Val::Bool(b) => format!("b{}", u8::from(*b)),
+            Val::Table(_) => format!("j{}", escape(&data::to_json(v).to_string())),
             Val::Nil => continue,
         };
         text.push_str(&format!("{}\t{v}\n", escape(k)));
@@ -1064,7 +1277,7 @@ unsafe extern "C-unwind" fn h_st_get(l: *mut lua_State) -> c_int {
     unsafe {
         let Some(k) = key_at(l) else { return fail(l, "storage key must be 1..256 bytes") };
         lua_pushboolean(l, 1);
-        push_val(l, s.storage.get(&k).unwrap_or(&Val::Nil));
+        data::push(l, s.storage.get(&k).unwrap_or(&Val::Nil));
     }
     2
 }
@@ -1074,10 +1287,16 @@ unsafe extern "C-unwind" fn h_st_set(l: *mut lua_State) -> c_int {
     // SAFETY: the script's state.
     unsafe {
         let Some(k) = key_at(l) else { return fail(l, "storage key must be 1..256 bytes") };
-        let Some(v) = val_at(l, 2) else { return fail(l, "storage values are strings, numbers or booleans here") };
-        if let Val::Str(b) = &v
-            && b.len() > MOST_VALUE
-        {
+        let v = match data::read(l, 2) {
+            Ok(v) => v,
+            Err(e) => return fail(l, &format!("storage value: {e}")),
+        };
+        let long = match &v {
+            Val::Str(b) => b.len() > MOST_VALUE,
+            Val::Table(_) => data::to_json(&v).to_string().len() > MOST_TABLE,
+            _ => false,
+        };
+        if long {
             return fail(l, "storage value too long");
         }
         if v == Val::Nil {
@@ -1293,17 +1512,9 @@ unsafe extern "C-unwind" fn h_require(l: *mut lua_State) -> c_int {
     }
 }
 
-unsafe extern "C-unwind" fn h_now(l: *mut lua_State) -> c_int {
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-    // SAFETY: the script's state.
-    unsafe { lua_pushnumber(l, t.floor()) };
-    1
-}
-
 unsafe extern "C-unwind" fn h_clock(l: *mut lua_State) -> c_int {
-    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     // SAFETY: the script's state.
-    unsafe { lua_pushnumber(l, START.get_or_init(Instant::now).elapsed().as_secs_f64()) };
+    unsafe { lua_pushnumber(l, time::clock()) };
     1
 }
 
@@ -1369,6 +1580,61 @@ mod tests {
         from_plugin("e", "");
         let q: Vec<Val> = EVENTS.lock().unwrap().drain(..).map(|e| e.1).collect();
         assert_eq!(q, vec![Val::Str(b"gun 00".to_vec()), Val::Str(b"at raw text".to_vec()), Val::Nil]);
+    }
+
+    #[test]
+    fn a_script_uses_the_ported_feature_sets() {
+        let dir = std::env::temp_dir().join(format!("larp-luau-sets-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let source = r#"
+            vise.storage.set("t", { owned = { "stock", "s23" }, n = 2 })
+            local t = vise.storage.get("t")
+            assert(t.owned[2] == "s23" and t.n == 2)
+            assert(not pcall(vise.storage.set, "f", function() end))
+            assert(type(vise.time.now()) == "number")
+            assert(vise.time.date("!%Y", 0) == "1970")
+            assert(vise.time.now({ year = 1970, month = 1, day = 1 }) == 43200)
+            assert(vise.time.diff(5, 2) == 3)
+            assert(vise.perf.now_ms() >= 0)
+            assert(vise.timer.after(0, function() vise.storage.set("timer", true) end) > 0)
+            local every = vise.timer.every(1000, function() end)
+            assert(vise.timer.cancel(every) and not vise.timer.cancel(every))
+            vise.exports.provide("t.add", function(a, b) return a + b, { "ok" } end)
+            local sum, extra = vise.exports.call("t.add", 2, 3)
+            assert(sum == 5 and extra[1] == "ok")
+            assert(vise.exports.has("t.add") and vise.exports.list()[1] == "t.add")
+            assert(not pcall(vise.exports.call, "nope"))
+            assert(vise.input.is_down("NOPE") == false)
+            assert(type(vise.input.pad_axis("LX")) == "number")
+            assert(type(vise.input.pad_type()) == "string")
+            assert(vise.audio.play("missing.wav") == false)
+            assert(vise.audio.play_at("missing.wav", 0, 0, 0) == nil)
+            vise.ui.on_hud(function()
+                vise.ui.push_clip_rect(0, 0, 50, 50)
+                vise.ui.draw_rect(0, 0, 10, 10, 1, 1, 1, 1, 2)
+                vise.ui.draw_text(0, 0, "hi", 1, 1, 1, 1)
+            end)
+            local w, h = vise.ui.viewport_size()
+            assert(w > 0 and h > 0)
+            assert(vise.ui.load_font("../x.ttf", 20) == nil)
+            local mw = vise.ui.measure_text("Vice Mobile")
+            assert(mw >= 0)
+        "#;
+        let mut script = new_script("sets.luau", &dir).unwrap();
+        start_script(&mut script, source).unwrap();
+        run_timers(&mut script);
+        assert_eq!(script.storage.get("timer"), Some(&Val::Bool(true)));
+        assert!(matches!(read_storage(&script.storage_file).get("t"), Some(Val::Table(_))));
+        let mut ops = Vec::new();
+        let f = script.huds[0];
+        hud::collect(&mut ops, || run(&mut script, f, |_| {}, 0, "HUD callback"));
+        assert_eq!(script.errors, 0);
+        assert!(matches!(ops[0], paint::Op::Clip(Some(_))));
+        assert!(matches!(ops[1], paint::Op::Rect { round: 2.0, .. }));
+        assert_eq!(ops.last(), Some(&paint::Op::Clip(None)), "an open clip is closed");
+        let me = std::ptr::from_ref::<Script>(&script) as usize;
+        EXPORTS.lock().unwrap().retain(|x| x.1 != me);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

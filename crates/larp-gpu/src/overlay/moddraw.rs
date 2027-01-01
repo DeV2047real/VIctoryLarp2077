@@ -4,8 +4,11 @@
 //! runner's panels. ViceHook's rules (after VISE 1.2.1's compat layer, MIT): colours 0xRRGGBBAA,
 //! a text's size times the window's height is its size in pixels, its `y` its top and its `x` its
 //! left end, middle or right end (align 0, 1, 2).
+//!
+//! Over that list goes a picture the Luau scripts' HUD painted ([`show_layer`], `vise.ui`), in
+//! the same place.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use larp_overlay::text::{Face, TextStyle};
@@ -22,9 +25,30 @@ pub enum Draw {
 static OUTPUT: AtomicU64 = AtomicU64::new(0);
 
 fn output() -> (f32, f32) {
-    let o = OUTPUT.load(Ordering::Relaxed);
-    if o == 0 { (1920.0, 1080.0) } else { ((o >> 32) as f32, (o & 0xFFFF_FFFF) as f32) }
+    let (w, h) = output_size();
+    (w as f32, h as f32)
 }
+
+/// The output's size in pixels at the last drawing (1920 x 1080 before there was one).
+pub fn output_size() -> (u32, u32) {
+    let o = OUTPUT.load(Ordering::Relaxed);
+    if o == 0 { (1920, 1080) } else { ((o >> 32) as u32, (o & 0xFFFF_FFFF) as u32) }
+}
+
+/// A picture painted for an output of `output`: where its top left goes, its size and its pixels
+/// (RGBA from the top, premultiplied display values).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    pub output: (u32, u32),
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<[u8; 4]>,
+}
+
+/// What is shown: the list, and the layer over it.
+static SHOWN: Mutex<(Option<Arc<Vec<Draw>>>, Option<Arc<Layer>>)> = Mutex::new((None, None));
 
 /// How far a text's baseline is below its top, of its size (the overlay's face's ascent).
 const ASCENT: f32 = 0.8;
@@ -105,17 +129,75 @@ fn picture(draws: &[Draw], (width, height): (u32, u32)) -> Option<(Picture, u32,
     Some((picture, left as u32, top as u32))
 }
 
-/// Shows `draws` over the game from the next present on; none hides what a mod drew.
-pub fn show(draws: Vec<Draw>) {
-    if draws.is_empty() {
+/// `layer` laid over `under` (a picture placed at `at`), in one picture around both.
+fn with_layer(under: Option<(Picture, u32, u32)>, layer: &Layer, (width, height): (u32, u32)) -> Option<(Picture, u32, u32)> {
+    // A layer painted for another size waits for its script to paint it again.
+    if layer.output != (width, height) || layer.rgba.len() != layer.width as usize * layer.height as usize {
+        return under;
+    }
+    let (lx, ly) = (layer.x.min(width), layer.y.min(height));
+    let (lr, lb) = ((layer.x + layer.width).min(width), (layer.y + layer.height).min(height));
+    let (left, top, right, bottom) = match &under {
+        Some((p, x, y)) => (lx.min(*x), ly.min(*y), lr.max(x + p.width), lb.max(y + p.height)),
+        None => (lx, ly, lr, lb),
+    };
+    if right <= left || bottom <= top {
+        return under;
+    }
+    let (w, h) = (right - left, bottom - top);
+    let mut pixels = vec![[0u8; 3]; (w * h) as usize];
+    let mut alpha = vec![0u8; (w * h) as usize];
+    if let Some((p, x, y)) = &under {
+        for row in 0..p.height {
+            let from = (row * p.width) as usize;
+            let to = ((y + row - top) * w + (x - left)) as usize;
+            pixels[to..to + p.width as usize].copy_from_slice(&p.pixels[from..from + p.width as usize]);
+            alpha[to..to + p.width as usize].copy_from_slice(&p.alpha[from..from + p.width as usize]);
+        }
+    }
+    for row in ly..lb {
+        for col in lx..lr {
+            let s = layer.rgba[((row - layer.y) * layer.width + (col - layer.x)) as usize];
+            if s[3] == 0 && s[..3] == [0, 0, 0] {
+                continue;
+            }
+            let i = ((row - top) * w + (col - left)) as usize;
+            let keep = 255 - u32::from(s[3]);
+            let mix = |a: u8, b: u8| (u32::from(a) + (u32::from(b) * keep + 127) / 255).min(255) as u8;
+            pixels[i] = [mix(s[0], pixels[i][0]), mix(s[1], pixels[i][1]), mix(s[2], pixels[i][2])];
+            alpha[i] = mix(s[3], alpha[i]);
+        }
+    }
+    Some((Picture { width: w, height: h, pixels, alpha, corner: 0 }, left, top))
+}
+
+/// Shows what is shown ([`SHOWN`]) from the next present on, or nothing.
+fn refresh() {
+    let (draws, layer) = SHOWN.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if draws.is_none() && layer.is_none() {
         super::places::hide_placed();
         return;
     }
-    let draws = Arc::new(draws);
     super::places::show_placed(Arc::new(move |width, height| {
         OUTPUT.store(u64::from(width) << 32 | u64::from(height), Ordering::Relaxed);
-        picture(&draws, (width, height))
+        let under = draws.as_ref().and_then(|d| picture(d, (width, height)));
+        match &layer {
+            Some(layer) => with_layer(under, layer, (width, height)),
+            None => under,
+        }
     }));
+}
+
+/// Shows `draws` over the game from the next present on; none hides what a mod drew.
+pub fn show(draws: Vec<Draw>) {
+    SHOWN.lock().unwrap_or_else(PoisonError::into_inner).0 = (!draws.is_empty()).then(|| Arc::new(draws));
+    refresh();
+}
+
+/// Shows the scripts' HUD picture over the list from the next present on; none hides it.
+pub fn show_layer(layer: Option<Layer>) {
+    SHOWN.lock().unwrap_or_else(PoisonError::into_inner).1 = layer.map(Arc::new);
+    refresh();
 }
 
 #[cfg(test)]
@@ -146,5 +228,18 @@ mod tests {
         assert!((middle[0] + middle[2] - 1000.0).abs() < 0.01, "centred");
         assert!((right[2] - 500.0).abs() < 0.01, "right end");
         assert!(text_width("12.5 L", 0.03) > 0.0);
+    }
+
+    #[test]
+    fn a_layer_goes_over_the_list_in_one_picture() {
+        let draws = [Draw::Rect { x: 0.0, y: 0.0, w: 0.1, h: 0.1, rgba: 0xFF00_00FF }];
+        let under = picture(&draws, (100, 100));
+        let layer = Layer { output: (100, 100), x: 50, y: 50, width: 2, height: 1, rgba: vec![[0, 128, 0, 128], [0, 0, 0, 0]] };
+        let (p, x, y) = with_layer(under, &layer, (100, 100)).unwrap();
+        assert_eq!((x, y, p.width, p.height), (0, 0, 52, 51));
+        assert_eq!(p.pixels[0], [255, 0, 0]);
+        let at = (50 * 52 + 50) as usize;
+        assert_eq!((p.pixels[at], p.alpha[at]), ([0, 128, 0], 128));
+        assert!(with_layer(None, &Layer { output: (1, 1), ..layer.clone() }, (100, 100)).is_none(), "another size waits");
     }
 }

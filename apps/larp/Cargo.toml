@@ -26,6 +26,8 @@ larp-hle.workspace = true
 # [nvfix] The mods' Luau scripts (`src/mods/luau.rs`); not in the workspace's Cargo.toml (part of the
 # shader cache's identity), as larp-hle's larp-overlay.
 larp-luau = { path = "../../crates/larp-luau" }
+# [nvfix] The Luau scripts' HUD text (`src/mods/luau/paint.rs`): TrueType fonts, as larp-overlay reads them.
+ab_glyph = "0.2"
 serde_json = "1"
 larp-shader = { workspace = true, features = ["host"] }
 larp-game.workspace = true
