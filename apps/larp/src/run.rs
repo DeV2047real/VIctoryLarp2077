@@ -227,6 +227,8 @@ pub fn run(
         if unsafe { larp_hle::script::install(image.base()) } {
             crate::mods::vise_abi::start();
             crate::mods::luau::start();
+            // A log of the grid's list calls and the game's interaction prompts (changes nothing).
+            crate::mods::probe::install(image.base());
             crate::mods::florida::start();
             crate::mods::stream::start(image.base());
         }
