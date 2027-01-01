@@ -125,6 +125,19 @@ const DOTS: &[u8] = b"PAN_PageList";
 pub const W: f64 = 864.0;
 pub const H: f64 = 1536.0;
 
+static DOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether the phone the player has now gets our dock and app frames (the runner's phone
+/// profiles: a phone with files of its own does). Read when the title next opens the screen.
+pub fn set_dock(on: bool) {
+    DOCK.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// Our dock and app frames go in now ([`on`], and the player's phone takes them).
+pub fn wanted() -> bool {
+    on() && DOCK.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Off with `LARP_PHONE_BROWSER=0`: the phone is the title's own.
 pub fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

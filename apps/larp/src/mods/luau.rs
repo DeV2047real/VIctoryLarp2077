@@ -6,7 +6,7 @@
 //! from `require("menu_bridge")` as it does in VISE; a copy is in `third-party/vise-1.2.1`).
 //!
 //! What a script gets: `vise.log`, `on_tick`, `on_unload`, `joaat`, `joaat_lit`, `mm3_64`,
-//! `version`, `platform`, `native.{available, resolve, handle_valid, call}`, `memory.{read,
+//! `larp_phone_profile` (the runner's phone profiles, `stream.rs`), `version`, `platform`, `native.{available, resolve, handle_valid, call}`, `memory.{read,
 //! read_string}`, `events.{on, off, emit}` and `storage.{get, set, remove, clear, keys}` (plain
 //! values and tables; kept in `<mods>\scripts\.storage`), `menu.{sync, poll_cmd}` (its pages show
 //! in F10's Mods tab, `larp_hle::modmenu`), `time` (`time.rs`), `perf`, `timer.{after, every,
@@ -120,6 +120,7 @@ local v = {
     joaat = wrap(H.joaat),
     joaat_lit = wrap(H.joaat_lit),
     mm3_64 = wrap(H.mm3_64),
+    larp_phone_profile = function(id) H.phone_profile(if type(id) == "string" then id else nil) end,
     version = function() return { version = "1.2.1 (larp)", abi_major = 1, abi_minor = 11, engine = "luau" } end,
     platform = function() return "windows" end,
     native = frozen({
@@ -582,6 +583,7 @@ unsafe fn push_host_table(l: *mut lua_State) {
         (c"joaat", h_joaat),
         (c"joaat_lit", h_joaat_lit),
         (c"mm3_64", h_mm3_64),
+        (c"phone_profile", h_phone_profile),
         (c"available", h_available),
         (c"handle_valid", h_handle_valid),
         (c"resolve", h_resolve),
@@ -959,6 +961,15 @@ unsafe extern "C-unwind" fn h_joaat_lit(l: *mut lua_State) -> c_int {
 unsafe extern "C-unwind" fn h_mm3_64(l: *mut lua_State) -> c_int {
     // SAFETY: the script's state.
     unsafe { hash_text(l, |t| Ok(push_str(l, &hex64(mm3_64(t))))) }
+}
+
+/// `vise.larp_phone_profile(id)` (the runner's own): the phone the player has, whose
+/// `phone-<id>` files are put in (`super::stream::set_phone_profile`); nil for none.
+unsafe extern "C-unwind" fn h_phone_profile(l: *mut lua_State) -> c_int {
+    // SAFETY: the script's state.
+    let id = unsafe { (lua_type(l, 1) == LUA_TSTRING).then(|| text_at(l, 1)).flatten().map(|b| String::from_utf8_lossy(&b).into_owned()) };
+    super::stream::set_phone_profile(id.as_deref());
+    0
 }
 
 unsafe extern "C-unwind" fn h_available(l: *mut lua_State) -> c_int {
