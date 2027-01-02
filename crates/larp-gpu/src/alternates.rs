@@ -57,15 +57,18 @@ pub fn set(pairs: Vec<(String, u64, u64)>) {
     }
 }
 
-/// Chooses the set whose name `set` is among the `+`-separated names of (None: the title's own).
+/// Chooses the set whose name `set` (or, for `<id>@<colour>`, `<id>`) is among the `+`-separated
+/// names of (None: the title's own).
 pub fn select(set: Option<&str>) {
     let handles = {
         let mut g = state();
         let Some(s) = g.as_mut() else { return };
         let mut chosen = HashMap::new();
         if let Some(id) = set {
+            // A phone `<id>@<colour>` has the pictures of phone `<id>`.
+            let phone = id.split('@').next().unwrap_or(id);
             for (name, pairs) in &s.sets {
-                if name.split('+').any(|n| n == id) {
+                if name.split('+').any(|n| n == id || n == phone) {
                     chosen.extend(pairs.iter().copied());
                 }
             }

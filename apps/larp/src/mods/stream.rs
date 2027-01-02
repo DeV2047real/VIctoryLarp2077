@@ -509,16 +509,29 @@ fn find_slot(base: usize, kind: u32, hash32: u32, hash64: u64) -> Option<(u32, u
     Some((local, str_index))
 }
 
-/// The title's drawable named by these hashes, while it is in memory (`super::phones`).
-pub(super) fn loaded_drawable(base: usize, hash32: u32, hash64: u64) -> Option<usize> {
+/// A stream file the title knows (`super::phones`): its path, and the kind and hashes the title
+/// gave its name.
+pub(super) fn known(stem: &str) -> Option<(String, u32, u32, u64)> {
+    snapshot()
+        .into_iter()
+        .find(|e| e.stem == stem && e.kind != NO_TYPE && (e.hash32 != 0 || e.hash64 != 0))
+        .map(|e| (e.path, e.kind, e.hash32, e.hash64))
+}
+
+/// The title's object of this kind named by these hashes, while it is in memory
+/// (`super::phones`): the start of its resource's system part.
+pub(super) fn loaded(base: usize, kind: u32, hash32: u32, hash64: u64) -> Option<usize> {
     if base == 0 {
         return None;
     }
-    let (local, str_index) = find_slot(base, DRAWABLE, hash32, hash64)?;
+    let (local, str_index) = find_slot(base, kind, hash32, hash64)?;
     if local == NO_SLOT || str_index >= GAME_NO_STR || at::<IsLoadedFn>(base, IS_LOADED)(str_index) == 0 {
         return None;
     }
-    let module = at::<GetModuleFn>(base, GET_MODULE)(DRAWABLE);
+    let module = at::<GetModuleFn>(base, GET_MODULE)(kind);
+    if module == 0 {
+        return None;
+    }
     let vt: usize = read(module);
     let object = slot::<ObjectFn>(vt, MV_OBJECT)(module, local);
     (object != 0).then_some(object)
