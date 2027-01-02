@@ -6,7 +6,8 @@
 //! from `require("menu_bridge")` as it does in VISE; a copy is in `third-party/vise-1.2.1`).
 //!
 //! What a script gets: `vise.log`, `on_tick`, `on_unload`, `joaat`, `joaat_lit`, `mm3_64`,
-//! `larp_phone_profile` and `larp_phone_model` (the player's phones, `phones.rs`), `version`, `platform`, `native.{available, resolve, handle_valid, call}`, `memory.{read,
+//! `larp_phone_profile` and `larp_phone_model` (the player's phones, `phones.rs`), `larp_watch_items`
+//! and `larp_watched_item` (clothes the shop menus put on, `probe.rs`), `version`, `platform`, `native.{available, resolve, handle_valid, call}`, `memory.{read,
 //! read_string}`, `events.{on, off, emit}` and `storage.{get, set, remove, clear, keys}` (plain
 //! values and tables; kept in `<mods>\scripts\.storage`), `menu.{sync, poll_cmd}` (its pages show
 //! in F10's Mods tab, `larp_hle::modmenu`), `time` (`time.rs`), `perf`, `timer.{after, every,
@@ -122,6 +123,8 @@ local v = {
     mm3_64 = wrap(H.mm3_64),
     larp_phone_profile = function(id) H.phone_profile(if type(id) == "string" then id else nil) end,
     larp_phone_model = function(ped, model) H.phone_model(ped, if type(model) == "string" then model else nil) end,
+    larp_watch_items = function(items, worn) H.watch_items(if type(items) == "string" then items else "", if type(worn) == "string" then worn else "") end,
+    larp_watched_item = function() return H.watched_item() end,
     version = function() return { version = "1.2.1 (larp)", abi_major = 1, abi_minor = 11, engine = "luau" } end,
     platform = function() return "windows" end,
     native = frozen({
@@ -586,6 +589,8 @@ unsafe fn push_host_table(l: *mut lua_State) {
         (c"mm3_64", h_mm3_64),
         (c"phone_profile", h_phone_profile),
         (c"phone_model", h_phone_model),
+        (c"watch_items", h_watch_items),
+        (c"watched_item", h_watched_item),
         (c"available", h_available),
         (c"handle_valid", h_handle_valid),
         (c"resolve", h_resolve),
@@ -972,6 +977,37 @@ unsafe extern "C-unwind" fn h_phone_profile(l: *mut lua_State) -> c_int {
     let id = unsafe { (lua_type(l, 1) == LUA_TSTRING).then(|| text_at(l, 1)).flatten().map(|b| String::from_utf8_lossy(&b).into_owned()) };
     super::phones::set_profile(id.as_deref());
     0
+}
+
+/// `vise.larp_watch_items("0x<item>,0x<item>,…", "0x<worn>")` (the runner's own): the title's
+/// items whose showing on the player's ped the shop natives are followed for (`super::probe::watch`),
+/// and the one worn as far as the script knows ("" for none).
+unsafe extern "C-unwind" fn h_watch_items(l: *mut lua_State) -> c_int {
+    // SAFETY: the script's state.
+    let (items, worn) = unsafe {
+        let s = |i| text_at(l, i).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        (s(1), s(2))
+    };
+    let list = items.split(',').filter_map(|t| parse_u64(t.trim())).collect();
+    super::probe::watch(list, parse_u64(worn.trim()).unwrap_or(0));
+    0
+}
+
+/// `vise.larp_watched_item()` (the runner's own): the watched item the player's ped shows now and
+/// the one it wears, as "0x…" (nil for none).
+unsafe extern "C-unwind" fn h_watched_item(l: *mut lua_State) -> c_int {
+    let (shown, worn) = super::probe::watched();
+    // SAFETY: the script's state.
+    unsafe {
+        for v in [shown, worn] {
+            if v == 0 {
+                lua_pushnil(l);
+            } else {
+                push_str(l, &hex64(v));
+            }
+        }
+    }
+    2
 }
 
 /// `vise.larp_phone_model(ped, "0x<hash>")` (the runner's own): the model of the phones the title

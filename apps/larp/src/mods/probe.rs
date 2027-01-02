@@ -16,6 +16,13 @@
 //!   While a shop menu is open (`MISC::_ON_SHOP_MENU_TOGGLED`) each native logs up to 120 calls
 //!   of their own arguments, before that 20.
 //!
+//! * Watched items ([`watch`], Luau `vise.larp_watch_items`): from the same shop natives, which of
+//!   them the player's ped shows now and wears ([`watched`]): the one a menu puts on to show it
+//!   (`_ADD_INVENTORY_ITEM_TO_PED`'s item), the one bought (`_TELEMETRY_SHOP_ITEM_EQUIPPED`), the one
+//!   in the outfit the title lists when a menu opens (a run of `_INSERT_OUTFIT_COLLECTION_ITEM`) or
+//!   puts back (`_FORCE_APPLY_OUTFIT_FROM_COLLECTION_TO_PED`), and the worn one again when the menu
+//!   closes. Not bounded; it only reads what the calls were given.
+//!
 //! Bounded: four phone openings, 400 interaction lines and 1500 shop lines, then the hooks only
 //! pass calls on.
 //! `LARP_PROBE=0` leaves the natives alone.
@@ -313,12 +320,99 @@ fn interaction(site: usize, ctx: *mut Ctx) {
 }
 
 /// A shop native's call: passed on, then written down once per native and arguments.
+/// The items watched and what the player's ped shows and wears of them (0: none).
+struct Watch {
+    items: std::collections::HashSet<u64>,
+    shown: u64,
+    worn: u64,
+    /// The outfit run being listed: its collection and the watched item in it.
+    run: Option<(u64, u64)>,
+    /// By collection: the watched item of the outfit listed in it.
+    outfits: HashMap<u64, u64>,
+}
+
+static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
+
+/// Items to follow (the title's 64-bit item ids), and the one worn as far as the caller knows.
+pub fn watch(items: Vec<u64>, worn: u64) {
+    let mut g = WATCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let w = g.get_or_insert_with(|| Watch { items: Default::default(), shown: 0, worn: 0, run: None, outfits: HashMap::new() });
+    w.items.extend(items);
+    if w.worn == 0 && w.items.contains(&worn) {
+        w.worn = worn;
+        w.shown = worn;
+    }
+}
+
+/// The watched item the player's ped shows now and the one it wears (0: none).
+pub fn watched() -> (u64, u64) {
+    WATCH.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map_or((0, 0), |w| (w.shown, w.worn))
+}
+
+/// Shop native `i` was called with `args` and gave `result`: the watched items' state follows it.
+fn observe(i: usize, args: &[u64], result: [u64; 2]) {
+    const TOGGLED: usize = 0;
+    const INSERT: usize = 6;
+    const FORCE_APPLY: usize = 10;
+    const EQUIPPED: usize = 11;
+    const ADD_ITEM: usize = 19;
+    let mut g = WATCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(w) = g.as_mut() else { return };
+    let before = (w.shown, w.worn);
+    if i != INSERT {
+        if let Some((collection, item)) = w.run.take() {
+            w.outfits.insert(collection, item);
+            w.worn = item;
+            w.shown = item;
+        }
+    }
+    match i {
+        INSERT => {
+            let (collection, item) = (args.first().copied().unwrap_or(0), args.get(1).copied().unwrap_or(0));
+            match &mut w.run {
+                Some((c, found)) if *c == collection => {
+                    if w.items.contains(&item) {
+                        *found = item;
+                    }
+                }
+                run => {
+                    if let Some((c, found)) = run.take() {
+                        w.outfits.insert(c, found);
+                    }
+                    *run = Some((collection, if w.items.contains(&item) { item } else { 0 }));
+                }
+            }
+        }
+        ADD_ITEM if w.items.contains(&result[1]) => w.shown = result[1],
+        EQUIPPED => w.worn = w.shown,
+        FORCE_APPLY => {
+            if let Some(&item) = args.first().and_then(|c| w.outfits.get(c)) {
+                w.worn = item;
+                w.shown = item;
+            }
+        }
+        TOGGLED if args.first().is_some_and(|&a| a as u32 == 0) => w.shown = w.worn,
+        _ => {}
+    }
+    if (w.shown, w.worn) != before {
+        tracing::info!(shown = format!("{:#x}", w.shown), worn = format!("{:#x}", w.worn), native = SHOP_NATIVES[i], "probe: watched items");
+    }
+}
+
 fn shop_hooked(i: usize, ctx: *mut Ctx) {
     let original = SHOP_ORIGINALS[i].load(Ordering::Acquire);
     // SAFETY: the function as it was, with its own signature, on the same context.
     unsafe {
         let f: extern "C" fn(*mut Ctx) = std::mem::transmute(original);
         f(ctx);
+    }
+    if !larp_hle::script::in_tick() {
+        // SAFETY: the title's context, after the call.
+        let (args, result) = unsafe {
+            let r = (*ctx).result;
+            (args(ctx), if r.is_null() { [0; 2] } else { [*r, *r.add(1)] })
+        };
+        observe(i, &args, result);
     }
     if SHOP_LINES <= SHOP_LINES_LOGGED.load(Ordering::Relaxed) || larp_hle::script::in_tick() {
         return;
@@ -418,6 +512,31 @@ pub fn install(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watched_items_follow_the_menus() {
+        let (a, b, other) = (0x44e2_1c90_5d49_550b, 0x44e2_1c90_672d_68d3, 0x44e2_1c90_53d7_380e);
+        watch(vec![a, b], 0);
+        // A menu opens: the outfit listed has none of them.
+        observe(6, &[0x50044, other], [1, 0]);
+        observe(19, &[0, 0, 0, 0, 0], [1, 0]);
+        assert_eq!(watched(), (0, 0));
+        // Shown, then bought, then another shown and the menu closed.
+        observe(19, &[0, 0, 0, 0, 0], [1, a]);
+        assert_eq!(watched(), (a, 0));
+        observe(11, &[1, 2], [0, 0]);
+        assert_eq!(watched(), (a, a));
+        observe(19, &[0, 0, 0, 0, 0], [1, b]);
+        observe(0, &[0], [0, 0]);
+        assert_eq!(watched(), (a, a));
+        // The next outfit listed has it.
+        observe(6, &[0x40043, other], [1, 0]);
+        observe(6, &[0x40043, b], [1, 0]);
+        observe(19, &[0, 0, 0, 0, 0], [1, 0]);
+        assert_eq!(watched(), (b, b));
+        observe(10, &[0x50044, 0, 0, 0, 0], [1, 0]);
+        assert_eq!(watched(), (0, 0));
+    }
 
     #[test]
     fn reads_never_fault() {
