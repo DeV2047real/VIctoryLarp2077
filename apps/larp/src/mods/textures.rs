@@ -616,7 +616,7 @@ fn head_dir() -> PathBuf {
 /// the phone is the player's (`larp_gpu::alternates`).
 fn phone_pictures(items: Vec<Item>) -> Vec<Item> {
     let mut pairs = Vec::new();
-    let items = items
+    let items: Vec<Item> = items
         .into_iter()
         .map(|mut item| {
             if let Some(phone) = super::phones::profile_of(&item.path).filter(|_| !item.add) {
@@ -631,6 +631,21 @@ fn phone_pictures(items: Vec<Item>) -> Vec<Item> {
     if !pairs.is_empty() {
         tracing::info!(pictures = pairs.len(), "mod textures: phones' own pictures, shown while that phone is the player's");
         larp_hle::alternates::set(pairs);
+        // Their whole chains, which the GPU layer makes into textures of its own: the title's
+        // streaming brings only the small levels of a texture nothing of its draws.
+        let files = items
+            .iter()
+            .filter(|i| i.add && super::phones::profile_of(&i.path).is_some())
+            .filter_map(|i| match std::fs::read(&i.path) {
+                Ok(bytes) if bytes.len() > HEADER => Some((i.key, i.record, bytes[HEADER..].to_vec())),
+                Ok(_) => None,
+                Err(e) => {
+                    tracing::warn!(file = %i.path.display(), error = %e, "mod textures: a phone's picture not read");
+                    None
+                }
+            })
+            .collect();
+        larp_hle::alternates::files(files);
     }
     items
 }

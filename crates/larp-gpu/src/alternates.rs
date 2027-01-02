@@ -8,14 +8,30 @@
 //! (`crate::descriptor::host` `make_event_found`), as `crate::live` does with its one picture:
 //! the title's textures, their levels and their release are untouched, and choosing another set
 //! or none makes their views again ([`again`]), so the change is seen at once.
+//!
+//! A pair whose file the runner was given ([`files`]) is not left to the title's streaming, which
+//! brings only the small levels of a texture nothing of its draws: its whole chain is detiled
+//! from the file into a texture of ours ([`own`]) when its set is first chosen, and the views show
+//! that, from its top level, in any form of its format the title's view asks for.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
+use windows::Win32::Graphics::Dxgi::Common::*;
+
 use crate::mips::Op;
 use crate::texevents::{Hosted, Shape};
+
+/// A picture's file: its record (the title's 16 bytes) and its tiled chain.
+struct File {
+    record: [u8; 16],
+    data: Arc<[u8]>,
+    /// Ours, once made; None after a failure (said once).
+    made: Option<Arc<Hosted>>,
+    failed: bool,
+}
 
 #[derive(Default)]
 struct State {
@@ -29,6 +45,8 @@ struct State {
     names: HashMap<usize, u64>,
     /// The title textures of the chosen set already said to be left as they are, and why.
     said: std::collections::HashSet<(u64, &'static str)>,
+    /// By the key of ours: its file (`files`).
+    files: HashMap<u64, File>,
 }
 
 /// Says once per title texture and reason why its pair is not shown (the chosen set's pairs
@@ -54,6 +72,88 @@ pub fn set(pairs: Vec<(String, u64, u64)>) {
     let s = g.get_or_insert_with(State::default);
     for (set, title, ours) in pairs {
         s.sets.entry(set).or_default().push((title, ours));
+    }
+}
+
+/// The files of pictures added beside the title's (the key each went in under, its record and
+/// its tiled chain, a `.dgtex` without its header): made into textures of ours ([`own`]).
+pub fn files(list: Vec<(u64, [u8; 16], Vec<u8>)>) {
+    let mut g = state();
+    let s = g.get_or_insert_with(State::default);
+    for (key, record, data) in list {
+        s.files.insert(key, File { record, data: data.into(), made: None, failed: false });
+    }
+}
+
+/// The record's width, height, levels, DXGI format and swizzle mode.
+fn fields(r: &[u8; 16]) -> (u32, u32, u32, u32, u32) {
+    let (a, b) = (u32::from_le_bytes([r[0], r[1], r[2], r[3]]), u32::from_le_bytes([r[4], r[5], r[6], r[7]]));
+    ((a & 0x3FFF) + 1, ((a >> 14) & 0x3FFF) + 1, (a >> 28) + (b & 7), (b >> 3) & 0x7F, b >> 23)
+}
+
+/// The typeless format of a block-compressed family (its views may be any of the family).
+fn family(f: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+    Some(match f.0 {
+        70..=72 => DXGI_FORMAT_BC1_TYPELESS,
+        73..=75 => DXGI_FORMAT_BC2_TYPELESS,
+        76..=78 => DXGI_FORMAT_BC3_TYPELESS,
+        79..=81 => DXGI_FORMAT_BC4_TYPELESS,
+        82..=84 => DXGI_FORMAT_BC5_TYPELESS,
+        94..=96 => DXGI_FORMAT_BC6H_TYPELESS,
+        97..=99 => DXGI_FORMAT_BC7_TYPELESS,
+        _ => return None,
+    })
+}
+
+/// Ours for `record`/`data`: every level detiled into upload memory and queued for the card.
+fn own(record: &[u8; 16], data: &[u8]) -> Result<Arc<Hosted>, String> {
+    use larp_formats::texture::{Dimension, Swizzle, Texture, TextureDesc};
+    let (w, h, levels, format, mode) = fields(record);
+    let typeless = family(DXGI_FORMAT(format as i32)).ok_or_else(|| format!("format {format} is not block-compressed"))?;
+    let desc = TextureDesc { dimension: Dimension::Tex2d, width: w, height: h, depth_or_array: 1, mips: levels, format, samples: 1, swizzle: Swizzle(mode) };
+    let texture = Texture::new(&desc).map_err(|e| format!("{e:?}"))?;
+    let layout = &texture.planes[0].layout;
+    if layout.size as usize > data.len() {
+        return Err(format!("the layout's {:#x} bytes are more than the file's {:#x}", layout.size, data.len()));
+    }
+    let hosted = Hosted::plain_levels(w, h, levels as u16, typeless).ok_or("no texture for it")?;
+    let mut ops = Vec::new();
+    for mip in 0..levels {
+        let (mut footprint, rows, _, bytes) = crate::mips::footprint(hosted.desc(), mip).ok_or("no footprint")?;
+        let (buffer, at, memory) = crate::texevents::upload_memory(bytes).ok_or("no upload memory")?;
+        let pitch = footprint.Footprint.RowPitch as usize;
+        // SAFETY: the upload memory holds the level's footprint from `at`, not queued yet.
+        let linear = unsafe { std::slice::from_raw_parts_mut(memory, bytes as usize) };
+        layout.detile(data, mip, 0, linear, pitch, pitch * rows as usize).map_err(|e| format!("level {mip}: {e:?}"))?;
+        footprint.Offset = at;
+        ops.push(Op::Upload { into: hosted.clone(), buffer, copies: vec![(mip, footprint)] });
+    }
+    crate::mips::queue(ops);
+    tracing::info!(w, h, levels, format, mode, "phone pictures: a picture's whole chain made from its file");
+    Ok(hosted)
+}
+
+/// Makes ours for the chosen set's pairs that have a file and no texture yet.
+fn make_owns() {
+    let wanted: Vec<(u64, [u8; 16], Arc<[u8]>)> = {
+        let g = state();
+        let Some(s) = g.as_ref() else { return };
+        s.chosen
+            .values()
+            .filter_map(|o| s.files.get(o).filter(|f| f.made.is_none() && !f.failed).map(|f| (*o, f.record, f.data.clone())))
+            .collect()
+    };
+    for (key, record, data) in wanted {
+        let made = own(&record, &data);
+        let mut g = state();
+        let Some(f) = g.as_mut().and_then(|s| s.files.get_mut(&key)) else { continue };
+        match made {
+            Ok(h) => f.made = Some(h),
+            Err(why) => {
+                f.failed = true;
+                tracing::warn!(ours = format!("{key:#018x}"), why, "phone pictures: the picture's file not made into a texture; the title's streaming is left to bring it");
+            }
+        }
     }
 }
 
@@ -89,6 +189,8 @@ pub fn select(set: Option<&str>) {
         s.chosen = chosen;
         handles_of(s, &touched)
     };
+    // Ours are queued ahead of the views made again (the same drain takes both, in order).
+    make_owns();
     again(handles);
 }
 
@@ -142,6 +244,11 @@ pub(crate) fn instead(hosted: &Arc<Hosted>, asked: &D3D12_SHADER_RESOURCE_VIEW_D
         }
         let name = *s.names.get(&(Arc::as_ptr(hosted) as usize))?;
         let pair = *s.chosen.get(&name)?;
+        // Ours made from its file: the whole chain, in the form the title's view asks for.
+        if let Some(made) = s.files.get(&pair).and_then(|f| f.made.clone()) {
+            drop(g);
+            return own_view(&made, name, pair, asked);
+        }
         let found = s.shown.get(&pair).and_then(|l| l.iter().rev().find(|(_, t, _)| t.strong_count() > 0)).and_then(|(_, t, shape)| Some((t.upgrade()?, shape.clone())));
         drop(g);
         match found {
@@ -188,6 +295,32 @@ pub(crate) fn instead(hosted: &Arc<Hosted>, asked: &D3D12_SHADER_RESOURCE_VIEW_D
     Some((texture, desc))
 }
 
+/// A view of ours made from its file, for the title's view `asked`.
+fn own_view(made: &Arc<Hosted>, name: u64, pair: u64, asked: &D3D12_SHADER_RESOURCE_VIEW_DESC) -> Option<(ID3D12Resource, D3D12_SHADER_RESOURCE_VIEW_DESC)> {
+    if !made.ready() {
+        declined(name, pair, "ours not ready yet", String::new);
+        return None;
+    }
+    if family(asked.Format) != Some(made.desc().Format) {
+        declined(name, pair, "another format", || format!("title view {:?}, ours {:?}", asked.Format, made.desc().Format));
+        return None;
+    }
+    let levels = u32::from(made.desc().MipLevels);
+    let mut desc = *asked;
+    desc.Anonymous = match asked.ViewDimension {
+        D3D12_SRV_DIMENSION_TEXTURE2D => {
+            D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: levels, ..Default::default() } }
+        }
+        D3D12_SRV_DIMENSION_TEXTURE2DARRAY => D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2DArray: D3D12_TEX2D_ARRAY_SRV { MostDetailedMip: 0, MipLevels: levels, ArraySize: 1, ..Default::default() },
+        },
+        _ => return None,
+    };
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| tracing::info!("phone pictures: a picture made from its file shown in the title's texture's place"));
+    Some((made.made()?.clone(), desc))
+}
+
 /// The layer writes `bytes` into title memory at `at` for a phone's own shape of a title model
 /// (`apps/larp` `mods::phones`: a screen's vertices while that phone is chosen), as it writes what
 /// shaders wrote back: the write watch, the final ranges, the buffer objects and the fed heap are
@@ -206,6 +339,16 @@ pub fn put(at: usize, bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_s_fields_and_its_format_family() {
+        // The Real iPhone's body: 512 x 512, 8 levels, BC1 sRGB, 4 KiB D.
+        let r = [0xFF, 0xC1, 0x7F, 0x50, 0x43, 0x02, 0x20, 0x03, 0, 0, 0x20, 0x08, 0xD4, 0, 0xB8, 0];
+        assert_eq!(fields(&r), (512, 512, 8, 72, 6));
+        assert_eq!(family(DXGI_FORMAT(71)), Some(DXGI_FORMAT_BC1_TYPELESS));
+        assert_eq!(family(DXGI_FORMAT(98)), Some(DXGI_FORMAT_BC7_TYPELESS));
+        assert_eq!(family(DXGI_FORMAT(28)), None);
+    }
 
     #[test]
     fn a_set_is_chosen_by_any_of_its_names() {
