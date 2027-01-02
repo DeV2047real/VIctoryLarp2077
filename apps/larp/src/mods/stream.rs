@@ -21,8 +21,9 @@
 //!   request so its archetypes load (title+0x1A24810). Files in a folder named `addon` are added
 //!   already at the first archive mount, before the title reads its type files.
 //!
-//! - **Phone profiles.** A file in a folder named `phone-<id>` stands in for its stock asset only
-//!   while `<id>` is the phone a script says the player has ([`set_phone_profile`], the Vice
+//! - **Phone profiles.** A file in a folder named `phone-<id>` (or `phone-<id>+<id>+…`, for
+//!   several phones) stands in for its stock asset only while one of those is the phone a script
+//!   says the player has ([`set_phone_profile`], the Vice
 //!   Mobile store's equipped phone); otherwise the stock asset is there. It is switched on the
 //!   script tick with the same object-handle swap, once the title holds the asset unloaded (the
 //!   phone put away): one loaded then waits. Until a script names a phone, the stock assets stay.
@@ -149,6 +150,7 @@ static SYNC: Mutex<f64> = Mutex::new(0.0);
 /// The phone a script named (`None`: none yet, or none of its own), and whether one was named.
 static ACTIVE: Mutex<Option<String>> = Mutex::new(None);
 static NAMED: AtomicBool = AtomicBool::new(false);
+static LAST_SWITCH: Mutex<String> = Mutex::new(String::new());
 /// By entry: a profile file's streaming index, the stock handle and resource flag it stands in
 /// for, and whether it is in now.
 static SWITCHES: Mutex<Option<HashMap<usize, Switch>>> = Mutex::new(None);
@@ -302,11 +304,16 @@ fn profile_of(path: &Path) -> Option<String> {
     })
 }
 
+/// Whether a `phone-` folder's ids (`a+b+…`) name this phone.
+fn for_phone(profile: &str, id: &str) -> bool {
+    profile.split('+').any(|p| p == id)
+}
+
 /// The phone the player has now (`None`: one with no files of its own). The runner's dock on
 /// the home screen goes with the phones that have files of their own.
 pub fn set_phone_profile(id: Option<&str>) {
     let id = id.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
-    let has_files = id.as_ref().is_some_and(|id| snapshot().iter().any(|e| e.profile.as_ref() == Some(id)));
+    let has_files = id.as_ref().is_some_and(|id| snapshot().iter().any(|e| e.profile.as_deref().is_some_and(|p| for_phone(p, id))));
     let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
     let changed = !NAMED.swap(true, Ordering::AcqRel) || *active != id;
     if changed {
@@ -331,13 +338,13 @@ fn switch_profiles(base: usize) {
     let get = unsafe { std::mem::transmute::<usize, GetHandleFn>(lookup) };
     let mut guard = SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
     let switches = guard.get_or_insert_with(HashMap::new);
-    let (mut switched, mut waiting) = (0, 0);
+    let (mut switched, mut waiting) = (0, Vec::new());
     for (i, e) in snapshot().into_iter().enumerate() {
         let Some(profile) = &e.profile else { continue };
         if e.state != State::Bound || e.raw == NO_RAW {
             continue;
         }
-        let want = active.as_ref() == Some(profile);
+        let want = active.as_deref().is_some_and(|id| for_phone(profile, id));
         let sw = match switches.get(&i) {
             Some(sw) => *sw,
             None => {
@@ -365,7 +372,7 @@ fn switch_profiles(base: usize) {
             continue;
         }
         if at::<IsLoadedFn>(base, IS_LOADED)(sw.str_index) != 0 {
-            waiting += 1;
+            waiting.push(format!("{}.{}", e.stem, e.ext));
             continue;
         }
         let mut copy = sw.str_index;
@@ -382,9 +389,13 @@ fn switch_profiles(base: usize) {
         switches.insert(i, Switch { ours: want, ..sw });
         switched += 1;
     }
-    if switched > 0 || waiting > 0 {
-        tracing::info!(phone = active.as_deref().unwrap_or("none"), switched, waiting_loaded = waiting, "mod stream: phone files switched");
+    // Once per change: the same files waiting every second said nothing new.
+    let said = format!("{active:?} {switched} {waiting:?}");
+    let mut last = LAST_SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+    if (switched > 0 || !waiting.is_empty()) && *last != said {
+        tracing::info!(phone = active.as_deref().unwrap_or("none"), switched, waiting_loaded = ?waiting, "mod stream: phone files switched (the waiting ones are held loaded by the title)");
     }
+    *last = said;
 }
 
 fn read<T: Copy>(at: usize) -> T {
@@ -998,6 +1009,8 @@ mod tests {
         assert_eq!(profile_of(Path::new(r"C:\m\stream\phone-iPhone_18_Pro\ui\a.zmt")).as_deref(), Some("iphone_18_pro"));
         assert_eq!(profile_of(Path::new(r"C:\m\stream\real-iphone\a.zmt")), None);
         assert_eq!(profile_of(Path::new(r"C:\m\stream\phone-\a.zmt")), None);
+        assert!(for_phone("s23_ultra+pixel_8_pro", "pixel_8_pro"));
+        assert!(!for_phone("s23_ultra+pixel_8_pro", "pixel_8"));
     }
 
     #[test]
