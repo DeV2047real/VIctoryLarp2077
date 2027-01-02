@@ -26,7 +26,10 @@
 //!   says the player has ([`set_phone_profile`], the Vice
 //!   Mobile store's equipped phone); otherwise the stock asset is there. It is switched on the
 //!   script tick with the same object-handle swap, once the title holds the asset unloaded (the
-//!   phone put away): one loaded then waits. Until a script names a phone, the stock assets stay.
+//!   phone put away): one loaded then waits. The title keeps some loaded for good (the held
+//!   phone's model), so the phone named last is saved (`cache\phone-profile.txt`) and its files
+//!   go in at the next start as any replacement does, textures ([`boot_wants`]) and the runner's
+//!   dock included; from there they are switched out (and in) the same way.
 //!
 //! VISE guards these calls against faults; Rust has none here, so each object is checked first
 //! (singleton and vtable, the hooked function's bytes, the map-types store and its vtable).
@@ -151,6 +154,39 @@ static SYNC: Mutex<f64> = Mutex::new(0.0);
 static ACTIVE: Mutex<Option<String>> = Mutex::new(None);
 static NAMED: AtomicBool = AtomicBool::new(false);
 static LAST_SWITCH: Mutex<String> = Mutex::new(String::new());
+/// By entry: a profile file put in at start, its streaming index and the stock handle.
+static BOOT_IN: Mutex<Option<HashMap<usize, (u32, u32)>>> = Mutex::new(None);
+
+fn note_boot_in(i: usize, str_index: u32, stock: u32) {
+    let has_profile = INDEX.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|x| x.entries.get(i)).is_some_and(|e| e.profile.is_some());
+    if has_profile {
+        BOOT_IN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(i, (str_index, stock));
+    }
+}
+
+fn saved_profile_path() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|d| PathBuf::from(d).join("larp"))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("cache")
+        .join("phone-profile.txt")
+}
+
+/// The phone named last in the session before (none: the stock files).
+pub fn boot_profile() -> Option<&'static str> {
+    static BOOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    BOOT.get_or_init(|| {
+        let text = std::fs::read_to_string(saved_profile_path()).ok()?;
+        let id = text.trim().to_ascii_lowercase();
+        (!id.is_empty()).then_some(id)
+    })
+    .as_deref()
+}
+
+/// Whether a `phone-` folder's files go in at start (the saved phone is one it names).
+pub fn boot_wants(profile: &str) -> bool {
+    boot_profile().is_some_and(|id| for_phone(profile, id))
+}
 /// By entry: a profile file's streaming index, the stock handle and resource flag it stands in
 /// for, and whether it is in now.
 static SWITCHES: Mutex<Option<HashMap<usize, Switch>>> = Mutex::new(None);
@@ -297,7 +333,7 @@ fn scan(dirs: &[PathBuf]) -> (Vec<Entry>, Vec<String>) {
 }
 
 /// The phone a file belongs to: the id of the nearest folder named `phone-<id>` above it.
-fn profile_of(path: &Path) -> Option<String> {
+pub fn profile_of(path: &Path) -> Option<String> {
     path.parent()?.ancestors().find_map(|dir| {
         let name = dir.file_name()?.to_str()?.to_ascii_lowercase();
         name.strip_prefix("phone-").filter(|id| !id.is_empty()).map(str::to_owned)
@@ -305,7 +341,7 @@ fn profile_of(path: &Path) -> Option<String> {
 }
 
 /// Whether a `phone-` folder's ids (`a+b+…`) name this phone.
-fn for_phone(profile: &str, id: &str) -> bool {
+pub fn for_phone(profile: &str, id: &str) -> bool {
     profile.split('+').any(|p| p == id)
 }
 
@@ -320,6 +356,11 @@ pub fn set_phone_profile(id: Option<&str>) {
         tracing::info!(phone = id.as_deref().unwrap_or("none"), own_files = has_files, "mod stream: phone profile");
         larp_hle::phonelayout::set_dock(has_files);
         *SYNC.lock().unwrap_or_else(|e| e.into_inner()) = 0.0;
+        let path = saved_profile_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&path, id.as_deref().unwrap_or(""));
     }
     *active = id;
 }
@@ -341,12 +382,23 @@ fn switch_profiles(base: usize) {
     let (mut switched, mut waiting) = (0, Vec::new());
     for (i, e) in snapshot().into_iter().enumerate() {
         let Some(profile) = &e.profile else { continue };
-        if e.state != State::Bound || e.raw == NO_RAW {
+        if e.raw == NO_RAW {
             continue;
         }
         let want = active.as_deref().is_some_and(|id| for_phone(profile, id));
+        let booted = matches!(e.state, State::Intercepted | State::ReplacedLate);
+        if !booted && e.state != State::Bound {
+            continue;
+        }
         let sw = match switches.get(&i) {
             Some(sw) => *sw,
+            None if booted => {
+                let Some(&(str_index, stock)) = BOOT_IN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&i)) else { continue };
+                let stock_resource = collection_meta(base, stock, false).is_some_and(|(m, _)| m.resource);
+                let sw = Switch { str_index, stock, stock_resource, ours: true };
+                switches.insert(i, sw);
+                sw
+            }
             None => {
                 if !want {
                     continue; // never put in: the stock asset is there
@@ -662,7 +714,7 @@ struct Summary {
 fn reconcile(base: usize, original: RegisterFn, early: bool) -> Summary {
     let mut s = Summary::default();
     for (i, e) in snapshot().into_iter().enumerate() {
-        if e.state != State::Bound || e.raw == NO_RAW || (early && !e.early) || e.profile.is_some() {
+        if e.state != State::Bound || e.raw == NO_RAW || (early && !e.early) || e.profile.as_deref().is_some_and(|p| !boot_wants(p)) {
             continue;
         }
         let Some((local, str_index)) = find_slot(base, e.kind, e.hash32, e.hash64) else {
@@ -700,6 +752,7 @@ fn reconcile(base: usize, original: RegisterFn, early: bool) -> Summary {
                 get(&mut stock, str_index);
                 if stock >> 16 != 0 && stock != u32::MAX {
                     STOCK[usize::from(e.raw)].store((u64::from(str_index) << 32) | u64::from(stock), Ordering::Release);
+                    note_boot_in(i, str_index, stock);
                 }
             }
             let mut copy = str_index;
@@ -801,7 +854,7 @@ extern "C" fn register(out: *mut u32, handle: u32) -> *mut u32 {
                 // A file named after an asset's number is not mounted in its place: the mount
                 // registers the file under its own name, so the stock asset would go missing
                 // (Real Brands' shoes left peds without feet). `reconcile` swaps it in later.
-                (e.raw != NO_RAW && e.state != State::Failed && number(&e.stem).is_none() && e.profile.is_none()).then(|| (*i, e.raw, e.resource, e.path.clone()))
+                (e.raw != NO_RAW && e.state != State::Failed && number(&e.stem).is_none() && e.profile.as_deref().is_none_or(boot_wants)).then(|| (*i, e.raw, e.resource, e.path.clone()))
             })
         };
         if let Some((i, raw, resource, path)) = found {
@@ -845,6 +898,7 @@ extern "C" fn register(out: *mut u32, handle: u32) -> *mut u32 {
             at::<RegisterDependenciesFn>(base, REGISTER_DEPENDENCIES)(assigned, handle, stock_col);
         }
         set_state(i, State::Intercepted, assigned);
+        note_boot_in(i, assigned, handle);
         tracing::debug!(path, handle = format_args!("{handle:#x}"), raw, assigned, "mod stream: replaced at mount");
     }
     result
@@ -979,6 +1033,11 @@ pub fn start(base: usize) {
         ORIGINAL_HANDLE.store((call + 5).wrapping_add_signed(rel as isize), Ordering::Release);
     }
     let files = entries.len();
+    let boot_has = entries.iter().any(|e| e.profile.as_deref().is_some_and(boot_wants));
+    larp_hle::phonelayout::set_dock(boot_profile().is_none() || boot_has);
+    if let Some(id) = boot_profile() {
+        tracing::info!(phone = id, own_files = boot_has, "mod stream: starting with the phone named last");
+    }
     *INDEX.write().unwrap_or_else(|e| e.into_inner()) = Some(Index { entries, ..Index::default() });
     BASE.store(base, Ordering::Release);
     // SAFETY: the function's entry, its bytes checked above; three whole push instructions.
