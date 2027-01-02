@@ -583,6 +583,9 @@ pub fn start(game_dir: Option<&Path>, image_base: usize) {
     for dir in texture_dirs() {
         dgtex_files(&dir, &mut files);
     }
+    // A phone's own textures (a `phone-<id>` folder) only when the game starts with that phone
+    // (`stream::boot_profile`): the title reads a pool's layout once.
+    files.retain(|f| super::stream::profile_of(f).is_none_or(|p| super::stream::boot_wants(&p)));
     if files.is_empty() {
         return;
     }
