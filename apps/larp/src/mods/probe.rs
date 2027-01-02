@@ -10,7 +10,14 @@
 //!   definition the title's scripts register, with its arguments. To find a definition whose
 //!   button is square, for Refuel's pump.
 //!
-//! Bounded: four phone openings and 400 interaction lines, then the hooks only pass calls on.
+//! * The clothes shops (`SHOP_NATIVES`): the title's item, outfit and shop natives, each call
+//!   with its arguments, result and the memory its pointer arguments name after it. To find the
+//!   items the Earbuds and Headphones menus show and put on (their hashes, category and slot).
+//!   While a shop menu is open (`MISC::_ON_SHOP_MENU_TOGGLED`) each native logs up to 120 calls
+//!   of their own arguments, before that 20.
+//!
+//! Bounded: four phone openings, 400 interaction lines and 1500 shop lines, then the hooks only
+//! pass calls on.
 //! `LARP_PROBE=0` leaves the natives alone.
 
 use std::collections::{HashMap, VecDeque};
@@ -74,6 +81,35 @@ const SITES: [Site; 10] = [
 ];
 
 static ORIGINALS: [AtomicUsize; 10] = [const { AtomicUsize::new(0) }; 10];
+
+/// The shop natives logged, hooked where their handlers' first instructions allow it.
+const SHOP_NATIVES: [&str; 20] = [
+    "MISC::_ON_SHOP_MENU_TOGGLED",
+    "ITEMDATABASE::_ITEMDATABASE_FILLOUT_UI_DATA",
+    "ITEMDATABASE::_ITEMDATABASE_GET_COMPONENT_ITEM",
+    "ITEMDATABASE::_ITEMDATABASE_GET_ITEM_PATHSET",
+    "ITEMDATABASE::_ITEMDATABASE_GET_ITEM_SHOP_COST",
+    "ITEMDATABASE::_ITEMDATABASE_GET_ITEM_TINT_INDEX",
+    "MISC::_INSERT_OUTFIT_COLLECTION_ITEM",
+    "MISC::_UPDATE_OUTFIT_COLLECTION_ITEM",
+    "MISC::_REMOVE_OUTFIT_COLLECTION_ITEM",
+    "MISC::_REMOVE_CONFLICTING_OUTFIT_COLLECTION_ITEMS",
+    "MISC::_FORCE_APPLY_OUTFIT_FROM_COLLECTION_TO_PED",
+    "MISC::_TELEMETRY_SHOP_ITEM_EQUIPPED",
+    "MISC::_TELEMETRY_SHOP_WARDROBE_CHANGE",
+    "PED::REQUEST_META_PED_COMPONENT",
+    "PED::IS_META_PED_USING_COMPONENT",
+    "PED::_IS_PED_WEARING_ITEM_IN_CATEGORY",
+    "PED::_IS_PED_WEARING_ITEM_WITH_TAG",
+    "PED::_REQUEST_PED_ATTACH_SLOT_PROPS_VISIBILITY",
+    "INVENTORY::_APPLY_INVENTORY_ITEM_TO_PED",
+    "INVENTORY::_ADD_INVENTORY_ITEM_TO_PED",
+];
+
+static SHOP_ORIGINALS: [AtomicUsize; 20] = [const { AtomicUsize::new(0) }; 20];
+static SHOP_LINES_LOGGED: AtomicU32 = AtomicU32::new(0);
+static SHOP_OPEN: AtomicBool = AtomicBool::new(false);
+const SHOP_LINES: u32 = 1500;
 
 /// The notification-count texts that end the grid's rebuild (2+, 1, none).
 const GRID_END: [u32; 3] = [0xA785_3678, 0xB779_D600, 0xCC80_8DDD];
@@ -276,11 +312,69 @@ fn interaction(site: usize, ctx: *mut Ctx) {
     }
 }
 
+/// A shop native's call: passed on, then written down once per native and arguments.
+fn shop_hooked(i: usize, ctx: *mut Ctx) {
+    let original = SHOP_ORIGINALS[i].load(Ordering::Acquire);
+    // SAFETY: the function as it was, with its own signature, on the same context.
+    unsafe {
+        let f: extern "C" fn(*mut Ctx) = std::mem::transmute(original);
+        f(ctx);
+    }
+    if SHOP_LINES <= SHOP_LINES_LOGGED.load(Ordering::Relaxed) || larp_hle::script::in_tick() {
+        return;
+    }
+    // SAFETY: the title's context, after the call.
+    let (args, result) = unsafe {
+        let r = (*ctx).result;
+        (args(ctx), if r.is_null() { [0; 2] } else { [*r, *r.add(1)] })
+    };
+    if i == 0 {
+        SHOP_OPEN.store(args.first().is_some_and(|&w| w as u32 != 0), Ordering::Relaxed);
+    }
+    static SEEN: Mutex<Option<HashMap<(usize, Vec<u64>), ()>>> = Mutex::new(None);
+    static PER: [AtomicU32; 20] = [const { AtomicU32::new(0) }; 20];
+    let cap = if SHOP_OPEN.load(Ordering::Relaxed) { 120 } else { 20 };
+    if PER[i].load(Ordering::Relaxed) >= cap {
+        return;
+    }
+    // The same native with the same plain arguments (pointers left out) is written once.
+    let plain: Vec<u64> = args.iter().map(|&w| if plausible(w) { 0 } else { w }).collect();
+    {
+        let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if seen.get_or_insert_with(HashMap::new).insert((i, plain), ()).is_some() {
+            return;
+        }
+    }
+    PER[i].fetch_add(1, Ordering::Relaxed);
+    SHOP_LINES_LOGGED.fetch_add(1, Ordering::Relaxed);
+    let dumps: Vec<String> = args.iter().take(8).filter(|&&w| plausible(w)).filter_map(|&w| read(w, 0x60).map(|b| format!("{w:#x}: {}", hex(&b)))).collect();
+    tracing::info!(
+        "probe: shop {}{} args [{}] -> [{}]{}{}",
+        SHOP_NATIVES[i],
+        if SHOP_OPEN.load(Ordering::Relaxed) { " (menu open)" } else { "" },
+        words(&args),
+        words(&result),
+        if dumps.is_empty() { "" } else { " memory " },
+        dumps.join(" ; ")
+    );
+}
+
 macro_rules! hooks {
     ($($i:literal),*) => {
         [$({
             extern "C" fn h(ctx: *mut Ctx) {
                 hooked($i, ctx)
+            }
+            h as *const () as usize
+        }),*]
+    };
+}
+
+macro_rules! shop_hooks {
+    ($($i:literal),*) => {
+        [$({
+            extern "C" fn h(ctx: *mut Ctx) {
+                shop_hooked($i, ctx)
             }
             h as *const () as usize
         }),*]
@@ -303,6 +397,22 @@ pub fn install(base: usize) {
         }
     }
     tracing::info!("probe: {placed} of {} natives logged (phone grid, interactions); LARP_PROBE=0 turns it off", SITES.len());
+    let shop: [usize; 20] = shop_hooks!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19);
+    let mut placed = 0;
+    for (i, name) in SHOP_NATIVES.iter().enumerate() {
+        let Some(&(_, _, rva)) = larp_hle::script::natives::NATIVES.iter().find(|n| n.0 == *name) else {
+            tracing::warn!("probe: shop native {name} not in the table");
+            continue;
+        };
+        // SAFETY: a native handler of the mapped 1.0.2.1 image; `detour_found` decodes its first
+        // instructions and refuses a branch among them. No title code runs yet; the hook passes
+        // every call on.
+        match unsafe { larp_loader::detour_found(base + rva, base + rva + 0x80, shop[i], &SHOP_ORIGINALS[i]) } {
+            Ok(()) => placed += 1,
+            Err(e) => tracing::warn!("probe: shop native {name} at title+{rva:#x} not hooked: {e}"),
+        }
+    }
+    tracing::info!("probe: {placed} of {} shop natives logged", SHOP_NATIVES.len());
 }
 
 #[cfg(test)]
@@ -315,6 +425,13 @@ mod tests {
         assert!(read(0x10, 8).is_none());
         let v = [1u8, 2, 3, 4, 5, 6, 7, 8];
         assert_eq!(read(v.as_ptr() as u64, 8).as_deref(), Some(&v[..]));
+    }
+
+    #[test]
+    fn the_shop_natives_are_in_the_table() {
+        for name in SHOP_NATIVES {
+            assert!(larp_hle::script::natives::NATIVES.iter().any(|n| n.0 == name), "{name}");
+        }
     }
 
     #[test]
