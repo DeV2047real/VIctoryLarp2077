@@ -66,6 +66,9 @@ const M_BASE_INDEX: usize = 0x08;
 const M_POOL_ID: usize = 0x0C;
 const MV_FIND_SLOT: usize = 0x10;
 const MV_USES_HASH64: usize = 0xC8;
+/// A streaming module's "the object in this slot" (the title's `+0x68`, beside its is-in-memory
+/// check `0x4DA2360`).
+const MV_OBJECT: usize = 0x68;
 
 const REGISTER_ENTRY: [u8; 16] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x48];
 /// `call` the stock handle lookup, at title+0x528F310.
@@ -298,6 +301,7 @@ type UsesHash64Fn = extern "C" fn(usize) -> u8;
 type FindSlotFn = extern "C" fn(usize, *mut u32, *const LookupKey);
 type MakeStrIndexFn = extern "C" fn(u32, *mut u32, u32) -> *mut u32;
 type IsLoadedFn = extern "C" fn(u32) -> u8;
+type ObjectFn = extern "C" fn(usize, u32) -> usize;
 type SetObjectHandleFn = extern "C" fn(*mut u32, u32);
 type SetResourceFlagFn = extern "C" fn(u32, u8);
 type GetModuleSlotFn = extern "C" fn(usize, u32) -> *mut u8;
@@ -503,6 +507,21 @@ fn find_slot(base: usize, kind: u32, hash32: u32, hash64: u64) -> Option<(u32, u
         at::<MakeStrIndexFn>(base, MAKE_STR_INDEX)(base_index, &mut str_index, local);
     }
     Some((local, str_index))
+}
+
+/// The title's drawable named by these hashes, while it is in memory (`super::phones`).
+pub(super) fn loaded_drawable(base: usize, hash32: u32, hash64: u64) -> Option<usize> {
+    if base == 0 {
+        return None;
+    }
+    let (local, str_index) = find_slot(base, DRAWABLE, hash32, hash64)?;
+    if local == NO_SLOT || str_index >= GAME_NO_STR || at::<IsLoadedFn>(base, IS_LOADED)(str_index) == 0 {
+        return None;
+    }
+    let module = at::<GetModuleFn>(base, GET_MODULE)(DRAWABLE);
+    let vt: usize = read(module);
+    let object = slot::<ObjectFn>(vt, MV_OBJECT)(module, local);
+    (object != 0).then_some(object)
 }
 
 fn set_state(i: usize, state: State, str_index: u32) {
