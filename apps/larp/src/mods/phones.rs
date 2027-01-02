@@ -111,6 +111,9 @@ pub fn set_profile(id: Option<&str>) {
     }
     tracing::info!(phone = id.as_deref().unwrap_or("none"), "phones: the player's phone");
     larp_hle::alternates::select(id.as_deref());
+    if id.is_some() {
+        super::textures::say_phone_mips();
+    }
     *now = id;
 }
 

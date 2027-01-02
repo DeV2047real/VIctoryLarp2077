@@ -361,7 +361,12 @@ pub mod base_mips {
         keys: Vec<u64>,
         handle: u32,
         resident: bool,
+        /// Seconds spent waiting for the title to find every key.
+        waited: f64,
     }
+
+    /// Seconds a set waits for keys the title does not find before it is requested without them.
+    const FIND_WAIT: f64 = 30.0;
 
     struct State {
         base: usize,
@@ -434,7 +439,7 @@ pub mod base_mips {
         let sets: Vec<Set> = keys
             .into_iter()
             .flat_map(|(pool, keys)| {
-                keys.chunks(MAX_KEYS).map(|c| Set { pool: pool.clone(), keys: c.to_vec(), handle: INVALID, resident: false }).collect::<Vec<_>>()
+                keys.chunks(MAX_KEYS).map(|c| Set { pool: pool.clone(), keys: c.to_vec(), handle: INVALID, resident: false, waited: 0.0 }).collect::<Vec<_>>()
             })
             .collect();
         if sets.is_empty() || base == 0 {
@@ -481,14 +486,46 @@ pub mod base_mips {
                 }
                 continue;
             }
-            // The keys go in the index before it is published: wait until the title finds them all.
-            if s.keys.iter().any(|&k| (api.find)(k).is_null()) || !can_request(base, s.keys.len()) {
+            // The keys go in the index before it is published: wait until the title finds them all,
+            // or for a while, then request the ones it finds.
+            let missing = s.keys.iter().filter(|&&k| (api.find)(k).is_null()).count();
+            if missing > 0 {
+                s.waited += 0.25;
+                if missing == s.keys.len() || s.waited < FIND_WAIT {
+                    continue;
+                }
+                let lost: Vec<String> = s.keys.iter().filter(|&&k| (api.find)(k).is_null()).map(|k| format!("{k:016X}")).collect();
+                tracing::warn!(pool = s.pool, keys = lost.join(" "), "mod textures: added keys the title does not find; the set requested without them");
+                s.keys.retain(|&k| !(api.find)(k).is_null());
+            }
+            if !can_request(base, s.keys.len()) {
                 continue;
             }
             st.owner = owner;
             let keys = Keys { data: s.keys.as_ptr(), count: s.keys.len() as u32 };
             (api.request)(&mut s.handle, &keys, 0, 0, 0);
             tracing::info!(pool = s.pool, textures = s.keys.len(), "mod textures: added textures' base mips requested");
+        }
+    }
+
+    /// Says where each set of added keys that holds one of `keys` is (the log's start is gone by
+    /// the time a player looks at a phone).
+    pub fn say(keys: &[u64]) {
+        let guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(st) = guard.as_ref() else {
+            tracing::info!("mod textures: no added textures' base mips to request");
+            return;
+        };
+        for s in st.sets.iter().filter(|s| s.keys.iter().any(|k| keys.contains(k))) {
+            tracing::info!(
+                pool = s.pool,
+                textures = s.keys.len(),
+                requested = s.handle & 0x1FFF_FFFF != 0,
+                resident = s.resident,
+                waited = s.waited,
+                failed = st.failed,
+                "mod textures: added textures' base mips"
+            );
         }
     }
 
@@ -598,9 +635,21 @@ fn phone_pictures(items: Vec<Item>) -> Vec<Item> {
     items
 }
 
-/// The key a phone's picture for the title's texture `key` goes in under.
+/// The keys the phones' pictures went in under.
+static PHONE_KEYS: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+
+/// Says whether the phones' pictures' base mips are in (`base_mips::say`).
+pub fn say_phone_mips() {
+    if let Some(keys) = PHONE_KEYS.get().filter(|k| !k.is_empty()) {
+        base_mips::say(keys);
+    }
+}
+
+/// The key a phone's picture for the title's texture `key` goes in under: in the top 2^40 of
+/// the key range, above a pool's own keys (a large pool's last key is near 0xFFF8…, and keys
+/// below it are not added: `plan`).
 fn phone_key(phone: &str, key: u64) -> u64 {
-    0xFFF0_0000_0000_0000 | larp_hle::pictures::key(&format!("larp_phone_{phone}_{key:016x}")) >> 12
+    0xFFFF_FF00_0000_0000 | larp_hle::pictures::key(&format!("larp_phone_{phone}_{key:016x}")) >> 24
 }
 
 /// Plans and serves every mod's texture changes. Call before the title runs (1.0.2.1).
@@ -621,7 +670,13 @@ pub fn start(game_dir: Option<&Path>, image_base: usize) {
         return;
     };
     let started = std::time::Instant::now();
-    let pools = by_pool(phone_pictures(read_items(&files)));
+    let items = phone_pictures(read_items(&files));
+    // The phones' pictures are requested in sets of their own, so another mod's key the title
+    // does not find cannot hold them back (`base_mips`).
+    let phone_keys: std::collections::HashSet<u64> =
+        items.iter().filter(|i| i.add && super::phones::profile_of(&i.path).is_some()).map(|i| i.key).collect();
+    let _ = PHONE_KEYS.set(phone_keys.iter().copied().collect());
+    let pools = by_pool(items);
     let heads = head_dir();
     let _ = std::fs::create_dir_all(&heads);
     let (mut served, mut textures) = (0, 0);
@@ -670,8 +725,11 @@ pub fn start(game_dir: Option<&Path>, image_base: usize) {
         }
         overlay.set_head(head_path, planned.head_len);
         tracing::info!(pool = rel, replaced = planned.replaced, added = planned.added.len(), len = overlay.len(), "mod textures: pool changed");
-        if !planned.added.is_empty() {
-            added.push((rel.clone(), planned.added.clone()));
+        let (phones, others): (Vec<u64>, Vec<u64>) = planned.added.iter().partition(|k| phone_keys.contains(k));
+        for keys in [phones, others] {
+            if !keys.is_empty() {
+                added.push((rel.clone(), keys));
+            }
         }
         larp_hle::overlay::add(&path, overlay);
         served += 1;
@@ -689,7 +747,7 @@ mod tests {
     fn a_phone_s_pictures_go_in_beside_the_title_s() {
         let item = |path: &str| Item { path: path.into(), add: false, align: 4096, key: 0x1234, record: [0; 16], size: 4096, pieces: vec![4096], pool: "p".into() };
         let out = phone_pictures(vec![item(r"C:\m\textures\phone-iphone_18_pro\a.dgtex"), item(r"C:\m\textures\b.dgtex")]);
-        assert!(out[0].add && out[0].key >= 0xFFF0_0000_0000_0000 && out[0].key != phone_key("s23_ultra", 0x1234));
+        assert!(out[0].add && out[0].key >= 0xFFFF_FF00_0000_0000 && out[0].key != phone_key("s23_ultra", 0x1234));
         assert!(!out[1].add && out[1].key == 0x1234);
     }
 
