@@ -12,14 +12,13 @@
 //!   textures of their own (`super::textures`), and while a phone is named ([`set_profile`], Luau
 //!   `vise.larp_phone_profile`) the title's texture each stands for shows it instead
 //!   (`larp_gpu::alternates`). Naming another phone, or none, gives the title's pictures back.
-//! - **The screen.** Every phone of the game shows its screen on one drawable the title shares
-//!   (`le_screen_b_smartphone_01a`), so a phone whose glass is larger than the game's cannot be
-//!   given a larger one in the stream folder without every phone's screen growing. A drawable in
-//!   a `phones\phone-<id>` folder of the mods ([`Screen`]) is that phone's own shape of the
-//!   title's drawable of the same name: while the phone is named, the runner writes its vertices
-//!   over the title's in memory, and puts the title's back when another phone, or none, is named
-//!   ([`tick`]). Only a drawable of the very layout of the title's (one geometry, the same vertex
-//!   count and format) is taken, and only its vertices change.
+//! - **The colours.** A model file in a `phones\phone-<id>` folder of the mods ([`Bytes`]) is
+//!   that phone's own bytes of the title's model of the same name, where it differs from the copy
+//!   in the stream folders (the same layout, other vertex colours, say): while the phone is named,
+//!   the runner writes those bytes over the title's in memory, and puts the title's back when
+//!   another phone, or none, is named ([`tick`]). So one model is every colour of a phone, and
+//!   the colour changes at once. A phone `<id>@<colour>` is phone `<id>` too ([`for_phone`]): its
+//!   pictures are the phone's and its bytes the colour's.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -43,57 +42,44 @@ static MODEL: AtomicU64 = AtomicU64::new(0);
 static PED: Mutex<[u64; 2]> = Mutex::new([0; 2]);
 static PROFILE: Mutex<Option<String>> = Mutex::new(None);
 static BASE: AtomicUsize = AtomicUsize::new(0);
-/// The phones' own screens, read at the start.
-static SCREENS: Mutex<Vec<Screen>> = Mutex::new(Vec::new());
-/// By drawable name: where its vertices are in memory now, and the title's own.
+/// The phones' own bytes of models, read at the start.
+static MODELS: Mutex<Vec<Bytes>> = Mutex::new(Vec::new());
+/// By model: where it is in memory now and the title's bytes there.
 static LIVE: Mutex<Option<HashMap<String, Live>>> = Mutex::new(None);
 static WAIT: Mutex<f64> = Mutex::new(0.0);
 
-/// A drawable's place: `sys` pointers are `0x5000_0000` + offset, `gfx` ones `0x6000_0000` +.
-const SYS: u64 = 0x5000_0000;
+/// A resource's pointers into its graphics part: `0x6000_0000` + the offset there.
 const GFX: u64 = 0x6000_0000;
-/// The drawable's fields: its name block, its detail levels.
-const D_NAME: usize = 0x08;
-const D_LODS: usize = 0x50;
-/// The name's text in its block.
-const N_TEXT: usize = 0x20;
-/// A model's geometries and their count; a geometry's vertex buffer; the buffer's shape word,
-/// its data and its format record.
-const M_GEOMETRIES: usize = 0x08;
-const M_COUNT: usize = 0x10;
-const G_VERTICES: usize = 0x08;
-const V_WORD: usize = 0x08;
-const V_DATA: usize = 0x18;
-const V_FORMAT: usize = 0x40;
-const FORMAT_LEN: usize = 0x140;
-/// The vertex data's streams' table (at most 32 offsets) in the format record.
-const FORMAT_OFFSETS: usize = 32;
-/// Where the vertex data's bounds begin (its first bytes, before, say where its streams are).
-const DATA_BOUNDS: usize = 0x60;
+/// Differences closer than this are one run.
+const JOIN: usize = 64;
 
-/// One phone's own shape of a title drawable, read from its `.zdr`.
+/// One run of a phone's own bytes: in the graphics data a pointer of the system part, at
+/// `field`, points to (its place in the file `start`), `at` bytes on from there.
+#[derive(Debug, Clone, PartialEq)]
+struct Run {
+    field: usize,
+    at: usize,
+    bytes: Vec<u8>,
+}
+
+/// One phone's own bytes of a title model, read from its file.
 #[derive(Debug)]
-struct Screen {
-    /// The phones it is for (`id+id+…`).
+struct Bytes {
+    /// The phones they are for (`id+id+…`).
     phones: String,
-    /// The title's drawable's name, lower case, and its hashes.
-    name: String,
-    hash32: u32,
-    hash64: u64,
-    /// The vertex buffer's shape word and format record, which the title's must match.
-    word: u64,
-    format: Vec<u8>,
-    /// The vertex data from its bounds to the end of its last stream, and that end.
-    vertices: Vec<u8>,
-    end: usize,
+    /// The model's file name (stem, lower case) and extension, as in the stream folders.
+    stem: String,
+    runs: Vec<Run>,
+    /// Bytes of the system part the title's must have too: (offset, bytes).
+    checks: Vec<(usize, Vec<u8>)>,
     path: PathBuf,
 }
 
-/// A title drawable's vertices in memory.
+/// A title model's bytes in memory.
 struct Live {
-    at: usize,
-    title: Vec<u8>,
-    /// The phone whose vertices are in now (None: the title's).
+    root: usize,
+    /// For each run of the phones' bytes, by `(field, at, len)`: the title's bytes there.
+    title: HashMap<(usize, usize, usize), Vec<u8>>,
     shown: Option<String>,
 }
 
@@ -109,9 +95,11 @@ pub fn profile_of(path: &Path) -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
-/// Whether the phones of a folder (`id+id+…`) include `id`.
+/// Whether the phones of a folder (`id+id+…`) include `id`: a phone `<id>@<colour>` is also
+/// phone `<id>`.
 pub fn for_phone(profile: &str, id: &str) -> bool {
-    profile.split('+').any(|p| p == id)
+    let phone = id.split('@').next().unwrap_or(id);
+    profile.split('+').any(|p| p == id || p == phone)
 }
 
 /// The phone the player has now (None: the game's own), for its pictures.
@@ -126,54 +114,101 @@ pub fn set_profile(id: Option<&str>) {
     *now = id;
 }
 
-/// Reads a `.zdr` as a phone's own shape of the title drawable of its name (see [`Screen`]).
-fn read_screen(bytes: &[u8]) -> Result<(String, u64, Vec<u8>, Vec<u8>, usize), &'static str> {
-    let u32_at = |b: &[u8], o: usize| b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap_or_default()));
-    let u64_at = |b: &[u8], o: usize| b.get(o..o + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap_or_default()));
+/// A resource file's two parts, where it is plain (RSC8, not compressed).
+fn parts(bytes: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
+    let word = |o: usize| bytes.get(o..o + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).ok_or("short");
     if bytes.get(..4) != Some(b"RSC8".as_slice()) {
         return Err("not a resource (RSC8)");
     }
-    let sys_len = (u32_at(bytes, 8).ok_or("short")? & 0x7FFF_FFF0) as usize;
-    let gfx_len = (u32_at(bytes, 12).ok_or("short")? & 0xFFFF_FFF0) as usize;
+    let sys_len = (word(8)? & 0x7FFF_FFF0) as usize;
+    let gfx_len = (word(12)? & 0xFFFF_FFF0) as usize;
     if bytes.len() != 16 + sys_len + gfx_len {
         return Err("a compressed or unknown resource layout");
     }
-    let sys = &bytes[16..16 + sys_len];
-    let gfx = &bytes[16 + sys_len..];
-    let sp = |o: usize| -> Result<usize, &'static str> {
-        let p = u64_at(sys, o).ok_or("a pointer outside the file")?;
-        p.checked_sub(SYS).filter(|&r| (r as usize) < sys_len).map(|r| r as usize).ok_or("a pointer outside the file")
-    };
-    let name_at = sp(D_NAME)? + N_TEXT;
-    let text = sys.get(name_at..).ok_or("no name")?;
-    let text = &text[..text.iter().position(|&c| c == 0).ok_or("no name")?];
-    let name = std::str::from_utf8(text).map_err(|_| "no name")?.to_ascii_lowercase();
-    let name = name.strip_suffix(".#dr").unwrap_or(&name).to_string();
-    let model = sp(sp(sp(D_LODS)?)?)?;
-    if sys.get(model + M_COUNT..model + M_COUNT + 2) != Some([1u8, 0].as_slice()) {
-        return Err("not one geometry");
-    }
-    let geometry = sp(sp(model + M_GEOMETRIES)?)?;
-    let vb = sp(geometry + G_VERTICES)?;
-    let word = u64_at(sys, vb + V_WORD).ok_or("short")?;
-    let format_at = sp(vb + V_FORMAT)?;
-    let format = sys.get(format_at..format_at + FORMAT_LEN).ok_or("short format")?.to_vec();
-    let data = u64_at(sys, vb + V_DATA).and_then(|p| p.checked_sub(GFX)).map(|p| p as usize).filter(|&p| p < gfx_len).ok_or("no vertex data")?;
-    let mut offsets: Vec<usize> = (0..FORMAT_OFFSETS).filter_map(|i| u32_at(&format, i * 4)).map(|o| o as usize).collect();
-    offsets.sort_unstable();
-    offsets.dedup();
-    let [.., before, last] = offsets[..] else { return Err("fewer than two vertex streams") };
-    let end = last + (last - before);
-    let data = gfx.get(data..).ok_or("no vertex data")?;
-    if end <= DATA_BOUNDS || data.len() < end || data[end..data.len().min(end + 0x20)].iter().any(|&b| b != 0) {
-        return Err("vertex streams not where the format says");
-    }
-    Ok((name, word, format, data[DATA_BOUNDS..end].to_vec(), end))
+    Ok((&bytes[16..16 + sys_len], &bytes[16 + sys_len..]))
 }
 
-/// The phones' own screens: `.zdr` files in `phones\phone-<id>` folders of the mods folders
-/// (`<mods>\phones` and `<mods>\<pack>\mods\phones`).
-fn read_screens() -> Vec<Screen> {
+/// A phone's own bytes of a model (`ours`) where they differ from the stream folders' copy
+/// (`theirs`): runs in the graphics part, each placed from the nearest pointer of the system part
+/// at or before it, and the system part's words the title's copy must have too.
+fn differences(theirs: &[u8], ours: &[u8]) -> Result<(Vec<Run>, Vec<(usize, Vec<u8>)>), &'static str> {
+    let (sys, gfx) = parts(theirs)?;
+    let (our_sys, our_gfx) = parts(ours)?;
+    if sys != our_sys {
+        return Err("another layout (the system parts differ)");
+    }
+    if gfx.len() != our_gfx.len() {
+        return Err("another layout (the graphics parts differ in size)");
+    }
+    // The system part's pointers into the graphics part: (field, offset there).
+    let mut pointers: Vec<(usize, usize)> = (0..sys.len().saturating_sub(7))
+        .step_by(8)
+        .filter_map(|o| {
+            let v = u64::from_le_bytes(sys[o..o + 8].try_into().ok()?);
+            let off = v.checked_sub(GFX)? as usize;
+            (v >= GFX && off < gfx.len()).then_some((o, off))
+        })
+        .collect();
+    pointers.sort_by_key(|&(o, off)| (off, o));
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < gfx.len() {
+        if gfx[i] == our_gfx[i] {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut end = i + 1;
+        let mut same = 0;
+        let mut j = end;
+        while j < gfx.len() && same < JOIN {
+            if gfx[j] == our_gfx[j] {
+                same += 1;
+            } else {
+                same = 0;
+                end = j + 1;
+            }
+            j += 1;
+        }
+        let Some(&(field, off)) = pointers.iter().rev().find(|&&(_, off)| off <= start) else {
+            return Err("a difference no pointer leads to");
+        };
+        runs.push(Run { field, at: start - off, bytes: our_gfx[start..end].to_vec() });
+        i = end;
+    }
+    if runs.is_empty() {
+        return Err("the same bytes as the stream folders' copy");
+    }
+    // What the title's copy is checked by: each run's pointer's neighbours (the buffer's count
+    // and size words before it), and the first name in the system part.
+    let mut checks = Vec::new();
+    for r in &runs {
+        let from = r.field.saturating_sub(16);
+        checks.push((from, sys[from..r.field].to_vec()));
+    }
+    if let Some(n) = sys.windows(12).position(|w| w.iter().all(|c| c.is_ascii_lowercase() || *c == b'_' || c.is_ascii_digit())) {
+        checks.push((n, sys[n..n + 12].to_vec()));
+    }
+    checks.sort();
+    checks.dedup();
+    Ok((runs, checks))
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            walk(&p, out);
+        } else {
+            out.push(p);
+        }
+    }
+}
+
+/// The phones' own bytes of models: files in `phones\phone-<id>` folders of the mods folders
+/// (`<mods>\phones` and `<mods>\<pack>\mods\phones`), against the stream folders' file of the
+/// same name.
+fn read_models() -> Vec<Bytes> {
     let mut dirs = Vec::new();
     for root in super::mod_dirs() {
         dirs.push(root.join("phones"));
@@ -182,37 +217,41 @@ fn read_screens() -> Vec<Screen> {
         }
     }
     let mut files = Vec::new();
-    for dir in dirs.into_iter().filter(|d| d.is_dir()) {
-        let mut stack = vec![dir];
-        while let Some(d) = stack.pop() {
-            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("zdr")) {
-                    files.push(p);
-                }
-            }
-        }
+    for dir in dirs.iter().filter(|d| d.is_dir()) {
+        walk(dir, &mut files);
     }
+    files.retain(|p| p.extension().is_some_and(|x| ["zft", "zdr"].iter().any(|e| x.eq_ignore_ascii_case(e))));
     files.sort();
-    let mut screens = Vec::new();
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let mut stream = Vec::new();
+    for dir in super::stream::stream_dirs() {
+        walk(&dir, &mut stream);
+    }
+    let mut models = Vec::new();
     for path in files {
         let Some(phones) = profile_of(&path) else {
-            tracing::warn!(path = %path.display(), "phones: a screen not in a phone-<id> folder left out");
+            tracing::warn!(path = %path.display(), "phones: a model not in a phone-<id> folder left out");
             continue;
         };
-        match std::fs::read(&path).map_err(|_| "unreadable").and_then(|b| read_screen(&b)) {
-            Ok((name, word, format, vertices, end)) => {
-                tracing::info!(path = %path.display(), phones, name, bytes = vertices.len(), "phones: a phone's own screen");
-                let hash32 = super::luau::joaat(name.as_bytes(), true);
-                let hash64 = super::luau::mm3_64(name.as_bytes());
-                screens.push(Screen { phones, name, hash32, hash64, word, format, vertices, end, path });
+        let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let stem = path.file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let Some(theirs) = stream.iter().find(|s| s.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&name))) else {
+            tracing::warn!(path = %path.display(), "phones: a model with no copy of the same name in the stream folders left out");
+            continue;
+        };
+        let read = |p: &Path| std::fs::read(p).map_err(|_| "unreadable");
+        match read(theirs).and_then(|t| read(&path).and_then(|o| differences(&t, &o))) {
+            Ok((runs, checks)) => {
+                let bytes: usize = runs.iter().map(|r| r.bytes.len()).sum();
+                tracing::info!(path = %path.display(), phones, runs = runs.len(), bytes, "phones: a phone's own bytes of a model");
+                models.push(Bytes { phones, stem, runs, checks, path });
             }
-            Err(why) => tracing::warn!(path = %path.display(), why, "phones: a screen left out"),
+            Err(why) => tracing::warn!(path = %path.display(), why, "phones: a model left out"),
         }
     }
-    screens
+    models
 }
 
 /// Whether `[at, at + len)` is committed readable memory.
@@ -222,6 +261,7 @@ fn readable(at: usize, len: usize) -> bool {
     if at < 0x10000 || len == 0 {
         return false;
     }
+    // SAFETY: a plain structure, all zero.
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     let size = size_of::<MEMORY_BASIC_INFORMATION>();
     // SAFETY: VirtualQuery only probes the address.
@@ -232,49 +272,35 @@ fn readable(at: usize, len: usize) -> bool {
     info.State == MEM_COMMIT && info.Protect & (PAGE_GUARD | PAGE_NOACCESS) == 0 && info.Protect != 0 && end <= limit
 }
 
-fn peek<T: Copy + Default>(at: usize) -> Option<T> {
+/// Title memory `[at, at + len)`, where it is readable.
+fn look(at: usize, len: usize) -> Option<Vec<u8>> {
     // SAFETY: checked readable just before; title memory.
-    readable(at, size_of::<T>()).then(|| unsafe { std::ptr::read_unaligned(at as *const T) })
+    readable(at, len).then(|| unsafe { std::slice::from_raw_parts(at as *const u8, len) }.to_vec())
 }
 
-/// Where the title's drawable `screen` is named by has its vertices in memory, if it is loaded
-/// and of the same layout as `screen`'s file.
-fn locate(base: usize, screen: &Screen) -> Result<Option<usize>, &'static str> {
-    let Some(d) = super::stream::loaded_drawable(base, screen.hash32, screen.hash64) else { return Ok(None) };
-    let name_block: usize = peek(d + D_NAME).ok_or("no name block")?;
-    let text = name_block + N_TEXT;
-    if !readable(text, screen.name.len()) {
-        return Err("no name");
+/// Where each run of `model` is in the title's copy in memory, if it is loaded and of the same
+/// layout.
+fn places(base: usize, model: &Bytes) -> Result<Option<(usize, Vec<usize>)>, &'static str> {
+    let Some((_, kind, hash32, hash64)) = super::stream::known(&model.stem) else { return Ok(None) };
+    let Some(root) = super::stream::loaded(base, kind, hash32, hash64) else { return Ok(None) };
+    for (at, bytes) in &model.checks {
+        if look(root + at, bytes.len()).as_deref() != Some(bytes.as_slice()) {
+            return Err("the title's copy is not of the file's layout");
+        }
     }
-    // SAFETY: checked readable.
-    let named = unsafe { std::slice::from_raw_parts(text as *const u8, screen.name.len()) };
-    if !named.eq_ignore_ascii_case(screen.name.as_bytes()) {
-        return Err("another drawable's name");
+    let mut out = Vec::new();
+    for r in &model.runs {
+        let data = look(root + r.field, 8).map(|b| u64::from_le_bytes(b.try_into().unwrap_or_default()) as usize).ok_or("a pointer not readable")?;
+        let at = data.checked_add(r.at).ok_or("a pointer out of range")?;
+        if !readable(at, r.bytes.len()) {
+            return Err("the bytes' place is not readable");
+        }
+        out.push(at);
     }
-    let lods: usize = peek(d + D_LODS).ok_or("no detail levels")?;
-    let models: usize = peek(lods).ok_or("no models")?;
-    let model: usize = peek(models).ok_or("no model")?;
-    if peek::<u16>(model + M_COUNT) != Some(1) {
-        return Err("not one geometry");
-    }
-    let geometries: usize = peek(model + M_GEOMETRIES).ok_or("no geometries")?;
-    let geometry: usize = peek(geometries).ok_or("no geometry")?;
-    let vb: usize = peek(geometry + G_VERTICES).ok_or("no vertex buffer")?;
-    if peek::<u64>(vb + V_WORD) != Some(screen.word) {
-        return Err("another vertex count or size");
-    }
-    let format: usize = peek(vb + V_FORMAT).ok_or("no vertex format")?;
-    if !readable(format, FORMAT_LEN) || unsafe { std::slice::from_raw_parts(format as *const u8, FORMAT_LEN) } != screen.format.as_slice() {
-        return Err("another vertex format");
-    }
-    let data: usize = peek(vb + V_DATA).ok_or("no vertex data")?;
-    if !readable(data, screen.end) {
-        return Err("vertex data not readable");
-    }
-    Ok(Some(data + DATA_BOUNDS))
+    Ok(Some((root, out)))
 }
 
-/// Each half second: the chosen phone's own screens in, the title's back where no phone's is.
+/// Each half second: the chosen phone's own bytes in, the title's back where no phone's are.
 fn tick(dt: f64) {
     {
         let mut wait = lock(&WAIT);
@@ -286,42 +312,72 @@ fn tick(dt: f64) {
     }
     let base = BASE.load(Ordering::Acquire);
     let phone = lock(&PROFILE).clone();
-    let screens = lock(&SCREENS);
-    if screens.is_empty() {
-        return;
-    }
+    let models = lock(&MODELS);
     let mut live = lock(&LIVE);
     let live = live.get_or_insert_with(HashMap::new);
-    let mut names: Vec<&str> = screens.iter().map(|s| s.name.as_str()).collect();
-    names.sort_unstable();
-    names.dedup();
-    for name in names {
-        let want = phone.as_deref().and_then(|p| screens.iter().find(|s| s.name == name && for_phone(&s.phones, p)));
-        let Some(layout) = want.or_else(|| screens.iter().find(|s| s.name == name)) else { continue };
-        let at = match locate(base, layout) {
-            Ok(Some(at)) => at,
-            Ok(None) => {
-                live.remove(name);
-                continue;
+    let mut stems: Vec<&str> = models.iter().map(|m| m.stem.as_str()).collect();
+    stems.sort_unstable();
+    stems.dedup();
+    for stem in stems {
+        let want = phone.as_deref().and_then(|p| models.iter().find(|m| m.stem == stem && m.phones.split('+').any(|x| x == p)));
+        // The places of every phone's runs, so each can be put back.
+        let mut found = Vec::new();
+        let mut root = 0;
+        for m in models.iter().filter(|m| m.stem == stem) {
+            match places(base, m) {
+                Ok(Some((r, at))) => {
+                    root = r;
+                    found.push((m, at));
+                }
+                Ok(None) => {}
+                Err(why) => {
+                    static SAID: std::sync::Once = std::sync::Once::new();
+                    SAID.call_once(|| tracing::warn!(model = stem, why, path = %m.path.display(), "phones: the title's model is not as the file says; it stays the title's"));
+                }
             }
-            Err(why) => {
-                static SAID: std::sync::Once = std::sync::Once::new();
-                SAID.call_once(|| tracing::warn!(name, why, path = %layout.path.display(), "phones: the title's screen is not of this screen's layout; it stays the title's"));
-                continue;
-            }
-        };
-        let len = layout.vertices.len();
-        // SAFETY: `locate` found `[at, at + len)` readable.
-        let now = || unsafe { std::slice::from_raw_parts(at as *const u8, len) }.to_vec();
-        let entry = live.entry(name.to_string()).or_insert_with(|| Live { at: 0, title: Vec::new(), shown: None });
-        if entry.at != at {
-            *entry = Live { at, title: now(), shown: None };
         }
-        let target = want.map_or(entry.title.as_slice(), |s| s.vertices.as_slice());
-        if now() != target {
-            larp_hle::alternates::put(at, target);
-            entry.shown = want.map(|s| s.phones.clone());
-            tracing::info!(name, phone = entry.shown.as_deref().unwrap_or("the game's"), "phones: the screen drawn to the chosen phone's size");
+        if found.is_empty() {
+            if live.remove(stem).is_some() {
+                tracing::info!(model = stem, "phones: the model left memory");
+            }
+            continue;
+        }
+        let entry = live.entry(stem.to_string()).or_insert_with(|| Live { root: 0, title: HashMap::new(), shown: None });
+        if entry.root != root {
+            *entry = Live { root, title: HashMap::new(), shown: None };
+            tracing::info!(model = stem, "phones: the model is in memory");
+        }
+        // The title's bytes, where not yet kept (kept before any of ours went in).
+        for (m, at) in &found {
+            for (r, &a) in m.runs.iter().zip(at) {
+                let key = (r.field, r.at, r.bytes.len());
+                if !entry.title.contains_key(&key) && entry.shown.is_none() {
+                    if let Some(b) = look(a, r.bytes.len()) {
+                        entry.title.insert(key, b);
+                    }
+                }
+            }
+        }
+        let mut wrote = 0;
+        // Back to the title's first, then the chosen phone's.
+        for (m, at) in &found {
+            for (r, &a) in m.runs.iter().zip(at) {
+                let Some(title) = entry.title.get(&(r.field, r.at, r.bytes.len())) else { continue };
+                let wanted = match want {
+                    Some(w) if std::ptr::eq(w, *m) => &r.bytes,
+                    Some(w) if w.runs.iter().any(|x| x.field == r.field && x.at == r.at && x.bytes.len() == r.bytes.len()) => continue,
+                    _ => title,
+                };
+                if look(a, wanted.len()).as_deref() != Some(wanted.as_slice()) {
+                    larp_hle::alternates::put(a, wanted);
+                    wrote += wanted.len();
+                }
+            }
+        }
+        let now = want.map(|w| w.phones.clone());
+        if wrote > 0 || entry.shown != now {
+            tracing::info!(model = stem, phone = now.as_deref().unwrap_or("the game's"), bytes = wrote, "phones: the model's bytes are the chosen phone's");
+            entry.shown = now;
         }
     }
 }
@@ -360,9 +416,9 @@ extern "C" fn create(ped: *const [u64; 2], params: *mut u8) {
 /// Hooks the title's phone making (1.0.2.1), before the title runs.
 pub fn install(base: usize) {
     BASE.store(base, Ordering::Release);
-    let screens = read_screens();
-    if !screens.is_empty() {
-        *lock(&SCREENS) = screens;
+    let models = read_models();
+    if !models.is_empty() {
+        *lock(&MODELS) = models;
         larp_hle::script::on_tick(std::sync::Arc::new(tick));
     }
     // SAFETY: the mapped image's code.
@@ -391,24 +447,67 @@ mod tests {
         assert!(!for_phone("iphone_7_plus+s23_ultra", "s23"));
     }
 
-    /// Real iPhone 1.3.3's edge-to-edge screen, where it is on this machine.
     #[test]
-    #[ignore = "needs Real iPhone 1.3.3's optional screen"]
-    fn an_edge_to_edge_screen_reads_as_the_title_s_drawable() {
-        let path = std::env::var("LARP_TEST_SCREEN").expect("LARP_TEST_SCREEN");
-        let (name, word, format, vertices, end) = read_screen(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(name, "le_screen_b_smartphone_01a");
-        assert_eq!(word, 0x0009_0004_0000_0138);
-        assert_eq!(format.len(), FORMAT_LEN);
-        assert_eq!(end, 0x4E0);
-        assert_eq!(vertices.len(), 0x4E0 - DATA_BOUNDS);
-        assert_eq!(super::super::luau::mm3_64(name.as_bytes()), 0x1db5_1f17_073d_eb43);
-        assert_eq!(super::super::luau::joaat(name.as_bytes(), true), 0x3d8a_c636);
+    fn a_colour_is_its_phone_too() {
+        assert!(for_phone("iphone_18_pro", "iphone_18_pro@gold"));
+        assert!(for_phone("iphone_18_pro@gold", "iphone_18_pro@gold"));
+        assert!(!for_phone("iphone_18_pro@gold", "iphone_18_pro@black"));
+        assert!(!for_phone("iphone_18_pro@gold", "iphone_18_pro"));
+    }
+
+    /// A model of two parts: `sys` with a pointer at 0x10 to graphics offset 0x20, a name, and
+    /// `gfx` bytes.
+    fn model(gfx: &[u8]) -> Vec<u8> {
+        let mut sys = vec![0u8; 0x40];
+        sys[0x10..0x18].copy_from_slice(&(GFX + 0x20).to_le_bytes());
+        sys[0x20..0x2C].copy_from_slice(b"phone_body_a");
+        let mut b = b"RSC8".to_vec();
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&(sys.len() as u32).to_le_bytes());
+        b.extend_from_slice(&(gfx.len() as u32).to_le_bytes());
+        b.extend_from_slice(&sys);
+        b.extend_from_slice(gfx);
+        b
     }
 
     #[test]
-    fn what_is_not_a_plain_drawable_is_left_out() {
-        assert!(read_screen(b"RSC7....").is_err());
-        assert!(read_screen(b"RSC8\0\0\0\0\0\0\0\0\0\0\0\0").is_err());
+    fn a_colour_is_the_bytes_that_differ() {
+        let theirs = vec![7u8; 0x200];
+        let mut ours = theirs.clone();
+        ours[0x30..0x34].copy_from_slice(&[1, 2, 3, 4]);
+        ours[0x50] = 9; // within 64 bytes: the same run
+        let (runs, checks) = differences(&model(&theirs), &model(&ours)).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!((runs[0].field, runs[0].at, runs[0].bytes.len()), (0x10, 0x10, 0x21));
+        assert!(checks.contains(&(0x00, vec![0; 16])));
+        assert!(checks.iter().any(|(o, b)| *o == 0x20 && b == b"phone_body_a"));
+        assert!(differences(&model(&theirs), &model(&theirs)).is_err());
+        let mut before = ours.clone();
+        before[0x10] = 5; // before every pointer
+        assert!(differences(&model(&theirs), &model(&before)).is_err());
     }
+
+    /// Two colours of one phone, where they are on this machine.
+    #[test]
+    #[ignore = "needs two colours of Marni's iPhone 18 Pro Max"]
+    fn two_colours_of_a_phone_differ_in_one_run() {
+        let read = |k: &str| std::fs::read(std::env::var(k).expect(k)).unwrap();
+        let (runs, checks) = differences(&read("LARP_TEST_THEIRS"), &read("LARP_TEST_OURS")).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!((runs[0].field, runs[0].at), (0x2E68, 0));
+        assert!(runs[0].bytes.len() >= 1015 && runs[0].bytes.len() < 1100);
+        assert!(checks.iter().any(|(o, _)| *o == 0x2E58));
+    }
+
+    #[test]
+    fn the_slot_s_model_is_named_as_the_hook_names_it() {
+        assert_eq!(super::super::luau::mm3_64(b"prop_am_smartphone_02a"), 0xcb33_4a63_7b45_ca42);
+    }
+
+    #[test]
+    fn what_is_not_a_plain_resource_is_left_out() {
+        assert!(parts(b"RSC7....").is_err());
+        assert!(parts(b"RSC8\0\0\0\0\0\0\0\0\x10\0\0\0").is_err());
+    }
+
 }
