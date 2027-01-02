@@ -575,13 +575,23 @@ impl Hosted {
     /// [nvfix] A texture of the runner's own (`crate::live`), of one level, made at once and
     /// filled by the mip handles' uploads (`Host::mips_send`). `None`: no memory for it.
     pub(crate) fn plain(width: u32, height: u32, format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) -> Option<Arc<Hosted>> {
+        Self::plain_levels(width, height, 1, format)
+    }
+
+    /// [nvfix] As [`Hosted::plain`], of `levels` levels (`crate::alternates`: a phone's picture).
+    pub(crate) fn plain_levels(
+        width: u32,
+        height: u32,
+        levels: u16,
+        format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+    ) -> Option<Arc<Hosted>> {
         let host = crate::host::host()?;
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Width: u64::from(width),
             Height: height,
             DepthOrArraySize: 1,
-            MipLevels: 1,
+            MipLevels: levels.max(1),
             Format: format,
             SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             ..Default::default()
