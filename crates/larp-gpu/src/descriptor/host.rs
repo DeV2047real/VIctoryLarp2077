@@ -3537,7 +3537,9 @@ fn make_event_found(
     };
     let mut desc = srv_desc(&words);
     // [nvfix] The runner's live picture, where the title's texture is the one it borrows.
-    if let Some((texture, desc)) = crate::live::instead(&hosted, &desc) {
+    // [nvfix] Or the player's phone's own picture for it (`crate::alternates`).
+    let instead = crate::live::instead(&hosted, &desc).or_else(|| crate::alternates::instead(&hosted, &desc));
+    if let Some((texture, desc)) = instead {
         #[cfg(feature = "diagnostics")]
         crate::nullviews::made(0);
         // SAFETY: a live texture and a slot of our heap.

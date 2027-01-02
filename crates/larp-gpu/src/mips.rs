@@ -1638,6 +1638,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
 /// finds it waiting, as the registry has it before the ops are queued.
 fn exchange(handle: u64, r: &Record, first: u32, shape: Arc<Shape>, hosted: Arc<Hosted>, mut ops: Vec<Op>) {
     crate::live::shown(r.range.name, handle, &hosted);
+    crate::alternates::shown(r.range.name, handle, &hosted, &shape);
     ops.push(Op::Shows { handle, hosted: hosted.clone() });
     add(EXCHANGED, 1);
     let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());

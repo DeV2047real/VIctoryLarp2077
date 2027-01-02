@@ -573,6 +573,36 @@ fn head_dir() -> PathBuf {
         .join("mod-textures")
 }
 
+/// A phone's own pictures (a `phone-<id>` folder, `super::phones`): each goes in as a texture of
+/// its own beside the one it changes, under a key of its own (in the top of the key range, as a
+/// pool's added keys sort after its own), and the GPU layer shows it in that one's place while
+/// the phone is the player's (`larp_gpu::alternates`).
+fn phone_pictures(items: Vec<Item>) -> Vec<Item> {
+    let mut pairs = Vec::new();
+    let items = items
+        .into_iter()
+        .map(|mut item| {
+            if let Some(phone) = super::phones::profile_of(&item.path).filter(|_| !item.add) {
+                let ours = phone_key(&phone, item.key);
+                pairs.push((phone, item.key, ours));
+                item.add = true;
+                item.key = ours;
+            }
+            item
+        })
+        .collect();
+    if !pairs.is_empty() {
+        tracing::info!(pictures = pairs.len(), "mod textures: phones' own pictures, shown while that phone is the player's");
+        larp_hle::alternates::set(pairs);
+    }
+    items
+}
+
+/// The key a phone's picture for the title's texture `key` goes in under.
+fn phone_key(phone: &str, key: u64) -> u64 {
+    0xFFF0_0000_0000_0000 | larp_hle::pictures::key(&format!("larp_phone_{phone}_{key:016x}")) >> 12
+}
+
 /// Plans and serves every mod's texture changes. Call before the title runs (1.0.2.1).
 pub fn start(game_dir: Option<&Path>, image_base: usize) {
     if std::env::var("LARP_MOD_TEXTURES").is_ok_and(|v| v.trim() == "0") {
@@ -583,9 +613,6 @@ pub fn start(game_dir: Option<&Path>, image_base: usize) {
     for dir in texture_dirs() {
         dgtex_files(&dir, &mut files);
     }
-    // A phone's own textures (a `phone-<id>` folder) only when the game starts with that phone
-    // (`stream::boot_profile`): the title reads a pool's layout once.
-    files.retain(|f| super::stream::profile_of(f).is_none_or(|p| super::stream::boot_wants(&p)));
     if files.is_empty() {
         return;
     }
@@ -594,7 +621,7 @@ pub fn start(game_dir: Option<&Path>, image_base: usize) {
         return;
     };
     let started = std::time::Instant::now();
-    let pools = by_pool(read_items(&files));
+    let pools = by_pool(phone_pictures(read_items(&files)));
     let heads = head_dir();
     let _ = std::fs::create_dir_all(&heads);
     let (mut served, mut textures) = (0, 0);
@@ -657,6 +684,14 @@ pub fn start(game_dir: Option<&Path>, image_base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_s_pictures_go_in_beside_the_title_s() {
+        let item = |path: &str| Item { path: path.into(), add: false, align: 4096, key: 0x1234, record: [0; 16], size: 4096, pieces: vec![4096], pool: "p".into() };
+        let out = phone_pictures(vec![item(r"C:\m\textures\phone-iphone_18_pro\a.dgtex"), item(r"C:\m\textures\b.dgtex")]);
+        assert!(out[0].add && out[0].key >= 0xFFF0_0000_0000_0000 && out[0].key != phone_key("s23_ultra", 0x1234));
+        assert!(!out[1].add && out[1].key == 0x1234);
+    }
 
     fn dgtex(key: u64, pool: &str, pieces: &[u32]) -> Vec<u8> {
         let size: u32 = pieces.iter().sum();
