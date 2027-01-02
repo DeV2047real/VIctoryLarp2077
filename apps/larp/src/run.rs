@@ -392,6 +392,7 @@ pub fn run(
             crate::mods::probe::install(image.base());
             crate::mods::florida::start();
             crate::mods::stream::start(image.base());
+            crate::mods::phones::install(image.base());
         }
     }
     crate::hooks::view_pool_free(&hash, image.base());

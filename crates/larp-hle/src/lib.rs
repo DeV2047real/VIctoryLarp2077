@@ -70,6 +70,7 @@ pub use larp_gpu::heapfeed;
 pub use larp_gpu::mips;
 pub use larp_gpu::pictures;
 pub use larp_gpu::live;
+pub use larp_gpu::alternates;
 pub use larp_gpu::slotfree;
 #[cfg(feature = "diagnostics")]
 pub use larp_gpu::tableslots;

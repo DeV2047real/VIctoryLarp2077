@@ -28,6 +28,7 @@ pub mod luau;
 pub mod probe;
 pub mod textures;
 pub mod homestead;
+pub mod phones;
 mod meritline;
 mod prompts;
 pub mod vise_abi;
